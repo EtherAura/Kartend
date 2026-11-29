@@ -295,7 +295,7 @@ jobs:
         # publishes through action-gh-release, and letting the SBOM action
         # upload on its own would give the release two upload paths that could
         # disagree about what shipped.
-        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           file: ${{ steps.deb.outputs.deb }}
           format: cyclonedx-json
@@ -513,7 +513,7 @@ jobs:
 
       - name: Sign kartend.exe via SignPath
         if: steps.signpath_check.outputs.configured == 'true'
-        uses: signpath/github-action-submit-signing-request@4a84eb4ad763290f059275786f2deed97c2c672b # v3.1
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
@@ -598,7 +598,7 @@ jobs:
 
       - name: Sign setup.exe via SignPath
         if: steps.signpath_check.outputs.configured == 'true'
-        uses: signpath/github-action-submit-signing-request@4a84eb4ad763290f059275786f2deed97c2c672b # v3.1
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
@@ -635,7 +635,7 @@ jobs:
         #
         # Scans the directory rather than the .zip so the individual DLLs are
         # enumerated instead of one opaque archive entry.
-        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           path: dist/kartend
           format: cyclonedx-json
