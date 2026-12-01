@@ -97,6 +97,12 @@ private slots:
   void missingOrEmptyGamelistPlansNoGames();
   void unnamedOrFileRootPlansNothing();
   void explicitGamelistPathIsUsed();
+  void lastVisibleRecordWins();
+  void colonEndedFolderWithTrailingSeparatorKeepsItsName();
+  void romsRootPlansOneSlicePerSystem();
+  void romsRootSkipsNonSystemFoldersAndDoesNotRecurse();
+  void blankMissingOrFileRomsRootPlansNothing();
+  void romsRootRefusesSystemLinkOutsideTheRoot();
 };
 
 void TestEmulationStationImportPlan::eachSystemFolderPlansItsOwnSlice() {
@@ -353,6 +359,284 @@ void TestEmulationStationImportPlan::explicitGamelistPathIsUsed() {
   QCOMPARE(plan.games.size(), 1);
   QCOMPARE(plan.games.first().entry.target,
            canonical(snes + QStringLiteral("/Super Quest (USA).sfc")));
+}
+
+void TestEmulationStationImportPlan::lastVisibleRecordWins() {
+  // Two VISIBLE records for one ROM, every field different: the later one
+  // supplies all of it, art included, with no hidden record involved.
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  const QString nes = tmp.filePath(QStringLiteral("nes"));
+  QVERIFY(writeFile(nes + QStringLiteral("/gamelist.xml"), R"(<gameList>
+  <game><path>./a.nes</path><name>Early</name><desc>Early desc.</desc>
+    <developer>Early Dev</developer><publisher>Early Pub</publisher>
+    <genre>Early Genre</genre><players>1</players><releasedate>19850101T000000</releasedate>
+    <thumbnail>./early-cover.png</thumbnail><marquee>./early-logo.png</marquee>
+    <image>./early-hero.png</image></game>
+  <game><path>./a.nes</path><name>Late</name><desc>Late desc.</desc>
+    <developer>Late Dev</developer><publisher>Late Pub</publisher>
+    <genre>Late Genre</genre><players>2</players><releasedate>19900101T000000</releasedate>
+    <thumbnail>./late-cover.png</thumbnail><marquee>./late-logo.png</marquee>
+    <image>./late-hero.png</image></game>
+</gameList>)"));
+  QVERIFY(writeFile(nes + QStringLiteral("/a.nes"), "x"));
+  for (const char *art :
+       {"early-cover", "early-logo", "early-hero", "late-cover", "late-logo", "late-hero"}) {
+    QVERIFY(writeFile(nes + QLatin1Char('/') + QLatin1String(art) + QStringLiteral(".png"), "x"));
+  }
+
+  const FolderGamelistPlan plan = planFolderGamelist(nes);
+  QCOMPARE(plan.games.size(), 1);
+  QCOMPARE(plan.slice.gameCount, 1);
+  const FolderGamelistEntry &game = plan.games.first();
+  QCOMPARE(game.entry.title, QStringLiteral("Late"));
+  QCOMPARE(game.entry.target, canonical(nes + QStringLiteral("/a.nes")));
+  QCOMPARE(game.description, QStringLiteral("Late desc."));
+  QCOMPARE(game.developer, QStringLiteral("Late Dev"));
+  QCOMPARE(game.publisher, QStringLiteral("Late Pub"));
+  QCOMPARE(game.genre, QStringLiteral("Late Genre"));
+  QCOMPARE(game.players, QStringLiteral("2"));
+  QCOMPARE(game.releaseDate, QStringLiteral("19900101T000000"));
+  QCOMPARE(game.entry.coverPath, canonical(nes + QStringLiteral("/late-cover.png")));
+  QCOMPARE(game.entry.logoPath, canonical(nes + QStringLiteral("/late-logo.png")));
+  QCOMPARE(game.entry.heroPath, canonical(nes + QStringLiteral("/late-hero.png")));
+}
+
+void TestEmulationStationImportPlan::colonEndedFolderWithTrailingSeparatorKeepsItsName() {
+#ifdef Q_OS_WIN
+  // Windows has no "snes:" folder; there the exception is the drive root,
+  // which still names no system.
+  const FolderGamelistPlan drive = planFolderGamelist(QDir::rootPath());
+  QVERIFY(drive.slice.key.isEmpty());
+  QVERIFY(drive.games.isEmpty());
+#else
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  const QString colon = tmp.filePath(QStringLiteral("roms/snes:"));
+  QVERIFY(writeFile(colon + QStringLiteral("/gamelist.xml"), kBatoceraSnes));
+  QVERIFY(writeFile(colon + QStringLiteral("/Super Quest (USA).sfc"), "x"));
+  for (const QString &given : {colon, colon + QStringLiteral("/"), colon + QStringLiteral("//")}) {
+    const FolderGamelistPlan plan = planFolderGamelist(given);
+    QCOMPARE(plan.slice.key, QStringLiteral("snes:"));
+    QCOMPARE(plan.slice.displayName, QStringLiteral("snes:"));
+    QCOMPARE(plan.games.size(), 1);
+    QCOMPARE(plan.games.first().entry.target,
+             canonical(colon + QStringLiteral("/Super Quest (USA).sfc")));
+  }
+  // "/" itself is still unnamed.
+  QVERIFY(planFolderGamelist(QStringLiteral("//")).slice.key.isEmpty());
+#endif
+}
+
+namespace {
+
+// Stages roms/snes (Batocera tags) and roms/megadrive (RetroPie / Skyscraper
+// fallback tags) under `romsRoot`, each with a hidden and an unlisted ROM.
+bool stageTwoSystems(const QString &romsRoot) {
+  const QString snes = romsRoot + QStringLiteral("/snes");
+  const QString md = romsRoot + QStringLiteral("/megadrive");
+  return writeFile(snes + QStringLiteral("/gamelist.xml"), kBatoceraSnes) &&
+         writeFile(snes + QStringLiteral("/Super Quest (USA).sfc"), "x") &&
+         writeFile(snes + QStringLiteral("/Hidden Thing.sfc"), "x") &&
+         writeFile(snes + QStringLiteral("/Unlisted.sfc"), "x") &&
+         writeFile(snes + QStringLiteral("/images/Super Quest (USA)-thumb.png"), "x") &&
+         writeFile(snes + QStringLiteral("/images/Super Quest (USA)-marquee.png"), "x") &&
+         writeFile(snes + QStringLiteral("/images/Super Quest (USA)-image.png"), "x") &&
+         writeFile(md + QStringLiteral("/gamelist.xml"), kRetroPieMegadrive) &&
+         writeFile(md + QStringLiteral("/sonic.md"), "x") &&
+         writeFile(md + QStringLiteral("/secret.md"), "x") &&
+         writeFile(md + QStringLiteral("/extra.md"), "x") &&
+         writeFile(md + QStringLiteral("/media/box2dfront/sonic.png"), "x") &&
+         writeFile(md + QStringLiteral("/media/wheel/sonic.png"), "x") &&
+         writeFile(md + QStringLiteral("/media/fanart/sonic.png"), "x");
+}
+
+} // namespace
+
+void TestEmulationStationImportPlan::romsRootPlansOneSlicePerSystem() {
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  const QString roms = tmp.filePath(QStringLiteral("roms"));
+  QVERIFY(stageTwoSystems(roms));
+  const QString snes = roms + QStringLiteral("/snes");
+  const QString md = roms + QStringLiteral("/megadrive");
+
+  QStringList givenRoots{roms, roms + QStringLiteral("/")};
+#ifdef Q_OS_UNIX
+  // A symlinked ROMs root plans the same systems under the same names.
+  const QString rootLink = tmp.filePath(QStringLiteral("roms-link"));
+  QVERIFY(QFile::link(roms, rootLink));
+  givenRoots.append(rootLink);
+#endif
+  for (const QString &given : givenRoots) {
+    const QList<FolderGamelistPlan> plans = LauncherImportService::planGamelistRomsRoot(given);
+    QCOMPARE(plans.size(), 2);
+
+    // Deterministic order by folder name: megadrive before snes.
+    const FolderGamelistPlan &mdPlan = plans.at(0);
+    QCOMPARE(mdPlan.slice.key, QStringLiteral("megadrive"));
+    QCOMPARE(mdPlan.slice.displayName, QStringLiteral("megadrive"));
+    QCOMPARE(mdPlan.slice.gameCount, 1);
+    QCOMPARE(mdPlan.games.size(), 1);
+    const FolderGamelistEntry &hedge = mdPlan.games.first();
+    QCOMPARE(hedge.entry.title, QStringLiteral("Speedy Hedge"));
+    QCOMPARE(hedge.entry.target, canonical(md + QStringLiteral("/sonic.md")));
+    QCOMPARE(hedge.entry.coverPath, canonical(md + QStringLiteral("/media/box2dfront/sonic.png")));
+    QCOMPARE(hedge.entry.logoPath, canonical(md + QStringLiteral("/media/wheel/sonic.png")));
+    QCOMPARE(hedge.entry.heroPath, canonical(md + QStringLiteral("/media/fanart/sonic.png")));
+    QCOMPARE(hedge.description, QStringLiteral("Fast."));
+    QCOMPARE(hedge.developer, QStringLiteral("Dev Two"));
+    QCOMPARE(hedge.publisher, QStringLiteral("Pub Two"));
+    QCOMPARE(hedge.genre, QStringLiteral("Platform"));
+    QCOMPARE(hedge.players, QStringLiteral("1-2"));
+    QCOMPARE(hedge.releaseDate, QStringLiteral("19910623T000000"));
+    QVERIFY(mdPlan.launcher.launcherPath.isEmpty());
+
+    const FolderGamelistPlan &snesPlan = plans.at(1);
+    QCOMPARE(snesPlan.slice.key, QStringLiteral("snes"));
+    QCOMPARE(snesPlan.slice.displayName, QStringLiteral("snes"));
+    QCOMPARE(snesPlan.slice.gameCount, 1);
+    QCOMPARE(snesPlan.games.size(), 1);
+    const FolderGamelistEntry &quest = snesPlan.games.first();
+    QCOMPARE(quest.entry.title, QStringLiteral("Super Quest"));
+    QCOMPARE(quest.entry.target, canonical(snes + QStringLiteral("/Super Quest (USA).sfc")));
+    QCOMPARE(quest.entry.coverPath,
+             canonical(snes + QStringLiteral("/images/Super Quest (USA)-thumb.png")));
+    QCOMPARE(quest.entry.logoPath,
+             canonical(snes + QStringLiteral("/images/Super Quest (USA)-marquee.png")));
+    QCOMPARE(quest.entry.heroPath,
+             canonical(snes + QStringLiteral("/images/Super Quest (USA)-image.png")));
+    QCOMPARE(quest.description, QStringLiteral("A quest, but super."));
+    QCOMPARE(quest.developer, QStringLiteral("Dev One"));
+    QCOMPARE(quest.publisher, QStringLiteral("Pub One"));
+    QCOMPARE(quest.genre, QStringLiteral("RPG"));
+    QCOMPARE(quest.players, QStringLiteral("1"));
+    QCOMPARE(quest.releaseDate, QStringLiteral("19940312T000000"));
+    QVERIFY(snesPlan.launcher.launcherPath.isEmpty());
+
+    // Each plan carries only its own system's ROMs and art.
+    const QString mdPrefix = canonical(md) + QLatin1Char('/');
+    const QString snesPrefix = canonical(snes) + QLatin1Char('/');
+    for (const QString &path :
+         {hedge.entry.target, hedge.entry.coverPath, hedge.entry.logoPath, hedge.entry.heroPath}) {
+      QVERIFY2(path.startsWith(mdPrefix), qPrintable(path));
+    }
+    for (const QString &path :
+         {quest.entry.target, quest.entry.coverPath, quest.entry.logoPath, quest.entry.heroPath}) {
+      QVERIFY2(path.startsWith(snesPrefix), qPrintable(path));
+    }
+  }
+}
+
+void TestEmulationStationImportPlan::romsRootSkipsNonSystemFoldersAndDoesNotRecurse() {
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  const QString roms = tmp.filePath(QStringLiteral("roms"));
+  QVERIFY(stageTwoSystems(roms));
+  // An empty folder, a folder of ROMs without a gamelist, one whose gamelist
+  // lists only a hidden game, one whose gamelist lists only missing ROMs, a
+  // stray file named like a system, a dot-named folder with a valid gamelist
+  // and ROM (skipped by its name, which on Windows sets no hidden attribute),
+  // and a valid system folder one level too deep: none is a planned system.
+  QVERIFY(QDir().mkpath(roms + QStringLiteral("/empty")));
+  QVERIFY(writeFile(roms + QStringLiteral("/bios/scph1001.bin"), "x"));
+  QVERIFY(
+      writeFile(roms + QStringLiteral("/ports/gamelist.xml"),
+                R"(<gameList><game><path>./p.sh</path><hidden>true</hidden></game></gameList>)"));
+  QVERIFY(writeFile(roms + QStringLiteral("/ports/p.sh"), "x"));
+  QVERIFY(writeFile(roms + QStringLiteral("/gb/gamelist.xml"),
+                    R"(<gameList><game><path>./gone.gb</path></game></gameList>)"));
+  QVERIFY(writeFile(roms + QStringLiteral("/nes"), kBatoceraSnes));
+  QVERIFY(writeFile(roms + QStringLiteral("/.cache/gamelist.xml"), kBatoceraSnes));
+  QVERIFY(writeFile(roms + QStringLiteral("/.cache/Super Quest (USA).sfc"), "x"));
+  QVERIFY(writeFile(roms + QStringLiteral("/collections/n64/gamelist.xml"), kBatoceraSnes));
+  QVERIFY(writeFile(roms + QStringLiteral("/collections/n64/Super Quest (USA).sfc"), "x"));
+  // A gamelist sitting directly in the root is not a system either.
+  QVERIFY(writeFile(roms + QStringLiteral("/gamelist.xml"), kBatoceraSnes));
+  QVERIFY(writeFile(roms + QStringLiteral("/Super Quest (USA).sfc"), "x"));
+
+  const QList<FolderGamelistPlan> plans = LauncherImportService::planGamelistRomsRoot(roms);
+  QStringList keys;
+  for (const FolderGamelistPlan &plan : plans) {
+    keys.append(plan.slice.key);
+  }
+  QCOMPARE(keys, (QStringList{QStringLiteral("megadrive"), QStringLiteral("snes")}));
+
+  // A root holding only non-system folders plans nothing.
+  QTemporaryDir bare;
+  QVERIFY(bare.isValid());
+  QVERIFY(QDir().mkpath(bare.filePath(QStringLiteral("empty"))));
+  QVERIFY(writeFile(bare.filePath(QStringLiteral("bios/scph1001.bin")), "x"));
+  QVERIFY(LauncherImportService::planGamelistRomsRoot(bare.path()).isEmpty());
+}
+
+void TestEmulationStationImportPlan::blankMissingOrFileRomsRootPlansNothing() {
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  // The current directory IS a valid ROMs root, so a blank root taken as "."
+  // would plan two systems here.
+  QVERIFY(stageTwoSystems(tmp.path()));
+  const QString previous = QDir::currentPath();
+  QVERIFY(QDir::setCurrent(tmp.path()));
+  const qsizetype fromBlank = LauncherImportService::planGamelistRomsRoot(QString()).size();
+  const qsizetype fromSpaces =
+      LauncherImportService::planGamelistRomsRoot(QStringLiteral("  ")).size();
+  const qsizetype fromNewline =
+      LauncherImportService::planGamelistRomsRoot(QStringLiteral("\n")).size();
+  const qsizetype fromDot = LauncherImportService::planGamelistRomsRoot(QStringLiteral(".")).size();
+  QVERIFY(QDir::setCurrent(previous));
+  QCOMPARE(fromBlank, 0);
+  QCOMPARE(fromSpaces, 0);
+  QCOMPARE(fromNewline, 0);
+  QCOMPARE(fromDot, 2); // an explicit "." is a real choice and still works
+
+  QVERIFY(LauncherImportService::planGamelistRomsRoot(tmp.filePath(QStringLiteral("missing")))
+              .isEmpty());
+  // A system folder or a gamelist file given as the root is not a ROMs root.
+  QVERIFY(
+      LauncherImportService::planGamelistRomsRoot(tmp.filePath(QStringLiteral("snes/gamelist.xml")))
+          .isEmpty());
+  QVERIFY(
+      LauncherImportService::planGamelistRomsRoot(tmp.filePath(QStringLiteral("snes"))).isEmpty());
+}
+
+void TestEmulationStationImportPlan::romsRootRefusesSystemLinkOutsideTheRoot() {
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  const QString roms = tmp.filePath(QStringLiteral("roms"));
+  QVERIFY(stageTwoSystems(roms));
+#ifdef Q_OS_UNIX
+  // roms/n64 -> outside/n64, a valid system folder outside the chosen root,
+  // and roms/loop -> roms itself: neither is planned.
+  const QString outside = tmp.filePath(QStringLiteral("outside/n64"));
+  QVERIFY(writeFile(outside + QStringLiteral("/gamelist.xml"), kBatoceraSnes));
+  QVERIFY(writeFile(outside + QStringLiteral("/Super Quest (USA).sfc"), "x"));
+  QVERIFY(QFile::link(outside, roms + QStringLiteral("/n64")));
+  QVERIFY(QFile::link(roms, roms + QStringLiteral("/loop")));
+  QVERIFY(
+      QFile::link(roms + QStringLiteral("/snes/gamelist.xml"), roms + QStringLiteral("/filelink")));
+  // An in-root link to a system folder keeps its own short name.
+  QVERIFY(QDir().mkpath(roms + QStringLiteral("/storage")));
+  QVERIFY(writeFile(roms + QStringLiteral("/storage/psx-real/gamelist.xml"), kBatoceraSnes));
+  QVERIFY(writeFile(roms + QStringLiteral("/storage/psx-real/Super Quest (USA).sfc"), "x"));
+  QVERIFY(QFile::link(roms + QStringLiteral("/storage/psx-real"), roms + QStringLiteral("/psx")));
+#endif
+
+  const QList<FolderGamelistPlan> plans = LauncherImportService::planGamelistRomsRoot(roms);
+  QStringList keys;
+  for (const FolderGamelistPlan &plan : plans) {
+    keys.append(plan.slice.key);
+    for (const FolderGamelistEntry &game : plan.games) {
+      QVERIFY2(game.entry.target.startsWith(canonical(roms) + QLatin1Char('/')),
+               qPrintable(game.entry.target));
+    }
+  }
+#ifdef Q_OS_UNIX
+  QCOMPARE(keys, (QStringList{QStringLiteral("megadrive"), QStringLiteral("psx"),
+                              QStringLiteral("snes")}));
+#else
+  QCOMPARE(keys, (QStringList{QStringLiteral("megadrive"), QStringLiteral("snes")}));
+#endif
 }
 
 QTEST_MAIN(TestEmulationStationImportPlan)
