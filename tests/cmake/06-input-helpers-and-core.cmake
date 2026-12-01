@@ -151,6 +151,15 @@ kartend_add_test(NAME LauncherImportService
   LINK kartend_data kartend_api kartend_utils
 )
 
+# Kartend-1bwzs: LauncherImportService::planFolderGamelist — one
+# EmulationStation-style system folder (gamelist.xml inside it) planned into a
+# named per-system slice of GameEntry values, against QTemporaryDir fixture
+# trees for the Batocera and RetroPie/Recalbox layouts. Planning only.
+kartend_add_test(NAME EmulationStationImportPlan
+  SOURCES modules/import/test_emulationstationimportplan.cpp
+  LINK kartend_data kartend_api kartend_utils
+)
+
 # CollectionConfig::operator== field-coverage test (Kartend-bztw8). Pure value
 # type lives in kartend_utils; guards against a future field being added to the
 # struct but forgotten in operator== (breaks settings-dialog dirty-tracking).

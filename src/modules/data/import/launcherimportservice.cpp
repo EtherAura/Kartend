@@ -8,6 +8,7 @@
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QImageReader>
 #include <QSqlDatabase>
 #include <QSqlError>
@@ -433,6 +434,77 @@ auto esdeGames(const QString &dataDir, const QString &systemKey) -> QList<GameEn
     break;
   }
   return entries;
+}
+
+auto planFolderGamelist(const QString &systemRoot, const QString &gamelistPath)
+    -> FolderGamelistPlan {
+  FolderGamelistPlan plan;
+  if (systemRoot.isEmpty()) {
+    return plan;
+  }
+  // The NAME is the last component as given, so a directly symlinked folder
+  // keeps its own short name. Only trailing separators are dropped
+  // ("roms/snes/"); the path is not lexically cleaned, because "link/../snes"
+  // cleaned is a different directory from the one the filesystem opens.
+  QString given = QDir::fromNativeSeparators(systemRoot);
+  while (given.size() > 1 && given.endsWith(QLatin1Char('/')) &&
+         !given.endsWith(QLatin1String(":/"))) {
+    given.chop(1);
+  }
+  // The DIRECTORY is resolved once, by the filesystem, and that one directory
+  // both supplies the default gamelist.xml and roots the reader (Kartend-1bwzs).
+  const QString systemDir = QFileInfo(given).canonicalFilePath();
+  QString shortName = QFileInfo(given).fileName();
+  if (shortName == QLatin1String(".") || shortName == QLatin1String("..")) {
+    shortName = QFileInfo(systemDir).fileName(); // "snes/.." names its parent
+  }
+  if (shortName.isEmpty()) {
+    return plan; // "/" or a drive root names no system
+  }
+  plan.slice.key = shortName;
+  plan.slice.displayName = shortName;
+  if (systemDir.isEmpty()) {
+    return plan; // missing folder: a named slice with nothing in it
+  }
+
+  const QString listPath =
+      gamelistPath.isEmpty() ? systemDir + QStringLiteral("/gamelist.xml") : gamelistPath;
+  const QList<EsdeLibrary::FolderGamelistGame> records =
+      EsdeLibrary::readFolderGamelist(listPath, systemDir);
+  // ES-DE's rule for a ROM listed twice: the LAST record wins, and only then is
+  // <hidden> applied, so a final hidden record hides the game and a final
+  // visible one supplies the metadata. Keyed on the validated target.
+  QHash<QString, qsizetype> lastRecord;
+  for (qsizetype i = 0; i < records.size(); ++i) {
+    lastRecord[records.at(i).romPath] = i;
+  }
+  for (qsizetype i = 0; i < records.size(); ++i) {
+    const EsdeLibrary::FolderGamelistGame &game = records.at(i);
+    if (lastRecord.value(game.romPath) != i) {
+      continue; // superseded by a later record for the same ROM
+    }
+    if (game.hidden) {
+      continue; // hidden in the gamelist stays hidden
+    }
+    FolderGamelistEntry planned;
+    // An unnamed listing falls back to the file's base name, as ES-DE's own
+    // games() does; this is a string split, not a path resolution.
+    planned.entry.title =
+        game.name.isEmpty() ? QFileInfo(game.romPath).completeBaseName() : game.name;
+    planned.entry.target = game.romPath;
+    planned.entry.coverPath = game.coverPath;
+    planned.entry.logoPath = game.logoPath;
+    planned.entry.heroPath = game.heroPath;
+    planned.description = game.description;
+    planned.developer = game.developer;
+    planned.publisher = game.publisher;
+    planned.genre = game.genre;
+    planned.players = game.players;
+    planned.releaseDate = game.releaseDate;
+    plan.games.append(planned);
+  }
+  plan.slice.gameCount = static_cast<int>(plan.games.size());
+  return plan;
 }
 
 auto sourceSlices(const QString &sourceId) -> QList<SourceSlice> {
