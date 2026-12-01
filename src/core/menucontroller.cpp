@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <QApplication>
+#include <QDesktopServices>
 #include <QFileInfo>
 #include <QFontMetrics>
 #include <QMainWindow>
@@ -27,8 +28,12 @@
 #include <QSize>
 #include <QStatusBar>
 #include <QToolButton>
+#include <QUrl>
 
 namespace {
+
+// Help → Support Kartend target (matches .github/FUNDING.yml and readme.md).
+constexpr char kSupportUrl[] = "https://www.patreon.com/EtherAura";
 
 // Sort / layout / orientation actions share a setup-then-sync pattern:
 // each entry binds a QAction (from .ui or a member of MenuController) to
@@ -176,6 +181,7 @@ void MenuController::setupMenuBar() {
   setupActionBindingVisualizer();
   setupFirstRunWizardAction();
   setupActionScraperProviders();
+  setupActionSupport();
   setupActionAbout();
   setupActionAboutQt();
 
@@ -299,6 +305,22 @@ void MenuController::setupActionSettings() {
       m_ctx.onOpenSettings();
     }
   });
+}
+
+void MenuController::setupActionSupport() {
+  // Kartend-h40q7: a quiet support link. The URL is handed to the desktop
+  // browser only when the user picks the entry — no shortcut, no prompt, no
+  // network traffic at setup. Sits last in the upper Help group, directly
+  // above the separator that opens the About / About Qt tail.
+  if (!m_ctx.ui || !m_ctx.ui->menuHelp) return;
+  m_supportAction = new QAction(tr("Support Kartend"), this);
+  m_supportAction->setObjectName(QStringLiteral("actionSupportKartend"));
+  if (!connectMenuAction(m_supportAction, []() {
+        QDesktopServices::openUrl(QUrl(QString::fromLatin1(kSupportUrl)));
+      })) {
+    return;
+  }
+  m_ctx.ui->menuHelp->addAction(m_supportAction);
 }
 
 void MenuController::setupActionAbout() {

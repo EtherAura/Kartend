@@ -8,6 +8,7 @@
 #include <QAction>
 #include <QByteArray>
 #include <QCoreApplication>
+#include <QDesktopServices>
 #include <QList>
 #include <QMainWindow>
 #include <QMenu>
@@ -33,6 +34,28 @@ QStringList visibleEntries(const QMenu *menu) {
   }
   return out;
 }
+
+// Routes http/https openUrl calls to a recorder for the guard's lifetime, so
+// no browser starts and no request leaves the machine; the destructor removes
+// the handlers on every exit path, including a failed QVERIFY's early return.
+class UrlHandlerGuard {
+public:
+  explicit UrlHandlerGuard(QObject *receiver) {
+    for (const QString &scheme : schemes()) {
+      QDesktopServices::setUrlHandler(scheme, receiver, "record");
+    }
+  }
+  ~UrlHandlerGuard() {
+    for (const QString &scheme : schemes()) {
+      QDesktopServices::unsetUrlHandler(scheme);
+    }
+  }
+  UrlHandlerGuard(const UrlHandlerGuard &) = delete;
+  UrlHandlerGuard &operator=(const UrlHandlerGuard &) = delete;
+
+private:
+  static QStringList schemes() { return {QStringLiteral("https"), QStringLiteral("http")}; }
+};
 
 } // namespace
 
@@ -244,6 +267,62 @@ void TestMenuController::setupMenuBar_keepsAboutAtTailOfHelpMenu() {
   QVERIFY2(entries.size() >= 2, "Help menu should hold more than About / About Qt");
   QCOMPARE(entries.at(entries.size() - 2), ui.actionAbout->text());
   QCOMPARE(entries.last(), ui.actionAboutQt->text());
+}
+
+void TestMenuController::setupMenuBar_supportActionOpensPatreonOnlyWhenTriggered() {
+  // Kartend-h40q7: one quiet Help entry hands the Patreon page to the
+  // browser, and only when the user picks it.
+  UrlHandoffRecorder recorder;
+  const UrlHandlerGuard guard(&recorder);
+
+  QMainWindow win;
+  Ui_MainWindow ui;
+  ui.setupUi(&win);
+
+  GeneralSettings settings;
+  MenuController controller;
+  MenuControllerContext ctx;
+  ctx.ui = &ui;
+  ctx.mainWindow = &win;
+  ctx.getGeneralSettings = [&settings] { return &settings; };
+  controller.setContext(ctx);
+
+  controller.setupMenuBar();
+  QCoreApplication::processEvents();
+  QVERIFY2(recorder.urls.isEmpty(), "menu setup must not open any URL");
+
+  QVERIFY(ui.menuHelp);
+  const QList<QAction *> helpActions = ui.menuHelp->actions();
+  QList<QAction *> supportActions;
+  for (QAction *action : helpActions) {
+    if (!action->isSeparator() &&
+        action->text().contains(QStringLiteral("Support"), Qt::CaseInsensitive)) {
+      supportActions << action;
+    }
+  }
+  QCOMPARE(supportActions.size(), 1);
+  QAction *support = supportActions.first();
+  QCOMPARE(support->objectName(), QStringLiteral("actionSupportKartend"));
+  QCOMPARE(support->text(), QStringLiteral("Support Kartend"));
+  QVERIFY(support->isEnabled());
+  QVERIFY(support->isVisible());
+  QVERIFY(!support->isCheckable());
+  QVERIFY2(support->shortcut().isEmpty(), "the support link must not carry a shortcut");
+
+  // Last entry of the upper group: the separator and the About / About Qt
+  // tail follow it unchanged.
+  const int supportIndex = helpActions.indexOf(support);
+  QCOMPARE(supportIndex, helpActions.size() - 4);
+  QVERIFY(helpActions.at(supportIndex + 1)->isSeparator());
+  QCOMPARE(helpActions.at(supportIndex + 2), ui.actionAbout);
+  QCOMPARE(helpActions.at(supportIndex + 3), ui.actionAboutQt);
+
+  QVERIFY2(recorder.urls.isEmpty(), "inspecting the menu must not open any URL");
+
+  support->trigger();
+  QCOMPARE(recorder.urls.size(), 1);
+  QCOMPARE(recorder.urls.first().toString(), QStringLiteral("https://www.patreon.com/EtherAura"));
+  QCOMPARE(recorder.urls.first().scheme(), QStringLiteral("https"));
 }
 
 void TestMenuController::setupMenuBar_routesLibraryToolsToToolsMenu() {

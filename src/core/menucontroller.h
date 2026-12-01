@@ -147,6 +147,7 @@ private:
   QAction *m_firstRunWizardAction = nullptr;
   QAction *m_scraperCredentialsAction = nullptr;
   QAction *m_scraperProvidersAction = nullptr;
+  QAction *m_supportAction = nullptr;
   QAction *m_batchScrapeAction = nullptr;
   QAction *m_datAuditAction = nullptr;
   QAction *m_gridWidthIncreaseAction = nullptr;
@@ -211,6 +212,7 @@ private:
   void setupActionShowSidebar();
   void setupActionShowCollectionTree();
   void setupActionSettings();
+  void setupActionSupport();
   void setupActionAbout();
   void setupActionAboutQt();
   void setupActionRefresh();
