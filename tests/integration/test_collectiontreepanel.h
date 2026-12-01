@@ -129,6 +129,13 @@ private slots:
   // sidebar below the toolbar in the content row. Row membership and
   // relative order only; the on-screen look is not covered here.
   void mixedJustificationRight_paneFullHeightNavBelowToolbar();
+
+  // Kartend-auh7u: the details pane and navigation sidebar justifications
+  // persist PER COLLECTION. Two collections saved together with opposite
+  // pairs through the real saveCollections path read back from the sandbox
+  // INI, via a fresh SettingsManager, each with its own pair. Settings
+  // round-trip only; layout is covered by the tests above.
+  void justification_roundTripsPerCollectionThroughIni();
 };
 
 #endif // TEST_COLLECTIONTREEPANEL_H
