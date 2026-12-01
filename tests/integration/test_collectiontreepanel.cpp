@@ -1474,3 +1474,74 @@ void TestCollectionTreePanel::mixedJustificationRight_paneFullHeightNavBelowTool
            "the below-toolbar navigation sidebar must dock in the content row");
   QCOMPARE(row->indexOf(panel), -1);
 }
+
+void TestCollectionTreePanel::justification_roundTripsPerCollectionThroughIni() {
+  // Two collections with distinct names and media directories, so each owns
+  // its own INI group.
+  QTemporaryDir paneFullDir;
+  QTemporaryDir navFullDir;
+  QVERIFY(paneFullDir.isValid());
+  QVERIFY(navFullDir.isValid());
+  const QString paneFullName = QStringLiteral("Pane Full Height");
+  const QString navFullName = QStringLiteral("Nav Full Height");
+
+  // "Pane Full Height" seeds BOTH panels away from their struct defaults
+  // (pane default below-toolbar, tree default full-height), so a reader that
+  // ignored the keys and fell back to defaults fails on it. "Nav Full Height"
+  // carries the opposite pair, so one collection's values leaking into or
+  // overwriting the other's fails on one of the two.
+  QVERIFY(SidebarAppearance{}.sidebarJustification != SidebarJustification::FullHeight);
+  QVERIFY(CollectionTreeSettings{}.treeJustification != SidebarJustification::BelowToolbar);
+
+  CollectionConfig paneFull;
+  paneFull.name = paneFullName;
+  paneFull.type = QStringLiteral("video");
+  paneFull.mediaDirectory = paneFullDir.path();
+  paneFull.extensions = QStringList{QStringLiteral("mp4")};
+  paneFull.sidebar.sidebarJustification = SidebarJustification::FullHeight;
+  paneFull.collectionTree.treeJustification = SidebarJustification::BelowToolbar;
+
+  CollectionConfig navFull;
+  navFull.name = navFullName;
+  navFull.type = QStringLiteral("video");
+  navFull.mediaDirectory = navFullDir.path();
+  navFull.extensions = QStringList{QStringLiteral("mp4")};
+  navFull.sidebar.sidebarJustification = SidebarJustification::BelowToolbar;
+  navFull.collectionTree.treeJustification = SidebarJustification::FullHeight;
+
+  // Both saved together through the real saveCollections path into the
+  // fixture's sandbox INI (real on-disk SQLite sandbox, never the user's).
+  KartendTest::MainWindowFixture fixture([&paneFull, &navFull]() {
+    ApplicationContext seedCtx; // saveCollections never reads ctx
+    SettingsManager seedSettings(&seedCtx);
+    if (seedSettings.saveCollections({paneFull, navFull}).isError()) {
+      qFatal("failed to seed the sandbox collection INI");
+    }
+  });
+  QVERIFY(fixture.window());
+
+  // Read back from disk through a fresh production reader: neither the
+  // source objects nor the seeding or window's SettingsManager instance.
+  ApplicationContext readCtx;
+  SettingsManager reader(&readCtx);
+  QList<CollectionConfig> loaded;
+  reader.loadCollections(loaded);
+  QCOMPARE(loaded.size(), 2);
+
+  // Looked up by name: the order collections load in is not part of this.
+  const auto findByName = [&loaded](const QString &name) -> const CollectionConfig * {
+    for (const CollectionConfig &c : loaded) {
+      if (c.name == name) return &c;
+    }
+    return nullptr;
+  };
+  const CollectionConfig *loadedPaneFull = findByName(paneFullName);
+  const CollectionConfig *loadedNavFull = findByName(navFullName);
+  QVERIFY2(loadedPaneFull, "the first collection must load back under its own name");
+  QVERIFY2(loadedNavFull, "the second collection must load back under its own name");
+
+  QCOMPARE(loadedPaneFull->sidebar.sidebarJustification, SidebarJustification::FullHeight);
+  QCOMPARE(loadedPaneFull->collectionTree.treeJustification, SidebarJustification::BelowToolbar);
+  QCOMPARE(loadedNavFull->sidebar.sidebarJustification, SidebarJustification::BelowToolbar);
+  QCOMPARE(loadedNavFull->collectionTree.treeJustification, SidebarJustification::FullHeight);
+}
