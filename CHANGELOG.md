@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Help → Support Kartend opens Kartend's Patreon page in your browser.**
+  The link only opens when you choose it; Kartend shows no reminders or
+  prompts about it, and nothing in the app depends on it.
+
 ## [0.0.25] - 2026-11-24
 
 ### Fixed

@@ -10,13 +10,27 @@
  * correct QAction::checked states. Covered: syncSortActions (incl. the
  * list-view-only modes that intentionally leave the prior selection) and
  * syncLayoutActions (exactly the active ViewType's entry checked), and the
- * View → Show Status Bar toggle.
+ * View → Show Status Bar toggle, and the Help → Support Kartend link.
  */
 
 #ifndef KARTEND_TESTS_TEST_MENUCONTROLLER_H
 #define KARTEND_TESTS_TEST_MENUCONTROLLER_H
 
+#include <QList>
 #include <QObject>
+#include <QUrl>
+
+/// Records URLs that QDesktopServices::openUrl hands to an installed scheme
+/// handler, so a test can observe the browser handoff without starting one.
+class UrlHandoffRecorder : public QObject {
+  Q_OBJECT
+
+public:
+  QList<QUrl> urls;
+
+public slots:
+  void record(const QUrl &url) { urls << url; }
+};
 
 class TestMenuController : public QObject {
   Q_OBJECT
@@ -30,6 +44,7 @@ private slots:
   void syncLayoutActions_checksExactlyActiveViewType();
   void setupMenuBar_keepsExitLastInFileMenu();
   void setupMenuBar_keepsAboutAtTailOfHelpMenu();
+  void setupMenuBar_supportActionOpensPatreonOnlyWhenTriggered();
   void setupMenuBar_routesLibraryToolsToToolsMenu();
   void setupMenuBar_groupsImportAndExportIntoSubmenus();
   void setupMenuBar_bindsImportFromLauncherShortcut();
