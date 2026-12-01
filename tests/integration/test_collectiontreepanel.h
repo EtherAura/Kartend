@@ -122,6 +122,13 @@ private slots:
   // the row's right end. Relative order and row membership only; the
   // on-screen look is not covered here.
   void bothFullHeightRight_stackColumnThenPaneThenNavOutermost();
+
+  // Kartend-auh7u: the two fixed panels honour different per-collection
+  // justifications at once, both docked RIGHT — the details pane full-height
+  // in the outer row right of the toolbar/content column, the navigation
+  // sidebar below the toolbar in the content row. Row membership and
+  // relative order only; the on-screen look is not covered here.
+  void mixedJustificationRight_paneFullHeightNavBelowToolbar();
 };
 
 #endif // TEST_COLLECTIONTREEPANEL_H

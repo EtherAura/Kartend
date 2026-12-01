@@ -1364,3 +1364,113 @@ void TestCollectionTreePanel::bothFullHeightRight_stackColumnThenPaneThenNavOute
   QVERIFY2(columnAt < paneAt, "the details pane must sit right of the toolbar/content column");
   QVERIFY2(paneAt < panelAt, "the navigation sidebar must sit outermost, right of the pane");
 }
+
+void TestCollectionTreePanel::mixedJustificationRight_paneFullHeightNavBelowToolbar() {
+  // A real collection on disk with one playable file, so the window's own
+  // start-up load can make it current (an empty collection stays in the root
+  // view, index -1).
+  QTemporaryDir mediaDir;
+  QVERIFY(mediaDir.isValid());
+  {
+    QFile media(QDir(mediaDir.path()).filePath(QStringLiteral("clip.mp4")));
+    QVERIFY(media.open(QIODevice::WriteOnly));
+    media.write("fake video bytes");
+  }
+
+  // Seeded tree width, distinct from the struct default, so the tree's
+  // per-collection state is observable once applied.
+  constexpr int kTreeWidth = 300;
+  QVERIFY(kTreeWidth != CollectionTreeSettings{}.treeWidth);
+  // The seeded justifications differ from each panel's struct default, so a
+  // pass cannot come from defaults alone.
+  QVERIFY(SidebarAppearance{}.sidebarJustification != SidebarJustification::FullHeight);
+  QVERIFY(CollectionTreeSettings{}.treeJustification != SidebarJustification::BelowToolbar);
+  CollectionConfig cfg;
+  cfg.name = QStringLiteral("Clips");
+  cfg.type = QStringLiteral("video");
+  cfg.mediaDirectory = mediaDir.path();
+  cfg.extensions = QStringList{QStringLiteral("mp4")};
+  // Both panels visible, fixed (docked into the layout), RIGHT; the details
+  // pane full-height, the navigation sidebar below the toolbar.
+  cfg.sidebar.sidebarVisible = true;
+  cfg.sidebar.sidebarMode = DetailsPaneMode::Expand;
+  cfg.sidebar.sidebarPosition = DetailsPanePosition::Right;
+  cfg.sidebar.sidebarJustification = SidebarJustification::FullHeight;
+  cfg.collectionTree.treeVisible = true;
+  cfg.collectionTree.treeMode = DetailsPaneMode::Expand;
+  cfg.collectionTree.treePosition = DetailsPanePosition::Right;
+  cfg.collectionTree.treeJustification = SidebarJustification::BelowToolbar;
+  cfg.collectionTree.treeWidth = kTreeWidth;
+
+  // Real fixture, real on-disk SQLite sandbox: the collection must be in the
+  // sandbox INI before MainWindow loads it.
+  KartendTest::MainWindowFixture fixture([&cfg]() {
+    ApplicationContext seedCtx; // saveCollections never reads ctx
+    SettingsManager seedSettings(&seedCtx);
+    if (seedSettings.saveCollections({cfg}).isError()) {
+      qFatal("failed to seed the sandbox collection INI");
+    }
+  });
+  MainWindow *win = fixture.window();
+  QVERIFY(win);
+  DetailsPaneManager *paneMgr = win->getApplicationManager()->getDetailsPaneManager();
+  QVERIFY(paneMgr);
+  QHBoxLayout *row = win->m_sidebarRowLayout;
+  QHBoxLayout *contentRow = win->m_mainHorizontalLayout;
+  QWidget *column = win->m_toolbarColumnWidget;
+  QVERIFY(row);
+  QVERIFY(contentRow);
+  QVERIFY(column);
+  QWidget *panel = win->findChild<QWidget *>(QStringLiteral("collectionTreePanel"));
+  QVERIFY(panel);
+  auto *pane = win->findChild<DetailsPane *>();
+  QVERIFY(pane);
+
+  // Loaded into the config, but not applied yet: start-up is queued on the
+  // event loop, and the pane still sits in its root-view (non-row) layout.
+  QCOMPARE(win->m_collections.size(), 1);
+  QCOMPARE(win->m_collections[0].name, QStringLiteral("Clips"));
+  QCOMPARE(win->m_collections[0].sidebar.sidebarJustification, SidebarJustification::FullHeight);
+  QCOMPARE(win->m_collections[0].sidebar.sidebarPosition, DetailsPanePosition::Right);
+  QCOMPARE(win->m_collections[0].sidebar.sidebarMode, DetailsPaneMode::Expand);
+  QCOMPARE(win->m_collections[0].collectionTree.treeJustification,
+           SidebarJustification::BelowToolbar);
+  QCOMPARE(win->m_collections[0].collectionTree.treePosition, DetailsPanePosition::Right);
+  QCOMPARE(win->m_collections[0].collectionTree.treeMode, DetailsPaneMode::Expand);
+  QCOMPARE(win->m_collections[0].collectionTree.treeWidth, kTreeWidth);
+  QCOMPARE(win->m_currentCollectionIndex, -1);
+  QCOMPARE(row->indexOf(pane), -1);
+
+  win->show();
+  QVERIFY(QTest::qWaitForWindowExposed(win));
+
+  // Ready: the window's own start-up made the seeded collection current and
+  // the details pane manager applied its full-height sidebar state.
+  QTRY_VERIFY_WITH_TIMEOUT(win->m_currentCollectionIndex == 0 && paneMgr->isSidebarVisible() &&
+                               row->indexOf(pane) != -1,
+                           10000);
+  QCOMPARE(win->m_collections[0].name, QStringLiteral("Clips"));
+  // The tree's per-collection state was applied, not the root-view default
+  // (left + full-height, i.e. in the outer row): its seeded width, and its
+  // move into the below-toolbar row.
+  QTRY_COMPARE_WITH_TIMEOUT(panel->maximumWidth(), kTreeWidth, 10000);
+  QCOMPARE(panel->minimumWidth(), kTreeWidth);
+  QTRY_VERIFY_WITH_TIMEOUT(contentRow->indexOf(panel) != -1, 10000);
+  QVERIFY(panel->isVisible());
+  QVERIFY(pane->isVisible());
+
+  // The details pane shares the outer row with the toolbar/content column,
+  // on its right, and is not in the below-toolbar row.
+  const int paneAt = row->indexOf(pane);
+  const int columnAt = row->indexOf(column);
+  QVERIFY2(paneAt != -1, "the full-height details pane must dock in the outer row");
+  QVERIFY2(columnAt != -1, "the toolbar/content column must stay in the outer row");
+  QVERIFY2(columnAt < paneAt, "the details pane must sit right of the toolbar/content column");
+  QCOMPARE(contentRow->indexOf(pane), -1);
+
+  // The below-toolbar navigation sidebar is in the content row, not the
+  // outer row.
+  QVERIFY2(contentRow->indexOf(panel) != -1,
+           "the below-toolbar navigation sidebar must dock in the content row");
+  QCOMPARE(row->indexOf(panel), -1);
+}
