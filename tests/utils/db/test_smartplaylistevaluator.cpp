@@ -134,6 +134,8 @@ private slots:
   // Three-rule composition (Kartend-sp3ju): the fold loop runs more than once
   void matchAll_threeRules_keepsOnlyItemsMatchingEvery();
   void matchAny_threeRules_unionsInRuleOrder();
+  void matchAny_emptyFirstRule_stillReturnsLaterRules();
+  void matchAll_emptyFirstIntersection_returnsEmpty();
 
   // Same path in two collections (Kartend-3qyjj): items are keyed by
   // collection_uuid + path, never by path alone
@@ -773,6 +775,82 @@ void TestSmartPlaylistEvaluator::matchAny_threeRules_unionsInRuleOrder() {
   QCOMPARE(actual, expected);
   QCOMPARE(QSet<QString>(actual.begin(), actual.end()).size(), actual.size());
   QVERIFY(!actual.contains(QStringLiteral("/t/06-grape")));
+}
+
+void TestSmartPlaylistEvaluator::matchAny_emptyFirstRule_stillReturnsLaterRules() {
+  KartendTest::MigratedDb fixture(KartendTest::MigratedDb::OnDisk);
+  QVERIFY(fixture.isOpen());
+  QVERIFY(QFileInfo::exists(fixture.databasePath()));
+  auto db = fixture.database();
+  QVERIFY(db.isOpen());
+  seedThreeRuleTable(db);
+  if (QTest::currentTestFailed()) {
+    return;
+  }
+
+  SmartFilter::Filter noTitle = ruleOf(SmartFilter::Kind::ByTitleSearch);
+  noTitle.titleSearch = QStringLiteral("no such title");
+  QVERIFY(SmartPlaylistEvaluator::evaluate(db, noTitle).isEmpty());
+
+  SmartFilter::FilterSet set;
+  set.match = SmartFilter::MatchMode::Any;
+  set.rules = {noTitle, ruleOf(SmartFilter::Kind::HasArtwork),
+               ruleOf(SmartFilter::Kind::ContinueLater)};
+
+  // The first rule is empty, so the order starts at the second rule (HasArtwork,
+  // alphabetical: Cherry, Fig, Kiwi, Lemon, Mango), then the third rule's
+  // newcomers (Apricot, Banana, Olive). Cherry and Lemon come only from the
+  // second rule, Apricot, Banana and Olive only from the third: a fold that
+  // stops at an empty first result, or applies the All early stop to Any,
+  // loses them. Fig, Kiwi and Mango match both later rules and appear once.
+  const QStringList expected{QStringLiteral("/t/08-cherry"), QStringLiteral("/t/05-fig"),
+                             QStringLiteral("/t/04-kiwi"),   QStringLiteral("/t/03-lemon"),
+                             QStringLiteral("/t/01-mango"),  QStringLiteral("/t/09-apricot"),
+                             QStringLiteral("/t/07-banana"), QStringLiteral("/t/02-olive")};
+  const QStringList actual = pathsOf(SmartPlaylistEvaluator::evaluate(db, set));
+  QCOMPARE(actual, expected);
+  QCOMPARE(QSet<QString>(actual.begin(), actual.end()).size(), actual.size());
+  QVERIFY(!actual.contains(QStringLiteral("/t/06-grape")));
+}
+
+void TestSmartPlaylistEvaluator::matchAll_emptyFirstIntersection_returnsEmpty() {
+  KartendTest::MigratedDb fixture(KartendTest::MigratedDb::OnDisk);
+  QVERIFY(fixture.isOpen());
+  QVERIFY(QFileInfo::exists(fixture.databasePath()));
+  auto db = fixture.database();
+  QVERIFY(db.isOpen());
+  seedThreeRuleTable(db);
+  if (QTest::currentTestFailed()) {
+    return;
+  }
+
+  // Pinned: Kiwi, Lemon, Mango, Olive. Title contains "r": Apricot, Cherry,
+  // Grape. Each is nonempty on its own and the two share no item. The third
+  // rule (the one collection) matches all nine seeded items.
+  const SmartFilter::Filter pinned = ruleOf(SmartFilter::Kind::Pinned);
+  SmartFilter::Filter titleR = ruleOf(SmartFilter::Kind::ByTitleSearch);
+  titleR.titleSearch = QStringLiteral("r");
+  SmartFilter::Filter everything = ruleOf(SmartFilter::Kind::ByCollection);
+  everything.collectionUuid = QStringLiteral("u1");
+
+  const QStringList pinnedPaths = pathsOf(SmartPlaylistEvaluator::evaluate(db, pinned));
+  const QStringList titlePaths = pathsOf(SmartPlaylistEvaluator::evaluate(db, titleR));
+  QCOMPARE(pinnedPaths,
+           (QStringList{QStringLiteral("/t/04-kiwi"), QStringLiteral("/t/03-lemon"),
+                        QStringLiteral("/t/01-mango"), QStringLiteral("/t/02-olive")}));
+  QCOMPARE(titlePaths, (QStringList{QStringLiteral("/t/09-apricot"), QStringLiteral("/t/08-cherry"),
+                                    QStringLiteral("/t/06-grape")}));
+  QCOMPARE(SmartPlaylistEvaluator::evaluate(db, everything).size(), 9);
+
+  // The first two rules intersect to nothing, and adding a rule that matches
+  // everything cannot bring an item back: an intersection only shrinks. A fold
+  // that restarts from the next rule after an empty intersection (or treats an
+  // empty intermediate result as "no constraint") would return all nine items.
+  // This checks the observable result only, not which queries ran.
+  SmartFilter::FilterSet set;
+  set.match = SmartFilter::MatchMode::All;
+  set.rules = {pinned, titleR, everything};
+  QVERIFY(SmartPlaylistEvaluator::evaluate(db, set).isEmpty());
 }
 
 namespace {
