@@ -116,6 +116,12 @@ private slots:
   // then the toolbar/content column. Layout membership and order only; the
   // right-side case and the on-screen look are not covered here.
   void bothFullHeightLeft_stackNavOutermostThenPaneThenColumn();
+
+  // Kartend-auh7u: the same stacking mirrored RIGHT — the toolbar/content
+  // column, then the details pane, then the navigation sidebar outermost at
+  // the row's right end. Relative order and row membership only; the
+  // on-screen look is not covered here.
+  void bothFullHeightRight_stackColumnThenPaneThenNavOutermost();
 };
 
 #endif // TEST_COLLECTIONTREEPANEL_H
