@@ -194,6 +194,47 @@ struct SyncResult {
 /// fixture library instead of reading the user's home (Kartend-vtz2h).
 [[nodiscard]] QList<GameEntry> esdeGames(const QString &dataDir, const QString &systemKey);
 
+/// One game of an EmulationStation-style system folder (Kartend-1bwzs): the
+/// GameEntry a sync would write, plus the gamelist's text metadata, which
+/// GameEntry has no room for and a later metadata pass applies.
+struct FolderGamelistEntry {
+  GameEntry entry; ///< target = the ROM; videoPath, launchArgs, coverUrl empty.
+  QString description;
+  QString developer;
+  QString publisher;
+  QString genre;
+  QString players;
+  QString releaseDate; ///< Basic ISO8601, verbatim from the gamelist.
+};
+
+/// The import plan for ONE system folder of an EmulationStation-style layout
+/// (Batocera, RetroPie, Recalbox), where gamelist.xml sits inside the system's
+/// ROM folder. Planning only: nothing is written, copied or launched.
+struct FolderGamelistPlan {
+  /// key and displayName are the folder short name ("snes"), the naming the
+  /// ES-DE source uses for its slices; gameCount is games.size().
+  SourceSlice slice;
+  QList<FolderGamelistEntry> games;
+  /// Always unset: the emulator is per system and the gamelist does not name
+  /// one, so the user picks it (the launcher picker can suggest one).
+  LauncherProfile launcher;
+};
+
+/// Plans the system folder `systemRoot` from `gamelistPath` (empty means
+/// `gamelist.xml` in that folder). `systemRoot` is resolved once by the
+/// filesystem, and that one directory both supplies the default gamelist and
+/// roots EsdeLibrary::readFolderGamelist, whose resolved and confined paths are
+/// taken as they are — no XML path is resolved again here. When the gamelist
+/// lists one ROM more than once, the LAST record wins, as in ES-DE, and is
+/// chosen before hidden games are dropped: a final hidden record hides the game
+/// and a final visible one supplies its metadata. ROMs the gamelist does not
+/// list are not planned. The short name is the last component of `systemRoot`
+/// as given, trailing separators aside (a symlinked folder keeps its own name);
+/// an empty or unnamed root yields an empty plan, a missing folder a named
+/// slice with no games.
+[[nodiscard]] FolderGamelistPlan planFolderGamelist(const QString &systemRoot,
+                                                    const QString &gamelistPath = QString());
+
 /// listGames + syncEntries in one call — the normal production path.
 ///
 /// Pass the scope the collection was imported with, not a fresh default:
