@@ -1,8 +1,9 @@
 // Tests for UsageStatsStore.
 //
 // Uses an in-memory SQLite database with the full migration chain applied so
-// the schema mirrors what the live app sees. The Most Launched tie-break case
-// uses the shared on-disk MigratedDb fixture (production bootstrap).
+// the schema mirrors what the live app sees. The Most Launched tie-break,
+// two-collection and caller-stamp cases use the shared on-disk MigratedDb
+// fixture (production bootstrap).
 #include <QDate>
 #include <QDateTime>
 #include <QFileInfo>
@@ -68,6 +69,7 @@ private slots:
   void loadTopPlayed_filtersUnplayedAndSortsDescending();
   void loadTopPlayed_equalCountsOrderByLastPlayedDesc();
   void loadRecentlyPlayed_filtersUnplayedAndSortsByLastPlayed();
+  void recordLaunch_explicitStampDrivesRecentOrder();
   void loadNeverPlayed_returnsItemsWithZeroOrNullPlayCount();
   void countPlayedSince_filtersByCutoff();
   void loadCollectionBreakdown_groupsByUuid();
@@ -352,6 +354,63 @@ void TestUsageStatsStore::loadRecentlyPlayed_filtersUnplayedAndSortsByLastPlayed
   QCOMPARE(rows[1].path, QStringLiteral("/g/1"));
 
   closeAndRemove(db, conn);
+}
+
+void TestUsageStatsStore::recordLaunch_explicitStampDrivesRecentOrder() {
+  // Kartend-xl8eq: recordLaunch must store the caller's stamp, not the wall
+  // clock, and Recent must rank by it. The later stamp is written FIRST so
+  // insertion or write order cannot produce the expected Recent order. Real
+  // on-disk SQLite through the production bootstrap; no sleeps, no clock.
+  KartendTest::MigratedDb fixture(KartendTest::MigratedDb::OnDisk);
+  QVERIFY(fixture.isOpen());
+  QVERIFY(!fixture.databasePath().isEmpty());
+  QVERIFY(QFileInfo(fixture.databasePath()).isFile());
+  {
+    // Handles and queries live in this scope so they are destroyed before the
+    // fixture removes its connection, even when an assertion returns early.
+    auto db = fixture.database();
+    QVERIFY(db.isOpen());
+    QCOMPARE(db.databaseName(), fixture.databasePath());
+
+    QSqlQuery q(db);
+    QVERIFY2(q.exec("PRAGMA user_version"), qPrintable(q.lastError().text()));
+    QVERIFY(q.next());
+    // Must equal CURRENT_SCHEMA_VERSION in dbmigrations.cpp.
+    QCOMPARE(q.value(0).toInt(), 30);
+    q.finish();
+
+    QVERIFY2(q.exec("INSERT INTO collections (id, name, last_scanned, uuid) "
+                    "VALUES (1, 'Games', '2026-01-01', 'u1')"),
+             qPrintable(q.lastError().text()));
+    const char *const paths[] = {"/g/late", "/g/early"};
+    for (const char *path : paths) {
+      QVERIFY(q.prepare("INSERT INTO items (collection_id, collection_uuid, path, name, "
+                        "last_modified) VALUES (1, 'u1', ?, ?, '2026-01-01')"));
+      q.addBindValue(QString::fromUtf8(path));
+      q.addBindValue(QString::fromUtf8(path));
+      QVERIFY2(q.exec(), qPrintable(q.lastError().text()));
+      QCOMPARE(q.numRowsAffected(), 1);
+    }
+
+    const QDateTime base(QDate(2026, 5, 1), QTime(12, 0), QTimeZone::utc());
+    QVERIFY(base.isValid());
+    const QDateTime later = base.addSecs(60);
+
+    QVERIFY(UsageStatsStore::recordLaunch(db, "u1", "/g/late", later).isOk());
+    QVERIFY(UsageStatsStore::recordLaunch(db, "u1", "/g/early", base).isOk());
+
+    auto lateStats = UsageStatsStore::loadForItem(db, "u1", "/g/late");
+    QVERIFY(lateStats.isOk());
+    QCOMPARE(lateStats.value().playCount, qint64(1));
+    QCOMPARE(lateStats.value().lastPlayed, later.toString(Qt::ISODate));
+
+    auto recent = UsageStatsStore::loadRecentlyPlayed(db, 10);
+    QVERIFY(recent.isOk());
+    const auto rows = recent.value();
+    QCOMPARE(rows.size(), 2);
+    QCOMPARE(rows[0].path, QStringLiteral("/g/late"));
+    QCOMPARE(rows[1].path, QStringLiteral("/g/early"));
+  }
 }
 
 void TestUsageStatsStore::loadNeverPlayed_returnsItemsWithZeroOrNullPlayCount() {
