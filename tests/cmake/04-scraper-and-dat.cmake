@@ -245,6 +245,19 @@ kartend_add_test(NAME WikidataPlatformPhoto
   LINK kartend_data kartend_api kartend_utils
 )
 
+# Wikimedia User-Agent pin (Kartend-ylm86): every Wikidata / Wikipedia /
+# Wikimedia Commons request the real WikidataLogoProvider builds, captured
+# offline at ProviderBase's fetch seam, names Kartend, this build's version
+# and the project URL. The expected version comes from the same VERSION-file
+# PROJECT_VERSION the app is built with, under a name production never reads.
+kartend_add_test(NAME test_wikimedia_user_agent
+  SOURCES modules/scraper/test_wikimedia_user_agent.cpp
+  LINK kartend_data kartend_api kartend_utils
+)
+target_compile_definitions(test_wikimedia_user_agent PRIVATE
+  KARTEND_TEST_EXPECTED_VERSION="${PROJECT_VERSION}"
+)
+
 # Explicit platform wallpaper choice (Kartend-ji94z): the real entity
 # coordinator offline with a synthetic Background-role platform asset keeps a
 # marked wallpaper and replaces unmarked or stale-marked ones as before.
