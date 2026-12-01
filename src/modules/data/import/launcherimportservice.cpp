@@ -401,6 +401,25 @@ QList<GameEntry> esdeEntries(const QString &systemKey) {
   return esdeGames(EsdeLibrary::defaultDataDir(), systemKey);
 }
 
+/// True only for a Windows drive root ("C:/"), whose trailing separator is
+/// what makes it the root rather than the drive's current directory. Elsewhere
+/// "snes:/" is an ordinary folder named "snes:" and loses its separator.
+bool isDriveRoot(const QString &path) {
+#ifdef Q_OS_WIN
+  return path.size() == 3 && path.at(0).isLetter() && path.at(1) == QLatin1Char(':') &&
+         path.at(2) == QLatin1Char('/');
+#else
+  Q_UNUSED(path);
+  return false;
+#endif
+}
+
+/// `path` lies strictly inside the canonical directory `root`.
+bool isInside(const QString &path, const QString &root) {
+  const QString prefix = root.endsWith(QLatin1Char('/')) ? root : root + QLatin1Char('/');
+  return path.size() > prefix.size() && path.startsWith(prefix);
+}
+
 } // namespace
 
 auto esdeGames(const QString &dataDir, const QString &systemKey) -> QList<GameEntry> {
@@ -447,8 +466,7 @@ auto planFolderGamelist(const QString &systemRoot, const QString &gamelistPath)
   // ("roms/snes/"); the path is not lexically cleaned, because "link/../snes"
   // cleaned is a different directory from the one the filesystem opens.
   QString given = QDir::fromNativeSeparators(systemRoot);
-  while (given.size() > 1 && given.endsWith(QLatin1Char('/')) &&
-         !given.endsWith(QLatin1String(":/"))) {
+  while (given.size() > 1 && given.endsWith(QLatin1Char('/')) && !isDriveRoot(given)) {
     given.chop(1);
   }
   // The DIRECTORY is resolved once, by the filesystem, and that one directory
@@ -505,6 +523,66 @@ auto planFolderGamelist(const QString &systemRoot, const QString &gamelistPath)
   }
   plan.slice.gameCount = static_cast<int>(plan.games.size());
   return plan;
+}
+
+auto planGamelistRomsRoot(const QString &romsRoot) -> QList<FolderGamelistPlan> {
+  QList<FolderGamelistPlan> plans;
+  // A blank root is no choice at all, never the current directory.
+  if (romsRoot.trimmed().isEmpty()) {
+    return plans;
+  }
+  const QFileInfo rootInfo(romsRoot);
+  if (!rootInfo.isDir()) {
+    return plans; // missing, or a file where the ROMs root should be
+  }
+  const QString root = rootInfo.canonicalFilePath();
+  if (root.isEmpty()) {
+    return plans;
+  }
+
+  // Immediate subdirectories only (no recursion), hidden ones skipped. QDir
+  // leaves out natively hidden folders, but on Windows that is the hidden
+  // attribute, not a leading dot, so a dot-named folder (".cache") is skipped
+  // here explicitly on every platform. A symlinked system folder keeps its own
+  // name but must resolve inside the root. Sorted here rather than by QDir so
+  // the order is locale-independent.
+  QStringList names;
+  for (const QFileInfo &child :
+       QDir(root).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::NoSort)) {
+    if (child.fileName().startsWith(QLatin1Char('.'))) {
+      continue;
+    }
+    if (isInside(child.canonicalFilePath(), root)) {
+      names.append(child.fileName());
+    }
+  }
+  std::sort(names.begin(), names.end(), [](const QString &a, const QString &b) {
+    const int folded = QString::compare(a, b, Qt::CaseInsensitive);
+    return folded != 0 ? folded < 0 : a < b;
+  });
+
+  const QString prefix = root.endsWith(QLatin1Char('/')) ? root : root + QLatin1Char('/');
+  for (const QString &name : names) {
+    FolderGamelistPlan plan = planFolderGamelist(prefix + name);
+    if (plan.games.isEmpty() || plan.slice.key.isEmpty()) {
+      continue; // not a system folder, or nothing importable listed
+    }
+    // planFolderGamelist resolves the folder again; every path it hands back
+    // is confined to that resolution, so a path outside the root means the
+    // folder was swapped for an escaping link in between. Drop the system.
+    const bool contained =
+        std::all_of(plan.games.cbegin(), plan.games.cend(), [&root](const FolderGamelistEntry &g) {
+          const GameEntry &e = g.entry;
+          return isInside(e.target, root) &&
+                 (e.coverPath.isEmpty() || isInside(e.coverPath, root)) &&
+                 (e.logoPath.isEmpty() || isInside(e.logoPath, root)) &&
+                 (e.heroPath.isEmpty() || isInside(e.heroPath, root));
+        });
+    if (contained) {
+      plans.append(std::move(plan));
+    }
+  }
+  return plans;
 }
 
 auto sourceSlices(const QString &sourceId) -> QList<SourceSlice> {

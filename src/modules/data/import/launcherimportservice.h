@@ -235,6 +235,16 @@ struct FolderGamelistPlan {
 [[nodiscard]] FolderGamelistPlan planFolderGamelist(const QString &systemRoot,
                                                     const QString &gamelistPath = QString());
 
+/// Plans every system folder directly inside the ROMs root `romsRoot`
+/// (Batocera's /userdata/roms, RetroPie's ~/RetroPie/roms): one
+/// planFolderGamelist plan per immediate subdirectory whose own gamelist.xml
+/// lists at least one importable game, ordered by folder name
+/// (case-insensitively, ties broken case-sensitively). Not recursive; hidden
+/// folders (natively hidden, or dot-named on every platform) are skipped, and a symlinked system
+/// folder that resolves outside the root is refused. A blank, missing or non-directory root plans
+/// nothing; it is never taken as the current directory. Planning only.
+[[nodiscard]] QList<FolderGamelistPlan> planGamelistRomsRoot(const QString &romsRoot);
+
 /// listGames + syncEntries in one call — the normal production path.
 ///
 /// Pass the scope the collection was imported with, not a fresh default:
