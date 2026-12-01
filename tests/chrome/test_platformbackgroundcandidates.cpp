@@ -17,6 +17,7 @@
 #include "screenscrapersystemcache.h"
 #include "screenscrapersystems.h"
 
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
@@ -24,8 +25,13 @@
 #include <QFile>
 #include <QMap>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QUuid>
+
+#include <memory>
+#include <utility>
 
 using PlatformBackgroundCandidates::Candidate;
 
@@ -130,6 +136,10 @@ private slots:
   void cachedSourceListsTheCachedMatchingPlatformOffline();
   void cachedSourceOverrideWinsAndNeedsNoCache();
   void cachedSourceMissingMalformedOrEmptyCacheYieldsNothing();
+  void cacheTestModeMappingRequiresTheExactNativeRelationship();
+  void privateCacheDirsShareAnAbsentParentWithoutRemovingIt();
+  void privateCacheDirRefusesExistingOrRedirectedTargets();
+  void defaultCacheSourceUsesTheResolvedDefaultLocation();
   void newPickReplacesSavedChoiceAndSurvivesReopen();
 };
 
@@ -656,6 +666,554 @@ void TestPlatformBackgroundCandidates::cachedSourceMissingMalformedOrEmptyCacheY
 
   QVERIFY(!QFileInfo::exists(missingCache));
   QCOMPARE(snapshot(tmp.path()), before);
+}
+
+namespace {
+
+/// The QStandardPaths backends whose test-mode CacheLocation mapping
+/// testCacheMapping() knows. A parameter, not only the host, so the
+/// synthetic checks exercise every branch on any build host.
+enum class CacheOs { Xdg, MacOS, Windows, Unsupported };
+
+constexpr CacheOs kHostCacheOs =
+#if defined(Q_OS_MACOS)
+    CacheOs::MacOS;
+#elif defined(Q_OS_WIN)
+    CacheOs::Windows;
+#elif defined(Q_OS_UNIX) && !defined(Q_OS_DARWIN) && !defined(Q_OS_ANDROID)
+    CacheOs::Xdg;
+#else
+    CacheOs::Unsupported;
+#endif
+
+Qt::CaseSensitivity pathCase(CacheOs os) {
+  return os == CacheOs::Windows ? Qt::CaseInsensitive : Qt::CaseSensitive;
+}
+
+/// An absolute path already in Qt's clean '/'-separated form for `os`: no
+/// '..', '.', doubled or trailing separator, backslash or control character.
+bool isCleanAbsolute(CacheOs os, const QString &path) {
+  if (path.isEmpty() || path != QDir::cleanPath(path)) return false;
+  for (const QChar c : path) {
+    if (c.unicode() < 0x20 || c == QLatin1Char('\\')) return false;
+  }
+  if (os == CacheOs::Windows) {
+    return path.size() >= 3 && path.at(0).isLetter() && path.at(1) == QLatin1Char(':') &&
+           path.at(2) == QLatin1Char('/');
+  }
+  return path.startsWith(QLatin1Char('/'));
+}
+
+/// True when `path` lies strictly inside `root` (both clean and absolute).
+bool isInside(const QString &path, const QString &root, Qt::CaseSensitivity cs) {
+  return !root.isEmpty() && path.startsWith(root + QLatin1Char('/'), cs);
+}
+
+/// True when `path` is `root` itself or lies inside it.
+bool isAtOrInside(const QString &path, const QString &root, Qt::CaseSensitivity cs) {
+  return path.compare(root, cs) == 0 || isInside(path, root, cs);
+}
+
+/// A symlink, Windows junction or shortcut, dangling or not.
+bool isLink(const QString &path) {
+  const QFileInfo info(path);
+  return info.isSymLink() || info.isJunction();
+}
+
+/// What testCacheMapping() proved: Qt's test tree for this platform and the
+/// one directory a run may own inside it. `problem` is empty on success.
+struct CacheMapping {
+  QString testBase;
+  QString privateDir;
+  QString problem;
+};
+
+/// Proves from Qt's own two answers that test mode switched cache trees.
+/// `normal` and `test` are writableLocation(CacheLocation) with test mode off
+/// and on, both under organization "" and application `token`; `home` is
+/// QDir::homePath() at that moment. Qt 6 builds them natively as follows:
+///  - XDG (qstandardpaths_unix.cpp): test = <home>/.qttest/cache/<app>; normal
+///    = $XDG_CACHE_HOME (or <home>/.cache) + /<app>, so normal is free-form.
+///  - macOS (qstandardpaths_mac.mm): normal = NSCachesDirectory + /<app>, from
+///    Foundation; test = normal with QDir::homePath() replaced by
+///    <home>/.qttest, which only changes a normal path below <home>/.
+///  - Windows (qstandardpaths_win.cpp): <base> = SHGetKnownFolderPath(
+///    FOLDERID_LocalAppData), ignoring HOME and the environment; normal =
+///    <base>/<app>/cache, test = <base>/qttest/<app>/cache.
+/// Only that exact relationship is accepted: a test-like directory name
+/// somewhere in a path, or two paths that merely differ, proves nothing. Any
+/// other platform or shape fails closed.
+CacheMapping testCacheMapping(CacheOs os, const QString &normal, const QString &test,
+                              const QString &home, const QString &token) {
+  const Qt::CaseSensitivity cs = pathCase(os);
+  const auto fail = [](const QString &why) { return CacheMapping{{}, {}, why}; };
+  if (token.isEmpty() || token.contains(QLatin1Char('/')) || token.contains(QLatin1Char('\\')))
+    return fail(QStringLiteral("unusable token"));
+  if (!isCleanAbsolute(os, normal) || !isCleanAbsolute(os, test))
+    return fail(QStringLiteral("cache locations are not clean absolute paths"));
+  if (normal.compare(test, cs) == 0)
+    return fail(QStringLiteral("test mode left the cache location unchanged: ") + normal);
+  const QString app = QLatin1Char('/') + token;
+  CacheMapping m;
+  switch (os) {
+  case CacheOs::Xdg:
+  case CacheOs::MacOS: {
+    if (!isCleanAbsolute(os, home) || home == QLatin1String("/"))
+      return fail(QStringLiteral("unusable home: ") + home);
+    if (!normal.endsWith(app, cs))
+      return fail(QStringLiteral("normal location does not end in the token: ") + normal);
+    m.testBase = home + QStringLiteral("/.qttest");
+    QString expected;
+    if (os == CacheOs::Xdg) {
+      expected = m.testBase + QStringLiteral("/cache") + app;
+    } else {
+      if (!normal.startsWith(home + QLatin1Char('/'), cs))
+        return fail(QStringLiteral("Foundation cache ") + normal +
+                    QStringLiteral(" is not below home ") + home);
+      expected = m.testBase + normal.mid(home.size());
+    }
+    if (test.compare(expected, cs) != 0)
+      return fail(QStringLiteral("test location ") + test + QStringLiteral(" is not ") + expected);
+    m.privateDir = test;
+    break;
+  }
+  case CacheOs::Windows: {
+    const QString tail = app + QStringLiteral("/cache");
+    if (!normal.endsWith(tail, cs))
+      return fail(QStringLiteral("normal location does not end in <token>/cache: ") + normal);
+    const QString base = normal.chopped(tail.size());
+    if (!isCleanAbsolute(os, base))
+      return fail(QStringLiteral("unusable Local AppData base: ") + base);
+    m.testBase = base + QStringLiteral("/qttest");
+    if (test.compare(m.testBase + tail, cs) != 0)
+      return fail(QStringLiteral("test location ") + test + QStringLiteral(" is not ") +
+                  m.testBase + tail);
+    m.privateDir = m.testBase + app;
+    break;
+  }
+  case CacheOs::Unsupported:
+    return fail(QStringLiteral("no known test-mode cache mapping on this platform"));
+  }
+  if (!isInside(m.privateDir, m.testBase, cs) || !isAtOrInside(test, m.privateDir, cs) ||
+      isAtOrInside(normal, m.privateDir, cs) || isAtOrInside(m.privateDir, normal, cs))
+    return fail(m.privateDir + QStringLiteral(" overlaps the normal cache ") + normal);
+  return m;
+}
+
+/// Exactly one private directory, `dir`, strictly inside `base`. reserve()
+/// creates it with a single exclusive mkdir after checking that nothing sits
+/// there yet and that no link between `base` and it could redirect the I/O;
+/// shared parents may be created (mkpath) but are never removed. Only a
+/// directory this object created is removed, on destruction.
+class PrivateCacheDir {
+public:
+  PrivateCacheDir(QString base, QString dir, Qt::CaseSensitivity cs)
+      : m_base(std::move(base)), m_dir(std::move(dir)), m_cs(cs) {}
+  ~PrivateCacheDir() {
+    if (m_owned) QDir(m_dir).removeRecursively();
+  }
+  PrivateCacheDir(const PrivateCacheDir &) = delete;
+  PrivateCacheDir &operator=(const PrivateCacheDir &) = delete;
+
+  /// Empty on success; otherwise why nothing (more) was reserved.
+  QString reserve() {
+    if (m_owned) return QStringLiteral("already reserved");
+    if (!isInside(m_dir, m_base, m_cs)) return m_dir + QStringLiteral(" is not inside ") + m_base;
+    if (QFileInfo::exists(m_dir) || isLink(m_dir)) return m_dir + QStringLiteral(" already exists");
+    QString why = linkBetweenBaseAndDir();
+    if (!why.isEmpty()) return why;
+    const QString parent = QFileInfo(m_dir).path();
+    if (!QDir().mkpath(parent)) return QStringLiteral("could not create ") + parent;
+    why = linkBetweenBaseAndDir();
+    if (!why.isEmpty()) return why;
+    // Exclusive: fails if anything appeared at m_dir meanwhile, so an
+    // existing directory is never adopted.
+    if (!QDir().mkdir(m_dir)) return QStringLiteral("could not create ") + m_dir;
+    m_owned = true;
+    if (isLink(m_dir) || !QFileInfo(m_dir).isDir())
+      return m_dir + QStringLiteral(" is not a real directory");
+    return {};
+  }
+
+  bool owned() const { return m_owned; }
+  const QString &path() const { return m_dir; }
+
+private:
+  /// Each existing component from `base` down to the parent of `dir` must be
+  /// a real directory, not a symlink or junction.
+  QString linkBetweenBaseAndDir() const {
+    for (QString a = QFileInfo(m_dir).path();; a = QFileInfo(a).path()) {
+      if (isLink(a)) return a + QStringLiteral(" is a link");
+      if (QFileInfo::exists(a) && !QFileInfo(a).isDir())
+        return a + QStringLiteral(" is not a directory");
+      if (a.compare(m_base, m_cs) == 0) return {};
+      if (!isInside(a, m_base, m_cs)) return a + QStringLiteral(" left ") + m_base;
+    }
+  }
+
+  QString m_base;
+  QString m_dir;
+  Qt::CaseSensitivity m_cs;
+  bool m_owned = false;
+};
+
+/// Scoped Qt identity for the real default-cache lookup: records test mode,
+/// organization and application name, resolves (as strings only) the
+/// original identity's normal and fixed shared test caches, then switches to
+/// organization "" / a fresh unique application token and resolves that
+/// identity's normal and test-mode CacheLocation plus QDir::homePath(). It
+/// leaves test mode on and restores all three settings on every exit.
+class ScopedTokenIdentity {
+public:
+  ScopedTokenIdentity()
+      : m_wasTestMode(QStandardPaths::isTestModeEnabled()),
+        m_oldOrg(QCoreApplication::organizationName()),
+        m_oldApp(QCoreApplication::applicationName()),
+        m_token(QStringLiteral("kartend-pbc-") +
+                QUuid::createUuid().toString(QUuid::WithoutBraces)) {
+    QStandardPaths::setTestModeEnabled(false);
+    m_originalNormal = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    QStandardPaths::setTestModeEnabled(true);
+    m_originalTest = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    QCoreApplication::setOrganizationName(QString());
+    QCoreApplication::setApplicationName(m_token);
+    QStandardPaths::setTestModeEnabled(false);
+    m_normal = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    QStandardPaths::setTestModeEnabled(true);
+    m_test = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    m_home = QDir::homePath();
+  }
+  ~ScopedTokenIdentity() {
+    QCoreApplication::setOrganizationName(m_oldOrg);
+    QCoreApplication::setApplicationName(m_oldApp);
+    QStandardPaths::setTestModeEnabled(m_wasTestMode);
+  }
+  ScopedTokenIdentity(const ScopedTokenIdentity &) = delete;
+  ScopedTokenIdentity &operator=(const ScopedTokenIdentity &) = delete;
+
+  const QString &token() const { return m_token; }
+  const QString &normal() const { return m_normal; }
+  const QString &test() const { return m_test; }
+  const QString &home() const { return m_home; }
+  const QString &originalNormal() const { return m_originalNormal; }
+  const QString &originalTest() const { return m_originalTest; }
+
+private:
+  bool m_wasTestMode;
+  QString m_oldOrg;
+  QString m_oldApp;
+  QString m_token;
+  QString m_originalNormal;
+  QString m_originalTest;
+  QString m_normal;
+  QString m_test;
+  QString m_home;
+};
+
+} // namespace
+
+void TestPlatformBackgroundCandidates::defaultCacheSourceUsesTheResolvedDefaultLocation() {
+  // The gallery will call the one-argument overload, which reads the catalog
+  // from ScreenScraperSystemCache::defaultCachePath(). Exercise that real
+  // resolution inside a private, per-run namespace of Qt's native test-mode
+  // cache tree (see ScopedCacheNamespace).
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  const QString shared = writeSnesArtTree(tmp.path());
+
+  ScopedTokenIdentity id;
+  QVERIFY(QStandardPaths::isTestModeEnabled());
+  QCOMPARE(QCoreApplication::applicationName(), id.token());
+  QVERIFY(QCoreApplication::organizationName().isEmpty());
+  // Containment first, before any directory is created or any cache file is
+  // read or written. Qt's own normal and test-mode answers for this token
+  // must stand in the exact native relationship (testCacheMapping), and the
+  // default path the production resolver gives now must lie in the one
+  // private directory that relationship yields, inside test-mode
+  // CacheLocation, and away from the normal caches of both identities and
+  // this binary's fixed shared test cache. On failure the test stops here
+  // with nothing on disk touched.
+  const QString defaultPath = ScreenScraperSystemCache::defaultCachePath();
+  QCOMPARE(QStandardPaths::writableLocation(QStandardPaths::CacheLocation), id.test());
+  const CacheMapping map =
+      testCacheMapping(kHostCacheOs, id.normal(), id.test(), id.home(), id.token());
+  QVERIFY2(map.problem.isEmpty(), qPrintable(map.problem));
+  const Qt::CaseSensitivity cs = pathCase(kHostCacheOs);
+  QVERIFY2(isCleanAbsolute(kHostCacheOs, defaultPath) && isInside(defaultPath, id.test(), cs) &&
+               isInside(defaultPath, map.privateDir, cs),
+           qPrintable(defaultPath));
+  for (const QString &other : {id.normal(), id.originalNormal(), id.originalTest()}) {
+    QVERIFY2(!other.isEmpty(), "a reference cache location did not resolve");
+    QVERIFY2(!isAtOrInside(defaultPath, other, cs) && !isAtOrInside(map.privateDir, other, cs) &&
+                 !isAtOrInside(other, map.privateDir, cs),
+             qPrintable(map.privateDir + QStringLiteral(" overlaps ") + other));
+  }
+  qInfo("containment: default cache path is in this run's private dir of Qt's test tree");
+
+  // First disk change: the private directory, created exclusively.
+  PrivateCacheDir dir(map.testBase, map.privateDir, cs);
+  const QString reserveProblem = dir.reserve();
+  QVERIFY2(reserveProblem.isEmpty(), qPrintable(reserveProblem));
+  QVERIFY(snapshot(dir.path()).isEmpty());
+  QVERIFY(!QFileInfo::exists(defaultPath));
+
+  // Autodetectable name, no ScreenScraper system-id override, art for its
+  // platform (2) and for another platform (1) plus a non-background role.
+  const CollectionConfig snes = collectionAt(
+      QStringLiteral("snes"), placeholderArtworkDir(tmp.path()), -1, {QStringLiteral("sfc")});
+  QCOMPARE(snes.scraperOverrides.screenscraperSystemId, -1);
+  QCOMPARE(CollectionPlatformBackgrounds::sharedRoot(snes), shared);
+
+  // No cache at the default location: nothing is guessed, nothing created.
+  const QMap<QString, QByteArray> beforeEmpty = snapshot(tmp.path());
+  QVERIFY(CollectionPlatformBackgrounds::forCollectionFromCache(snes).isEmpty());
+  QVERIFY(!QFileInfo::exists(defaultPath));
+  QCOMPARE(snapshot(tmp.path()), beforeEmpty);
+  QVERIFY(snapshot(dir.path()).isEmpty());
+  QVERIFY(QDir(dir.path())
+              .isEmpty(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System));
+  qInfo("missing cache: no candidates, no cache file or directory created");
+
+  // Seed the synthetic catalog at the resolved default through the real
+  // cache writer; the one-argument overload now lists platform 2 alone.
+  QVERIFY(ScreenScraperSystemCache::saveSystems(defaultPath, syntheticSystems()));
+  QVERIFY(QFileInfo::exists(defaultPath));
+  const QMap<QString, QByteArray> beforeSeeded = snapshot(tmp.path());
+  const QMap<QString, QByteArray> cacheBefore = snapshot(dir.path());
+  QCOMPARE(cacheBefore.keys(), QStringList{QDir(dir.path()).relativeFilePath(defaultPath)});
+
+  const QList<Candidate> got = CollectionPlatformBackgrounds::forCollectionFromCache(snes);
+  const QDir s(shared);
+  const QList<Candidate> want{
+      {QStringLiteral("illustration"), s.filePath(QStringLiteral("illustration/platform_2.png"))},
+      {QStringLiteral("photo"), s.filePath(QStringLiteral("photo/platform_2.jpg"))},
+  };
+  QCOMPARE(got, want);
+  QCOMPARE(snapshot(tmp.path()), beforeSeeded);
+  QCOMPARE(snapshot(dir.path()), cacheBefore);
+  QCOMPARE(ScreenScraperSystemCache::defaultCachePath(), defaultPath);
+  qInfo("seeded cache: exact illustration/photo list, art and cache unchanged");
+}
+
+void TestPlatformBackgroundCandidates::cacheTestModeMappingRequiresTheExactNativeRelationship() {
+  // Synthetic path values only; nothing on disk. Each platform branch runs on
+  // every host so the fail-closed cases are checked everywhere.
+  const QString t = QStringLiteral("kartend-pbc-token");
+  const QString homeX = QStringLiteral("/home/u");
+
+  // XDG: test mode yields exactly <home>/.qttest/cache/<token>.
+  CacheMapping m = testCacheMapping(CacheOs::Xdg, QStringLiteral("/home/u/.cache/") + t,
+                                    QStringLiteral("/home/u/.qttest/cache/") + t, homeX, t);
+  QVERIFY2(m.problem.isEmpty(), qPrintable(m.problem));
+  QCOMPARE(m.testBase, QStringLiteral("/home/u/.qttest"));
+  QCOMPARE(m.privateDir, QStringLiteral("/home/u/.qttest/cache/") + t);
+  // Unchanged normal base that happens to contain test-like names
+  // (XDG_CACHE_HOME pointed at a .qttest/cache directory): rejected.
+  const QString markerOnly = QStringLiteral("/home/u/.qttest/cache/") + t;
+  QVERIFY(!testCacheMapping(CacheOs::Xdg, markerOnly, markerOnly, homeX, t).problem.isEmpty());
+  // Test tree below another home, or a longer home containing the expected one.
+  QVERIFY(!testCacheMapping(CacheOs::Xdg, QStringLiteral("/home/u/.cache/") + t,
+                            QStringLiteral("/srv/x/.qttest/cache/") + t, homeX, t)
+               .problem.isEmpty());
+  QVERIFY(!testCacheMapping(CacheOs::Xdg, QStringLiteral("/home/u/.cache/") + t,
+                            QStringLiteral("/home/uv/.qttest/cache/") + t, homeX, t)
+               .problem.isEmpty());
+  // Diverging app names, or a normal cache nested in the private dir.
+  QVERIFY(!testCacheMapping(CacheOs::Xdg, QStringLiteral("/home/u/.cache/other"),
+                            QStringLiteral("/home/u/.qttest/cache/") + t, homeX, t)
+               .problem.isEmpty());
+  QVERIFY(!testCacheMapping(CacheOs::Xdg, markerOnly + QLatin1Char('/') + t, markerOnly, homeX, t)
+               .problem.isEmpty());
+  // Empty, relative, unclean, newline-bearing values, or an unusable home.
+  QVERIFY(!testCacheMapping(CacheOs::Xdg, QString(), markerOnly, homeX, t).problem.isEmpty());
+  QVERIFY(!testCacheMapping(CacheOs::Xdg, QStringLiteral(".cache/") + t, markerOnly, homeX, t)
+               .problem.isEmpty());
+  QVERIFY(!testCacheMapping(CacheOs::Xdg, QStringLiteral("/home/u/.cache/") + t,
+                            QStringLiteral("/home/u/x/../.qttest/cache/") + t, homeX, t)
+               .problem.isEmpty());
+  QVERIFY(!testCacheMapping(CacheOs::Xdg, QStringLiteral("/home/u/.cache/") + t,
+                            QStringLiteral("/home/u\n/.qttest/cache/") + t,
+                            QStringLiteral("/home/u\n"), t)
+               .problem.isEmpty());
+  QVERIFY(!testCacheMapping(CacheOs::Xdg, QStringLiteral("/.cache/") + t,
+                            QStringLiteral("//.qttest/cache/") + t, QStringLiteral("/"), t)
+               .problem.isEmpty());
+  QVERIFY(!testCacheMapping(CacheOs::Xdg, QStringLiteral("/home/u/.cache/") + t, markerOnly,
+                            QString(), t)
+               .problem.isEmpty());
+
+  // macOS: the Foundation cache below <home>/ mapped to <home>/.qttest/...
+  const QString homeM = QStringLiteral("/Users/u");
+  const QString macNormal = QStringLiteral("/Users/u/Library/Caches/") + t;
+  m = testCacheMapping(CacheOs::MacOS, macNormal,
+                       QStringLiteral("/Users/u/.qttest/Library/Caches/") + t, homeM, t);
+  QVERIFY2(m.problem.isEmpty(), qPrintable(m.problem));
+  QCOMPARE(m.testBase, QStringLiteral("/Users/u/.qttest"));
+  QCOMPARE(m.privateDir, QStringLiteral("/Users/u/.qttest/Library/Caches/") + t);
+  // Synthetic HOME: Qt leaves the Foundation path unchanged, even one that
+  // already contains a .qttest directory, so both answers are equal.
+  const QString macMarker = QStringLiteral("/Users/u/.qttest/Library/Caches/") + t;
+  QVERIFY(!testCacheMapping(CacheOs::MacOS, macMarker, macMarker, QStringLiteral("/tmp/h"), t)
+               .problem.isEmpty());
+  QVERIFY(!testCacheMapping(CacheOs::MacOS, macNormal, macNormal, QStringLiteral("/tmp/h"), t)
+               .problem.isEmpty());
+  // HOME a prefix of the account home (/Users/u vs /Users/uv): Qt's plain
+  // string replace yields /Users/u/.qttestv/...; not a real mapping.
+  QVERIFY(!testCacheMapping(CacheOs::MacOS, QStringLiteral("/Users/uv/Library/Caches/") + t,
+                            QStringLiteral("/Users/u/.qttestv/Library/Caches/") + t, homeM, t)
+               .problem.isEmpty());
+  // A best-guess directory that is not the prefix mapping.
+  QVERIFY(!testCacheMapping(CacheOs::MacOS, macNormal,
+                            QStringLiteral("/Users/u/.qttest/Caches/") + t, homeM, t)
+               .problem.isEmpty());
+  QVERIFY(!testCacheMapping(CacheOs::MacOS, macNormal,
+                            QStringLiteral("/Users/u/Library/Caches/qttest/") + t, homeM, t)
+               .problem.isEmpty());
+
+  // Windows: <LocalAppData>/<token>/cache vs <LocalAppData>/qttest/<token>/cache.
+  const QString lad = QStringLiteral("C:/Users/u/AppData/Local");
+  m = testCacheMapping(CacheOs::Windows, lad + QLatin1Char('/') + t + QStringLiteral("/cache"),
+                       lad + QStringLiteral("/qttest/") + t + QStringLiteral("/cache"), QString(),
+                       t);
+  QVERIFY2(m.problem.isEmpty(), qPrintable(m.problem));
+  QCOMPARE(m.testBase, lad + QStringLiteral("/qttest"));
+  QCOMPARE(m.privateDir, lad + QStringLiteral("/qttest/") + t);
+  // Paths compare case-insensitively there.
+  QVERIFY(testCacheMapping(
+              CacheOs::Windows, lad.toLower() + QLatin1Char('/') + t + QStringLiteral("/cache"),
+              lad + QStringLiteral("/QtTest/") + t + QStringLiteral("/cache"), QString(), t)
+              .problem.isEmpty());
+  // Unchanged base that contains a qttest directory.
+  const QString winMarker = lad + QStringLiteral("/qttest/") + t + QStringLiteral("/cache");
+  QVERIFY(
+      !testCacheMapping(CacheOs::Windows, winMarker, winMarker, QString(), t).problem.isEmpty());
+  // Diverging app names under the same base.
+  QVERIFY(!testCacheMapping(CacheOs::Windows, lad + QStringLiteral("/other/cache"), winMarker,
+                            QString(), t)
+               .problem.isEmpty());
+  // A different base (the environment's LOCALAPPDATA vs the known folder).
+  QVERIFY(!testCacheMapping(CacheOs::Windows, lad + QLatin1Char('/') + t + QStringLiteral("/cache"),
+                            QStringLiteral("D:/sandbox/qttest/") + t + QStringLiteral("/cache"),
+                            QString(), t)
+               .problem.isEmpty());
+  QVERIFY(!testCacheMapping(CacheOs::Windows,
+                            QStringLiteral("C:\\x\\") + t + QStringLiteral("\\cache"), winMarker,
+                            QString(), t)
+               .problem.isEmpty());
+
+  // Unsupported platforms, or an unusable token, fail closed.
+  QVERIFY(!testCacheMapping(CacheOs::Unsupported, QStringLiteral("/a/") + t,
+                            QStringLiteral("/b/") + t, QStringLiteral("/a"), t)
+               .problem.isEmpty());
+  QVERIFY(!testCacheMapping(CacheOs::Xdg, QStringLiteral("/home/u/.cache"),
+                            QStringLiteral("/home/u/.qttest/cache"), homeX, QString())
+               .problem.isEmpty());
+}
+
+void TestPlatformBackgroundCandidates::privateCacheDirsShareAnAbsentParentWithoutRemovingIt() {
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  const QString base = tmp.filePath(QStringLiteral("home/.qttest"));
+  const QString parent = base + QStringLiteral("/cache");
+  QVERIFY(!QFileInfo::exists(tmp.filePath(QStringLiteral("home"))));
+
+  // Two overlapping lifetimes, the common parent initially absent.
+  auto a =
+      std::make_unique<PrivateCacheDir>(base, parent + QStringLiteral("/tok-a"), Qt::CaseSensitive);
+  auto b =
+      std::make_unique<PrivateCacheDir>(base, parent + QStringLiteral("/tok-b"), Qt::CaseSensitive);
+  QCOMPARE(a->reserve(), QString());
+  QCOMPARE(b->reserve(), QString());
+  QVERIFY(a->owned() && b->owned());
+  QVERIFY(QFileInfo(a->path()).isDir() && QFileInfo(b->path()).isDir());
+  touch(a->path(), QStringLiteral("kartend/a.json"));
+  touch(b->path(), QStringLiteral("kartend/b.json"));
+
+  // Cleaning one leaves the other and the parent usable.
+  a.reset();
+  QVERIFY(!QFileInfo::exists(parent + QStringLiteral("/tok-a")));
+  QVERIFY(QFileInfo(parent).isDir());
+  QVERIFY(QFileInfo::exists(b->path() + QStringLiteral("/kartend/b.json")));
+  touch(b->path(), QStringLiteral("kartend/b2.json"));
+  auto c =
+      std::make_unique<PrivateCacheDir>(base, parent + QStringLiteral("/tok-c"), Qt::CaseSensitive);
+  QCOMPARE(c->reserve(), QString());
+
+  // Cleanup never removes the shared parent, even once it is empty.
+  b.reset();
+  QVERIFY(!QFileInfo::exists(parent + QStringLiteral("/tok-b")));
+  QVERIFY(QFileInfo(parent).isDir());
+  QVERIFY(QFileInfo(c->path()).isDir());
+  c.reset();
+  QVERIFY(!QFileInfo::exists(parent + QStringLiteral("/tok-c")));
+  QVERIFY(QFileInfo(parent).isDir());
+  QVERIFY(
+      QDir(parent).isEmpty(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System));
+  QVERIFY(QFileInfo(base).isDir());
+}
+
+void TestPlatformBackgroundCandidates::privateCacheDirRefusesExistingOrRedirectedTargets() {
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  const QString base = tmp.filePath(QStringLiteral(".qttest"));
+  const QString parent = base + QStringLiteral("/cache");
+
+  // A pre-existing private directory is refused and never adopted or removed.
+  touch(parent, QStringLiteral("taken/keep.json"), "keep");
+  {
+    PrivateCacheDir taken(base, parent + QStringLiteral("/taken"), Qt::CaseSensitive);
+    QVERIFY(!taken.reserve().isEmpty());
+    QVERIFY(!taken.owned());
+  }
+  QVERIFY(QFileInfo::exists(parent + QStringLiteral("/taken/keep.json")));
+  // A file where the directory would go.
+  touch(parent, QStringLiteral("plain"), "f");
+  {
+    PrivateCacheDir file(base, parent + QStringLiteral("/plain"), Qt::CaseSensitive);
+    QVERIFY(!file.reserve().isEmpty());
+    QVERIFY(!file.owned());
+  }
+  QVERIFY(QFileInfo(parent + QStringLiteral("/plain")).isFile());
+  // A target outside the base, or the base itself.
+  {
+    PrivateCacheDir outside(base, tmp.filePath(QStringLiteral("elsewhere/tok")), Qt::CaseSensitive);
+    QVERIFY(!outside.reserve().isEmpty());
+    PrivateCacheDir itself(base, base, Qt::CaseSensitive);
+    QVERIFY(!itself.reserve().isEmpty());
+  }
+  QVERIFY(!QFileInfo::exists(tmp.filePath(QStringLiteral("elsewhere"))));
+
+#ifdef Q_OS_UNIX
+  // Links: a dangling link at the target, and a linked parent between the
+  // base and the target, would redirect the I/O; both are refused and
+  // nothing is created at the link targets.
+  const QString away = tmp.filePath(QStringLiteral("away"));
+  QVERIFY(QDir().mkpath(away));
+  QVERIFY(QFile::link(tmp.filePath(QStringLiteral("away/dangling")),
+                      parent + QStringLiteral("/dangling")));
+  {
+    PrivateCacheDir dangling(base, parent + QStringLiteral("/dangling"), Qt::CaseSensitive);
+    QVERIFY(!dangling.reserve().isEmpty());
+    QVERIFY(!dangling.owned());
+  }
+  QVERIFY(!QFileInfo::exists(tmp.filePath(QStringLiteral("away/dangling"))));
+  QVERIFY(QFile::link(away, base + QStringLiteral("/linked")));
+  {
+    PrivateCacheDir viaLink(base, base + QStringLiteral("/linked/tok"), Qt::CaseSensitive);
+    QVERIFY(!viaLink.reserve().isEmpty());
+    QVERIFY(!viaLink.owned());
+  }
+  QVERIFY(QDir(away).isEmpty(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden));
+  // The base itself a link.
+  const QString linkedBase = tmp.filePath(QStringLiteral("linkedbase"));
+  QVERIFY(QFile::link(away, linkedBase));
+  {
+    PrivateCacheDir linkBase(linkedBase, linkedBase + QStringLiteral("/cache/tok"),
+                             Qt::CaseSensitive);
+    QVERIFY(!linkBase.reserve().isEmpty());
+  }
+  QVERIFY(QDir(away).isEmpty(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden));
+#endif
 }
 
 void TestPlatformBackgroundCandidates::newPickReplacesSavedChoiceAndSurvivesReopen() {

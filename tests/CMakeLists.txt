@@ -247,7 +247,17 @@ get_property(_kartend_tests DIRECTORY PROPERTY TESTS)
 foreach(_test IN LISTS _kartend_tests)
   set(_test_home "${CMAKE_BINARY_DIR}/test-homes/${_test}")
   file(MAKE_DIRECTORY "${_test_home}")
-  set_property(TEST ${_test} APPEND PROPERTY ENVIRONMENT "HOME=${_test_home}")
+  # Kartend-ji94z: on macOS, PlatformBackgroundCandidates keeps the native
+  # account HOME. Qt there takes CacheLocation from Foundation
+  # (NSCachesDirectory, below the real account home) and, in test mode, maps
+  # the QDir::homePath() prefix into <home>/.qttest; a synthetic HOME breaks
+  # that prefix match, so the location would leave the test tree. The test
+  # proves that exact mapping before any cache I/O, then owns one fresh
+  # per-run directory inside that test tree; its other cases use only
+  # QTemporaryDir fixtures, so nothing is shared.
+  if (NOT (APPLE AND _test STREQUAL "PlatformBackgroundCandidates"))
+    set_property(TEST ${_test} APPEND PROPERTY ENVIRONMENT "HOME=${_test_home}")
+  endif()
   if (WIN32)
     # On Windows QStandardPaths ignores HOME: test-mode locations derive from
     # APPDATA / LOCALAPPDATA (and USERPROFILE feeds QDir::home and anything
