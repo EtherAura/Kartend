@@ -183,6 +183,29 @@ void TestFilterManager::testClearFilterRestoresUnfilteredView() {
   QCOMPARE(mgr.currentFilter(), QString());
 }
 
+void TestFilterManager::testWhitespaceClearsActiveSearch() {
+  FilterManager mgr;
+  seedThreeItems(mgr);
+  mgr.applyFilter(QStringLiteral("beta"));
+  QVERIFY(mgr.isFiltered());
+  QCOMPARE(mgr.currentFilter(), QStringLiteral("beta"));
+  QCOMPARE(mgr.filteredIndices(), (QList<int>{1}));
+
+  QSignalSpy spy(&mgr, &FilterManager::filterChanged);
+  QVERIFY(spy.isValid());
+  mgr.applyFilter(QStringLiteral("  \t\n"));
+
+  QVERIFY(mgr.currentFilter().isEmpty());
+  QVERIFY(!mgr.isFiltered());
+  QVERIFY(mgr.filteredIndices().isEmpty());
+  QCOMPARE(mgr.getActualIndex(0), 0);
+  QCOMPARE(mgr.getActualIndex(1), 1);
+  QCOMPARE(mgr.getActualIndex(2), 2);
+  QCOMPARE(spy.count(), 1);
+  QCOMPARE(spy.at(0).at(0).toInt(), 3);
+  QCOMPARE(spy.at(0).at(1).toInt(), 3);
+}
+
 void TestFilterManager::testGetActualIndexBoundsCheck() {
   FilterManager mgr;
   seedThreeItems(mgr);
