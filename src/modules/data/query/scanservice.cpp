@@ -111,7 +111,8 @@ bool ScanService::subfolderDirNeedsRescan(const QString &uuid, const CollectionC
 
   // Older DBs may have no dir_signature. Avoid forcing a full rescan when items
   // already exist; seed a bounded signature from the filesystem.
-  const QString seeded = seedDirSignatureFromFilesystem(collection.mediaDirectory, true);
+  const QString seeded = seedDirSignatureFromFilesystem(collection.mediaDirectory,
+                                                        DirSignatureTraversal::MediaSubfolders);
   if (seeded.trimmed().isEmpty()) {
     return true;
   }
@@ -274,7 +275,8 @@ void ScanService::scanSequential(const QDir &dir, const QStringList &nameFilters
                                  QHash<QString, QDateTime> &timestamps, QStringList &filePaths,
                                  QString *dirSignatureOut) {
   if (dirSignatureOut) {
-    *dirSignatureOut = seedDirSignatureFromFilesystem(dir.absolutePath(), false);
+    *dirSignatureOut =
+        seedDirSignatureFromFilesystem(dir.absolutePath(), DirSignatureTraversal::RootOnly);
   }
 
   // Throttle scan progress emissions to avoid spamming the UI event loop.
@@ -399,19 +401,17 @@ bool ScanService::walkDirectoriesParallel(
         break;
       }
       dirIterator.next();
-      const QFileInfo dirInfo = dirIterator.fileInfo();
       const QString dirPath = dirIterator.filePath();
-      enqueue(dirPath);
-      {
-        // Reuse the once-built rootDir + the iterator's already-stat'd
-        // QFileInfo rather than rebuilding QDir(rootPath) / QFileInfo(dirPath)
-        // per directory — the two arms had drifted to different (equivalent
-        // but redundantly-stat'ing) forms here (Kartend audit 1jwfk).
-        const QString relPath = rootDir.relativeFilePath(dirPath);
-        const qint64 mtimeSec = dirInfo.lastModified().toSecsSinceEpoch();
-        addDirSignatureSample(signatureSamples, DirSignatureSample{relPath, mtimeSec},
-                              UIConstants::Database::DIR_SIGNATURE_SAMPLE_COUNT);
+      const QString relPath = rootDir.relativeFilePath(dirPath);
+      // Qt's native hidden filter can expose dot directories on Windows.
+      // Check ancestors too, since the recursive iterator can enter them.
+      if (PathUtils::hasDotDirectoryComponent(relPath)) {
+        continue;
       }
+      enqueue(dirPath);
+      const qint64 mtimeSec = dirIterator.fileInfo().lastModified().toSecsSinceEpoch();
+      addDirSignatureSample(signatureSamples, DirSignatureSample{relPath, mtimeSec},
+                            UIConstants::Database::DIR_SIGNATURE_SAMPLE_COUNT);
       ++directoriesEnqueued;
     }
 
@@ -553,7 +553,8 @@ bool ScanService::stageFlatScan(const QDir &dir, const QStringList &nameFilters,
                                 const std::function<bool()> &flushBatch,
                                 const std::function<void(int, int)> &reportProgress,
                                 QString &dirSignatureOut) {
-  dirSignatureOut = seedDirSignatureFromFilesystem(dir.absolutePath(), false);
+  dirSignatureOut =
+      seedDirSignatureFromFilesystem(dir.absolutePath(), DirSignatureTraversal::RootOnly);
 
   constexpr int SCAN_PROGRESS_INTERVAL = 500;
   int scanned = 0;
@@ -777,7 +778,7 @@ void ScanService::storeArtworkSignature(const QString &uuid, const CollectionCon
   const QString signature =
       artworkDir.trimmed().isEmpty()
           ? QString()
-          : QueryManagerInternal::seedDirSignatureFromFilesystem(artworkDir, true);
+          : seedDirSignatureFromFilesystem(artworkDir, DirSignatureTraversal::ArtworkSubfolders);
 
   QSqlQuery &update = m_cache.get(QuerySQL::UPDATE_COLLECTION_ARTWORK_SIGNATURE);
   update.bindValue(0, signature);

@@ -18,9 +18,13 @@
 
 #include <QDateTime>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QSet>
 #include <QSignalSpy>
 #include <QSqlDatabase>
@@ -35,6 +39,7 @@
 #include "databaseschema.h"
 #include "errorutils.h"
 #include "preparedstatementcache.h"
+#include "querymanagerhelpers.h"
 #include "scanservice.h"
 
 namespace {
@@ -146,6 +151,44 @@ QSet<QString> baseNames(const QStringList &paths) {
   return names;
 }
 
+QStringList samplePaths(const QString &json) {
+  QStringList paths;
+  const auto samples =
+      QJsonDocument::fromJson(json.toUtf8()).object().value(QStringLiteral("s")).toArray();
+  for (const auto &sample : samples) {
+    paths.append(sample.toObject().value(QStringLiteral("p")).toString(QStringLiteral("?")));
+  }
+  paths.sort();
+  return paths;
+}
+
+struct SignatureWalkProbe {
+  class Iterator : public QDirIterator {
+  public:
+    Iterator(const QString &path, QDir::Filters filters, IteratorFlags flags, QStringList &visited)
+        : QDirIterator(path, filters | QDir::Hidden, flags), m_visited(visited) {}
+
+    QString next() {
+      const QString path = QDirIterator::next();
+      m_visited.append(path);
+      return path;
+    }
+
+  private:
+    QStringList &m_visited;
+  };
+
+  auto makeIterator() {
+    return [this](const QString &path, QDir::Filters filters, QDirIterator::IteratorFlags flags) {
+      opened.append(path);
+      return std::make_unique<Iterator>(path, filters, flags, visited);
+    };
+  }
+
+  QStringList opened;
+  QStringList visited;
+};
+
 } // namespace
 
 class TestScanServicePersist : public QObject {
@@ -153,6 +196,9 @@ class TestScanServicePersist : public QObject {
 private slots:
   void initTestCase();
   void scanThenSave_persistsMatchingFiles();
+  void recursiveScanAndSeed_ignoreDotDirectories();
+  void mediaSeed_prunesDotSubtreesAndBoundsInspections();
+  void artworkSeed_preservesNativeDirectoryPolicy();
   void scanThenSave_matchesExtensionCaseInsensitively();
   void deleteThenRescan_prunesMissingFile();
   void cancelledSave_leavesCommittedStateIntact();
@@ -188,6 +234,166 @@ void TestScanServicePersist::scanThenSave_persistsMatchingFiles() {
   QCOMPARE(itemCount(fx.db()), 2);
   QCOMPARE(itemBaseNames(fx.db()),
            (QSet<QString>{QStringLiteral("game-a.bin"), QStringLiteral("game-b.bin")}));
+}
+
+void TestScanServicePersist::recursiveScanAndSeed_ignoreDotDirectories() {
+  PersistFixture fx;
+  QVERIFY(fx.opened());
+
+  QTemporaryDir media;
+  QVERIFY(media.isValid());
+  const QDir dir(QDir(media.path()).filePath(QStringLiteral(".selected-root")));
+  QVERIFY(dir.mkpath(QStringLiteral(".cache/child")));
+  QVERIFY(dir.mkpath(QStringLiteral("visible.pack/.nested")));
+  QVERIFY(writeFile(dir.filePath(QStringLiteral("root.bin")), "root"));
+  QVERIFY(writeFile(dir.filePath(QStringLiteral("visible.pack/visible.bin")), "visible"));
+  QVERIFY(writeFile(dir.filePath(QStringLiteral(".cache/cache.bin")), "cache"));
+  QVERIFY(writeFile(dir.filePath(QStringLiteral(".cache/child/child.bin")), "child"));
+  QVERIFY(writeFile(dir.filePath(QStringLiteral("visible.pack/.nested/nested.bin")), "nested"));
+
+  CollectionConfig cfg = makeConfig(dir.absolutePath());
+  cfg.folderBrowsing.includeContentSubfolders = true;
+  QHash<QString, QDateTime> timestamps;
+  QString signature;
+  bool completed = false;
+  QStringList found = fx.service()->scanMediaDirectory(cfg, timestamps, &signature, &completed);
+  QVERIFY(completed);
+  found.sort();
+  QCOMPARE(found,
+           (QStringList{QStringLiteral("root.bin"), QStringLiteral("visible.pack/visible.bin")}));
+
+  const QStringList expectedSamples{QString(), QStringLiteral("visible.pack")};
+  QCOMPARE(samplePaths(signature), expectedSamples);
+
+  fx.service()->saveItemsToDatabase(0, found, timestamps, cfg, signature);
+  QCOMPARE(itemCount(fx.db()), 2);
+  QCOMPARE(itemBaseNames(fx.db()),
+           (QSet<QString>{QStringLiteral("root.bin"), QStringLiteral("visible.bin")}));
+
+  // Simulate an older collection with items but no stored directory signature.
+  {
+    QSqlQuery clear(fx.db());
+    QVERIFY(clear.exec(QStringLiteral("UPDATE collections SET dir_signature = ''")));
+    QCOMPARE(clear.numRowsAffected(), 1);
+  }
+  QVERIFY(!fx.service()->needsRescan(0, cfg));
+  QSqlQuery seeded(fx.db());
+  QVERIFY(seeded.exec(QStringLiteral("SELECT dir_signature FROM collections")));
+  QVERIFY(seeded.next());
+  QCOMPARE(samplePaths(seeded.value(0).toString()), expectedSamples);
+}
+
+void TestScanServicePersist::mediaSeed_prunesDotSubtreesAndBoundsInspections() {
+  using namespace QueryManagerInternal;
+  constexpr int cap = UIConstants::Database::DIR_SIGNATURE_SEED_MAX_DIRS;
+  QTemporaryDir temp;
+  QVERIFY(temp.isValid());
+  const QDir root(QDir(temp.path()).filePath(QStringLiteral(".selected-root")));
+  const QString dot = QStringLiteral(".cache");
+  const QString visible = QStringLiteral("visible.pack");
+  const QString nested = QStringLiteral("visible.pack/nested");
+  QVERIFY(root.mkpath(nested));
+  QVERIFY(writeFile(root.filePath(QStringLiteral("ordinary.bin")), "file"));
+  for (int i = 0; i <= cap; ++i) {
+    QVERIFY(root.mkpath(dot + QStringLiteral("/child-%1").arg(i)));
+  }
+
+  QStringList expectedVisited{root.filePath(dot), root.filePath(visible), root.filePath(nested)};
+  QStringList expectedSamples{QString(), visible, nested};
+#ifdef Q_OS_UNIX
+  const QDir tempRoot(temp.path());
+  QVERIFY(tempRoot.mkpath(QStringLiteral("target/child")));
+  const QString link = QStringLiteral("linked-directory");
+  QVERIFY(QFile::link(tempRoot.filePath(QStringLiteral("target")), root.filePath(link)));
+  expectedVisited.append(root.filePath(link));
+  expectedSamples.append(link);
+#endif
+  SignatureWalkProbe walk;
+  const QString selectedRoot = QDir::current().relativeFilePath(root.path());
+  const QString seeded = seedDirSignatureFromFilesystem(
+      selectedRoot, DirSignatureTraversal::MediaSubfolders, walk.makeIterator());
+  QCOMPARE(walk.visited.size(), expectedVisited.size());
+  walk.visited.sort();
+  expectedVisited.sort();
+  QCOMPARE(walk.visited, expectedVisited);
+  QCOMPARE(walk.opened, (QStringList{root.path(), root.filePath(visible), root.filePath(nested)}));
+  expectedSamples.sort();
+  QCOMPARE(samplePaths(seeded), expectedSamples);
+
+  SignatureWalkProbe artwork;
+  const QString artworkSeed = seedDirSignatureFromFilesystem(
+      root.path(), DirSignatureTraversal::ArtworkSubfolders, artwork.makeIterator());
+  QCOMPARE(artwork.visited.size(), cap);
+  QCOMPARE(samplePaths(artworkSeed).size(), UIConstants::Database::DIR_SIGNATURE_SAMPLE_COUNT);
+
+  // Rejected candidates must also spend the budget. These siblings have no
+  // eligible samples, so the sample count cannot serve as the stopping rule.
+  const QDir wide(QDir(temp.path()).filePath(QStringLiteral("wide")));
+  for (int i = 0; i <= cap; ++i) {
+    QVERIFY(wide.mkpath(QStringLiteral(".cache-%1").arg(i)));
+  }
+  SignatureWalkProbe capped;
+  const QString cappedSeed = seedDirSignatureFromFilesystem(
+      wide.path(), DirSignatureTraversal::MediaSubfolders, capped.makeIterator());
+  QCOMPARE(capped.visited.size(), cap);
+  QCOMPARE(capped.opened, QStringList{wide.path()});
+  QCOMPARE(samplePaths(cappedSeed), QStringList{QString()});
+
+  SignatureWalkProbe missing;
+  QVERIFY(seedDirSignatureFromFilesystem(root.filePath(QStringLiteral("missing")),
+                                         DirSignatureTraversal::MediaSubfolders,
+                                         missing.makeIterator())
+              .isEmpty());
+  QVERIFY(missing.opened.isEmpty());
+  QVERIFY(missing.visited.isEmpty());
+}
+
+void TestScanServicePersist::artworkSeed_preservesNativeDirectoryPolicy() {
+  using namespace QueryManagerInternal;
+  PersistFixture fx;
+  QVERIFY(fx.opened());
+  QTemporaryDir temp;
+  QVERIFY(temp.isValid());
+  const QDir root(temp.path());
+  const QString dot = QStringLiteral(".cache");
+  const QString child = QStringLiteral(".cache/child");
+  const QString visible = QStringLiteral("visible.pack");
+  QVERIFY(root.mkpath(child));
+  QVERIFY(root.mkpath(visible));
+  QVERIFY(writeFile(root.filePath(QStringLiteral("game.bin")), "game"));
+
+  SignatureWalkProbe media;
+  QCOMPARE(samplePaths(seedDirSignatureFromFilesystem(
+               root.path(), DirSignatureTraversal::MediaSubfolders, media.makeIterator())),
+           (QStringList{QString(), visible}));
+  SignatureWalkProbe artwork;
+  QCOMPARE(samplePaths(seedDirSignatureFromFilesystem(
+               root.path(), DirSignatureTraversal::ArtworkSubfolders, artwork.makeIterator())),
+           (QStringList{QString(), dot, child, visible}));
+  QCOMPARE(artwork.opened, QStringList{root.path()});
+  QCOMPARE(artwork.visited.size(), 3);
+
+  // Exercise the actual artwork writer through the save path. Its stored
+  // samples must match Qt's native recursive enumeration on this platform.
+  CollectionConfig cfg = makeConfig(root.path());
+  cfg.artworkDirectory = root.path();
+  QVERIFY(fx.service()->ensureCollectionScanned(0, cfg));
+  QCOMPARE(itemCount(fx.db()), 1);
+  QStringList nativeSamples{QString()};
+  QDirIterator native(root.path(), QDir::Dirs | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+  while (native.hasNext()) {
+    nativeSamples.append(root.relativeFilePath(native.next()));
+  }
+  nativeSamples.sort();
+#ifdef Q_OS_WIN
+  QVERIFY(nativeSamples.contains(dot));
+  QVERIFY(nativeSamples.contains(child));
+#endif
+  QVERIFY(nativeSamples.contains(visible));
+  QSqlQuery stored(fx.db());
+  QVERIFY(stored.exec(QStringLiteral("SELECT artwork_signature FROM collections")));
+  QVERIFY(stored.next());
+  QCOMPARE(samplePaths(stored.value(0).toString()), nativeSamples);
 }
 
 void TestScanServicePersist::scanThenSave_matchesExtensionCaseInsensitively() {

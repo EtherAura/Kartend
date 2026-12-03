@@ -29,6 +29,10 @@ Q_LOGGING_CATEGORY(lcPathUtils, "kartend.pathutils", QtWarningMsg)
 
 namespace PathUtils {
 
+bool hasDotDirectoryComponent(QStringView relativeDirectory) {
+  return relativeDirectory.startsWith(u'.') || relativeDirectory.contains(u"/.");
+}
+
 namespace {
 
 // Helper to expand placeholders and ~ in path
