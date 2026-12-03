@@ -24,6 +24,9 @@ private slots:
   void initTestCase();
   void cleanupTestCase();
 
+  void testHasDotDirectoryComponent_data();
+  void testHasDotDirectoryComponent();
+
   // validateAndExpandPath tests
   void testValidateAndExpandPath_validAbsolutePath();
   void testValidateAndExpandPath_emptyPath();
@@ -794,6 +797,23 @@ void TestPathUtils::testIsWindowsReservedStem() {
   QFETCH(QString, stem);
   QFETCH(bool, reserved);
   QCOMPARE(PathUtils::isWindowsReservedStem(stem), reserved);
+}
+
+void TestPathUtils::testHasDotDirectoryComponent_data() {
+  QTest::addColumn<QString>("relativeDirectory");
+  QTest::addColumn<bool>("hasDotComponent");
+  QTest::newRow("root") << QString() << false;
+  QTest::newRow("dot-directory") << QStringLiteral(".cache") << true;
+  QTest::newRow("visible-descendant") << QStringLiteral(".cache/child/grandchild") << true;
+  QTest::newRow("nested-dot-directory") << QStringLiteral("visible/.nested") << true;
+  QTest::newRow("internal-dot") << QStringLiteral("visible/roms.cache/child") << false;
+  QTest::newRow("newline") << QStringLiteral("visible/roms\n.cache/child") << false;
+}
+
+void TestPathUtils::testHasDotDirectoryComponent() {
+  QFETCH(QString, relativeDirectory);
+  QFETCH(bool, hasDotComponent);
+  QCOMPARE(PathUtils::hasDotDirectoryComponent(relativeDirectory), hasDotComponent);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

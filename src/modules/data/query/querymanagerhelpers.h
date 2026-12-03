@@ -28,9 +28,11 @@
 #include <QStringList>
 #include <QVector>
 #include <QWaitCondition>
+#include <vector>
 
 #include "collection/collectionconfig.h"
 #include "dbtxn.h"
+#include "pathutils.h"
 #include "queryhelpers.h"
 #include "uiconstants/database.h"
 
@@ -178,8 +180,20 @@ inline auto parseDirSignatureJson(const QString &json, bool &includeSubfoldersOu
   return !samplesOut.isEmpty();
 }
 
-inline auto seedDirSignatureFromFilesystem(const QString &rootPath, bool includeSubfolders)
-    -> QString {
+enum class DirSignatureTraversal { RootOnly, MediaSubfolders, ArtworkSubfolders };
+
+// The factory seam lets tests expose and count entries that Qt's native
+// hidden filter would otherwise mask on Unix.
+struct NativeDirSignatureIterator {
+  auto operator()(const QString &path, QDir::Filters filters,
+                  QDirIterator::IteratorFlags flags) const {
+    return std::make_unique<QDirIterator>(path, filters, flags);
+  }
+};
+
+template <typename MakeIterator = NativeDirSignatureIterator>
+inline auto seedDirSignatureFromFilesystem(const QString &rootPath, DirSignatureTraversal traversal,
+                                           MakeIterator makeIterator = {}) -> QString {
   QVector<DirSignatureSample> samples;
   samples.reserve(UIConstants::Database::DIR_SIGNATURE_SAMPLE_COUNT);
 
@@ -191,17 +205,38 @@ inline auto seedDirSignatureFromFilesystem(const QString &rootPath, bool include
                         DirSignatureSample{QString(), rootInfo.lastModified().toSecsSinceEpoch()},
                         UIConstants::Database::DIR_SIGNATURE_SAMPLE_COUNT);
 
+  const bool includeSubfolders = traversal != DirSignatureTraversal::RootOnly;
   if (includeSubfolders) {
-    QDirIterator it(rootPath, QDir::Dirs | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+    const QDir rootDir(rootPath);
+    const bool media = traversal == DirSignatureTraversal::MediaSubfolders;
+    constexpr auto filters = QDir::Dirs | QDir::NoDotAndDotDot;
+    std::vector<decltype(makeIterator(rootPath, filters, QDirIterator::NoIteratorFlags))> stack;
+    stack.push_back(
+        makeIterator(media ? rootDir.absolutePath() : rootPath, filters,
+                     media ? QDirIterator::NoIteratorFlags : QDirIterator::Subdirectories));
     int inspected = 0;
-    while (it.hasNext() && inspected < UIConstants::Database::DIR_SIGNATURE_SEED_MAX_DIRS) {
+    while (inspected < UIConstants::Database::DIR_SIGNATURE_SEED_MAX_DIRS && !stack.empty()) {
+      auto &it = *stack.back();
+      if (!it.hasNext()) {
+        stack.pop_back();
+        continue;
+      }
       it.next();
-      const QString absPath = it.filePath();
-      const QString relPath = QDir(rootPath).relativeFilePath(absPath);
-      const qint64 mtimeSec = QFileInfo(absPath).lastModified().toSecsSinceEpoch();
-      addDirSignatureSample(samples, DirSignatureSample{relPath, mtimeSec},
-                            UIConstants::Database::DIR_SIGNATURE_SAMPLE_COUNT);
       ++inspected;
+      const QFileInfo info = it.fileInfo();
+      const QString relPath = rootDir.relativeFilePath(it.filePath());
+      if (media && PathUtils::hasDotDirectoryComponent(relPath)) {
+        continue;
+      }
+      addDirSignatureSample(samples,
+                            DirSignatureSample{relPath, info.lastModified().toSecsSinceEpoch()},
+                            UIConstants::Database::DIR_SIGNATURE_SAMPLE_COUNT);
+      // Match Qt's recursive depth-first walk while deciding whether to
+      // descend ourselves. Directory symlinks can be sampled but not followed.
+      if (media && inspected < UIConstants::Database::DIR_SIGNATURE_SEED_MAX_DIRS &&
+          !info.isSymLink()) {
+        stack.push_back(makeIterator(it.filePath(), filters, QDirIterator::NoIteratorFlags));
+      }
     }
   }
 

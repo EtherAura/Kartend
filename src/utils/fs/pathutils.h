@@ -4,8 +4,13 @@
 #include "errorutils.h"
 #include <QString>
 #include <QStringList>
+#include <QStringView>
 
 namespace PathUtils {
+
+/// True if a slash-separated directory path relative to the scan root has a
+/// component beginning with a dot. The empty path represents the root itself.
+[[nodiscard]] bool hasDotDirectoryComponent(QStringView relativeDirectory);
 
 // Legacy function - returns empty string on failure (backward compatible)
 [[nodiscard]] QString validateAndExpandPath(const QString &path,

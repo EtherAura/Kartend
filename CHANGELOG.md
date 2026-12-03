@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The link only opens when you choose it; Kartend shows no reminders or
   prompts about it, and nothing in the app depends on it.
 
+### Fixed
+
+- Recursive collection scans on Windows now ignore folders whose names begin
+  with a dot, such as `.cache`, and everything inside them.
+
 ## [0.0.25] - 2026-11-24
 
 ### Fixed
