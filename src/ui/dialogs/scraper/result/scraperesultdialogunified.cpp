@@ -981,12 +981,9 @@ QList<QTreeWidgetItem *> ScrapeResultDialogUnified::treeRowsInDisplayOrder() con
 }
 
 void ScrapeResultDialogUnified::onInfoOnlyToggled(bool checked) {
-  // Set the row states with the tree's signals blocked: the model's
-  // check-cascade (parent check pulls children in) and its item-inclusion
-  // upkeep are ITEM-scrape concerns, and info-only mode wants exactly the
-  // rows we set — a pre-checked shell must not cascade into its children.
-  // The snapshot restore puts back the exact pre-toggle states, so the
-  // model's maps stay consistent with the tree across an on/off cycle.
+  // Apply the exact check marks for each mode without triggering the check
+  // cascade. The selection model preserves ordinary item picks during edits
+  // to the info-only check marks.
   const QList<QTreeWidgetItem *> rows = treeRowsInDisplayOrder();
   QSignalBlocker blocker(m_dlg->m_collectionTree);
   if (checked) {
@@ -1002,6 +999,10 @@ void ScrapeResultDialogUnified::onInfoOnlyToggled(bool checked) {
       row->setCheckState(0, m_preInfoOnlyChecks.value(idx, Qt::Unchecked));
     }
     m_preInfoOnlyChecks.clear();
+  }
+  m_dlg->m_selectionModel->setInfoOnly(checked);
+  if (auto *itemsPanel = m_dlg->m_unifiedItemsList->parentWidget()) {
+    itemsPanel->setEnabled(!checked);
   }
   // Entity jobs fetch metadata + logo + background regardless of the item
   // media grid, and they have no per-item candidates to pick — both rows

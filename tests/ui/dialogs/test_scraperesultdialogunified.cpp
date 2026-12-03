@@ -37,6 +37,7 @@
 #include <QDialog>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QGroupBox>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -47,6 +48,8 @@
 #include <QPushButton>
 #include <QRadioButton>
 #include <QSignalSpy>
+#include <QSqlError>
+#include <QSqlQuery>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
@@ -54,16 +57,20 @@
 #include <QTimer>
 #include <QTreeWidget>
 
+#include "../../support/inspectordb.h"
 #include "../../support/modalanswerqueue.h"
 #include "../../support/parkedcallbacksink.h"
 #include "../../support/testsandbox.h"
+#include "applicationcontext.h"
 #include "collection/collectionconfig.h"
 #include "collection/typehelpers.h"
+#include "databasemanager.h"
 #include "metadatalookupprovider.h"
 #include "pathutils.h"
 #include "scraperesultdialog.h"
 #include "scraperservice.h"
 #include "scrapesummaryformat.h"
+#include "sessionmanager.h"
 
 using Scraper::ScraperService;
 
@@ -354,6 +361,8 @@ private slots:
   void startEntityScrapeCollectionProviderEnqueuesCollectionJobWithUuid();
   void startEntityScrapeGameOnlyProviderStillEnqueuesCollectionJob();
   void infoOnlyToggledPreChecksShellsAndRestores();
+  void infoOnlyRestoresItemQueue_data();
+  void infoOnlyRestoresItemQueue();
   void infoOnlyScrapeEnqueuesEntityJobsOnlyNoItemJobs();
   void startEntityScrapeNullProviderReturnsFalseWithMessage();
   void startEntityScrapeWhileServiceActiveReturnsFalseWithMessage();
@@ -1416,6 +1425,164 @@ void TestScrapeResultDialogUnified::infoOnlyToggledPreChecksShellsAndRestores() 
   QCOMPARE(plainRow->checkState(0), Qt::Checked); // snapshot restored
   QCOMPARE(shellRow->checkState(0), Qt::Unchecked);
   QVERIFY(mediaGroup->isEnabled());
+}
+
+void TestScrapeResultDialogUnified::infoOnlyRestoresItemQueue_data() {
+  QTest::addColumn<bool>("leaveChecked");
+  QTest::addColumn<bool>("loadInInfoOnly");
+  QTest::newRow("collection-added") << true << false;
+  QTest::newRow("collection-added-then-removed") << false << false;
+  QTest::newRow("ordinary-load-completes-in-info-only") << false << true;
+}
+
+void TestScrapeResultDialogUnified::infoOnlyRestoresItemQueue() {
+  QFETCH(bool, leaveChecked);
+  QFETCH(bool, loadInInfoOnly);
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  QList<CollectionConfig> collections = makeShellHierarchy(tmp.path());
+  auto &plain = collections[2];
+  plain.extensions = {QStringLiteral("mp4")};
+  const QString uuid = expectedUuid(plain);
+  const QDir media(plain.mediaDirectory);
+  const QStringList selected{media.filePath(QStringLiteral("a.mp4")),
+                             media.filePath(QStringLiteral("b.mp4"))};
+  const QString excluded = media.filePath(QStringLiteral("c.mp4"));
+  const QStringList allPaths = selected + QStringList{excluded};
+
+  SessionManager session;
+  ApplicationContext appCtx;
+  appCtx.managers.sessionManager = &session;
+  DatabaseManager db(&appCtx);
+  db.initDatabase();
+  appCtx.managers.databaseManager = &db;
+  {
+    const QString dbPath = QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
+                               .filePath(QStringLiteral("media.db"));
+    KartendTest::InspectorDb inspector(dbPath, QStringLiteral("test_scrape_selection_seed"));
+    QVERIFY(inspector.isOpen());
+    QSqlQuery collection(inspector.db());
+    QVERIFY(collection.prepare(
+        QStringLiteral("INSERT INTO collections (name, uuid, last_scanned) VALUES (?, ?, ?)")));
+    collection.addBindValue(plain.name);
+    collection.addBindValue(uuid);
+    collection.addBindValue(QStringLiteral("2026-01-01T00:00:00Z"));
+    QVERIFY2(collection.exec(), qPrintable(collection.lastError().text()));
+    const QVariant collectionId = collection.lastInsertId();
+
+    QSqlQuery item(inspector.db());
+    QVERIFY(item.prepare(QStringLiteral(
+        "INSERT INTO items (collection_id, collection_uuid, path, rel_path, name, last_modified) "
+        "VALUES (?, ?, ?, ?, ?, ?)")));
+    for (const QString &path : allPaths) {
+      QFile file(path);
+      QVERIFY(file.open(QIODevice::WriteOnly));
+      item.addBindValue(collectionId);
+      item.addBindValue(uuid);
+      item.addBindValue(path);
+      item.addBindValue(QFileInfo(path).fileName());
+      item.addBindValue(QFileInfo(path).completeBaseName());
+      item.addBindValue(QStringLiteral("2026-01-01T00:00:00Z"));
+      QVERIFY2(item.exec(), qPrintable(item.lastError().text()));
+    }
+  }
+
+  auto provider = std::make_shared<ScriptedProvider>();
+  provider->supportedEntityList = {Scraper::ScrapeEntityType::Game};
+  ScraperService service;
+  ScraperService::Context sctx;
+  sctx.collections = &collections;
+  sctx.providerBuilder = [provider](int) { return provider; };
+  sctx.collectionDataProviderBuilder = sctx.providerBuilder;
+  service.setContext(sctx);
+
+  ScrapeResultDialog dlg(nullptr, {});
+  ScrapeResultDialog::ScraperContext dctx;
+  dctx.ctx = &appCtx;
+  dctx.collections = &collections;
+  dctx.providerBuilder = sctx.providerBuilder;
+  dlg.setScraperContext(dctx);
+  dlg.setScraperService(&service);
+  dlg.startUnifiedScrape(-1);
+
+  auto *tree = dlg.findChild<QTreeWidget *>();
+  QVERIFY(tree);
+  auto *plainRow = treeRowNamed(tree, plain.name);
+  auto *shellRow = treeRowNamed(tree, QStringLiteral("Shell"));
+  auto *childRow = treeRowNamed(tree, QStringLiteral("Child"));
+  QVERIFY(plainRow && shellRow && childRow);
+  tree->setCurrentItem(plainRow);
+  plainRow->setCheckState(0, Qt::Checked);
+  QListWidget *items = nullptr;
+  for (auto *list : dlg.findChildren<QListWidget *>()) {
+    if (list->isVisibleTo(&dlg)) items = list;
+  }
+  QVERIFY(items);
+  if (loadInInfoOnly) {
+    QCOMPARE(items->count(), 1); // the ordinary fetch is still pending
+  } else {
+    QTRY_COMPARE(items->count(), allPaths.size());
+    QStringList initialPaths;
+    for (int i = 0; i < items->count(); ++i) {
+      auto *row = items->item(i);
+      QCOMPARE(row->checkState(), Qt::Checked);
+      const QString path = row->data(Qt::UserRole).toString();
+      initialPaths.append(path);
+      if (path == excluded) row->setCheckState(Qt::Unchecked);
+    }
+    initialPaths.sort();
+    QCOMPARE(initialPaths, allPaths);
+  }
+
+  auto *infoOnly =
+      widgetWithText<QCheckBox>(dlg, QStringLiteral("Collection info only — skip items"));
+  QVERIFY(infoOnly);
+  infoOnly->setChecked(true);
+  QCOMPARE(plainRow->checkState(0), Qt::Unchecked);
+  plainRow->setCheckState(0, Qt::Checked);
+  if (!leaveChecked) plainRow->setCheckState(0, Qt::Unchecked);
+  QVERIFY(!items->isEnabled());
+  if (loadInInfoOnly) QTRY_COMPARE(items->count(), allPaths.size());
+  infoOnly->setChecked(false);
+  QCOMPARE(plainRow->checkState(0), Qt::Checked);
+  QCOMPARE(shellRow->checkState(0), Qt::Unchecked);
+  QCOMPARE(childRow->checkState(0), Qt::Unchecked);
+  QVERIFY(items->isEnabled());
+  const QStringList expectedPaths = loadInInfoOnly ? allPaths : selected;
+  QCOMPARE(items->count(), allPaths.size());
+  for (int i = 0; i < items->count(); ++i) {
+    const auto *row = items->item(i);
+    const QString path = row->data(Qt::UserRole).toString();
+    QCOMPARE(row->checkState(), expectedPaths.contains(path) ? Qt::Checked : Qt::Unchecked);
+  }
+
+  auto *interactive =
+      widgetWithText<QRadioButton>(dlg, QStringLiteral("Interactive (pick candidate per item)"));
+  QVERIFY(interactive);
+  interactive->setChecked(true);
+  auto *scrapeButton = widgetWithText<QPushButton>(dlg, QStringLiteral("Scrape"));
+  QVERIFY(scrapeButton);
+  KartendTest::ModalAnswerQueue modal({});
+  scrapeButton->click();
+
+  QStringList queuedPaths;
+  int itemJobs = 0;
+  const QJsonArray queue = readPendingRoot().value(QStringLiteral("queue")).toArray();
+  for (const QJsonValue &value : queue) {
+    const QJsonObject job = value.toObject();
+    if (job.contains(QStringLiteral("entity"))) continue;
+    ++itemJobs;
+    QCOMPARE(job.value(QStringLiteral("collection_index")).toInt(-1), 2);
+    for (const QJsonValue &path : job.value(QStringLiteral("remaining")).toArray()) {
+      queuedPaths.append(path.toString());
+    }
+  }
+  queuedPaths.sort();
+  QCOMPARE(queuedPaths, expectedPaths);
+  QCOMPARE(itemJobs, 1);
+  QCOMPARE(modal.unexpectedBoxes, 0);
+  QCOMPARE(service.state(), ScraperService::State::RunningInteractive);
+  service.cancel();
 }
 
 void TestScrapeResultDialogUnified::infoOnlyScrapeEnqueuesEntityJobsOnlyNoItemJobs() {
