@@ -5,6 +5,17 @@
 # so it proves the checker itself; it builds, downloads and starts no
 # AppImage. Linux only, like the AppImage.
 if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  if (TARGET Qt6::QXdgDesktopPortalThemePlugin)
+    get_target_property(_portal_plugin_type Qt6::QXdgDesktopPortalThemePlugin TYPE)
+    if (_portal_plugin_type STREQUAL "MODULE_LIBRARY")
+      kartend_add_test(NAME AppImageNoPortalDialog
+        SOURCES ui/dialogs/test_appimagenoportaldialog.cpp
+        LINK Qt6::Widgets ${CMAKE_DL_LIBS}
+      )
+      set_tests_properties(AppImageNoPortalDialog PROPERTIES TIMEOUT 20)
+    endif()
+  endif()
+
   find_package(Python3 COMPONENTS Interpreter)
   if (Python3_Interpreter_FOUND)
     add_test(NAME AppImageExtractCacheSmoke
