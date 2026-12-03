@@ -31,6 +31,9 @@ private slots:
 
   // Kartend-auh7u: sidebar justification manifest compat.
   void testSidebarJustificationDefaultsWhenKeyAbsent();
+  void testSidebarJustificationFullHeightSurvivesRoundTrip();
+  void testSidebarJustificationLegacyValues_data();
+  void testSidebarJustificationLegacyValues();
   // Kartend-fh3ab: the user-state fields and hand-linked artwork carriers.
   void testUserStateFieldsDefaultWhenKeysAbsent();
   void testUserStateRatingIsClamped();
@@ -595,6 +598,116 @@ void TestKartManifest::testSidebarJustificationDefaultsWhenKeyAbsent() {
   QCOMPARE(result.value().collectionConfig.sidebar.sidebarJustification,
            SidebarJustification::BelowToolbar);
   QCOMPARE(result.value().collectionConfig.sidebar.sidebarPosition, DetailsPanePosition::Left);
+}
+
+namespace {
+// An ordinary collection whose details pane is set AWAY from its defaults in
+// several fields besides justification, so a parser that dropped the sidebar
+// block — or rebuilt it from defaults — cannot match it by accident.
+KartManifest::Manifest sidebarJustificationManifest() {
+  KartManifest::Manifest m;
+  m.uuid = "00000000-0000-4000-8000-000000000001";
+  m.name = "Synthetic Collection";
+  m.version = "1.0.0";
+  CollectionConfig &c = m.collectionConfig;
+  c.name = "Synthetic";
+  c.type = "Games";
+  c.mediaDirectory = "media";
+  c.artworkDirectory = "artwork";
+  c.extensions = {"bin"};
+  c.sidebar.sidebarVisible = true;
+  c.sidebar.sidebarMode = DetailsPaneMode::Expand;
+  c.sidebar.sidebarPosition = DetailsPanePosition::Left;
+  c.sidebar.sidebarJustification = SidebarJustification::FullHeight;
+  c.sidebar.sidebarBackgroundColor = "#123456";
+  c.sidebar.sidebarTextColor = "#fafafa";
+  c.sidebar.sidebarWidth = 333;
+  c.sidebar.sidebarWidthLocked = false;
+  c.sidebar.sidebarActiveTab = DetailsPaneTab::Collection;
+  c.sidebar.sidebarFontPointSize = 13;
+  return m;
+}
+} // namespace
+
+void TestKartManifest::testSidebarJustificationFullHeightSurvivesRoundTrip() {
+  // Kartend-auh7u: FullHeight is not the default, so it surviving serialize ->
+  // parse proves both ends carry it rather than defaulting on each side.
+  const KartManifest::Manifest m = sidebarJustificationManifest();
+  QVERIFY(SidebarAppearance().sidebarJustification != SidebarJustification::FullHeight);
+
+  const QByteArray bytes = KartManifest::serialize(m);
+
+  // The modern representation itself names the non-default value.
+  const QJsonObject root = QJsonDocument::fromJson(bytes).object();
+  const QJsonObject config = root.value("collection_config").toObject();
+  QVERIFY(config.contains("sidebar_justification"));
+  QCOMPARE(config.value("sidebar_justification").toString(), QStringLiteral("full-height"));
+
+  auto result = KartManifest::parse(bytes);
+  QVERIFY2(result.isOk(), qPrintable(result.error().message));
+  const CollectionConfig &got = result.value().collectionConfig;
+  QCOMPARE(got.sidebar.sidebarJustification, SidebarJustification::FullHeight);
+  QCOMPARE(got.sidebar, m.collectionConfig.sidebar);
+  QCOMPARE(got, m.collectionConfig);
+}
+
+void TestKartManifest::testSidebarJustificationLegacyValues_data() {
+  QTest::addColumn<bool>("present");
+  QTest::addColumn<QJsonValue>("value");
+  QTest::addColumn<SidebarJustification>("expected");
+
+  // Old bundles: the key is simply not there.
+  QTest::newRow("absent") << false << QJsonValue() << SidebarJustification::BelowToolbar;
+  // Hand-edited or damaged forms of the key fall back to the classic layout.
+  QTest::newRow("empty") << true << QJsonValue(QString()) << SidebarJustification::BelowToolbar;
+  QTest::newRow("null") << true << QJsonValue(QJsonValue::Null)
+                        << SidebarJustification::BelowToolbar;
+  QTest::newRow("number") << true << QJsonValue(1) << SidebarJustification::BelowToolbar;
+  QTest::newRow("longer name") << true << QJsonValue(QStringLiteral("full-height-wide"))
+                               << SidebarJustification::BelowToolbar;
+  QTest::newRow("trailing newline")
+      << true << QJsonValue(QStringLiteral("full-height\n")) << SidebarJustification::BelowToolbar;
+  // The recognised spellings still read as themselves.
+  QTest::newRow("explicit below-toolbar")
+      << true << QJsonValue(QStringLiteral("below-toolbar")) << SidebarJustification::BelowToolbar;
+  QTest::newRow("upper-case full-height")
+      << true << QJsonValue(QStringLiteral("FULL-HEIGHT")) << SidebarJustification::FullHeight;
+}
+
+void TestKartManifest::testSidebarJustificationLegacyValues() {
+  // Kartend-auh7u: a bundle written before sidebar_justification existed still
+  // carries the rest of the sidebar block. Start from a real serialized
+  // manifest (FullHeight, so a default-on-both-ends reader cannot pass the
+  // other rows), rewrite only the justification key, and mark it format 1.
+  QFETCH(bool, present);
+  QFETCH(QJsonValue, value);
+  QFETCH(SidebarJustification, expected);
+
+  const KartManifest::Manifest m = sidebarJustificationManifest();
+  QJsonObject root = QJsonDocument::fromJson(KartManifest::serialize(m)).object();
+  QJsonObject config = root.value("collection_config").toObject();
+  QCOMPARE(config.value("sidebar_justification").toString(), QStringLiteral("full-height"));
+  config.remove("sidebar_justification");
+  if (present) config.insert("sidebar_justification", value);
+  QCOMPARE(config.contains("sidebar_justification"), present);
+  // The rest of the sidebar block is still there.
+  QVERIFY(config.contains("sidebar_position"));
+  QVERIFY(config.contains("sidebar_width"));
+  root.insert("collection_config", config);
+  root.insert("format_version", 1);
+
+  auto result = KartManifest::parse(QJsonDocument(root).toJson(QJsonDocument::Compact));
+  QVERIFY2(result.isOk(), qPrintable(result.error().message));
+  const CollectionConfig &got = result.value().collectionConfig;
+  QCOMPARE(got.sidebar.sidebarJustification, expected);
+
+  // Every other details-pane value is preserved, and nothing else moved.
+  CollectionConfig want = m.collectionConfig;
+  want.sidebar.sidebarJustification = expected;
+  QCOMPARE(got.sidebar.sidebarPosition, DetailsPanePosition::Left);
+  QCOMPARE(got.sidebar.sidebarWidth, 333);
+  QCOMPARE(got.sidebar, want.sidebar);
+  QCOMPARE(got, want);
 }
 
 void TestKartManifest::testUserStateFieldsDefaultWhenKeysAbsent() {
