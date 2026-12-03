@@ -32,6 +32,11 @@ void ScrapeResultSelectionModel::setContext(QList<CollectionConfig> *collections
   m_ctx = ctx;
 }
 
+void ScrapeResultSelectionModel::setInfoOnly(bool enabled) {
+  m_infoOnly = enabled;
+  onCollectionTreeCurrentChanged(m_collectionTree->currentItem(), nullptr);
+}
+
 void ScrapeResultSelectionModel::populateCollectionTree() {
   m_collectionTree->clear();
   m_treeItemToCollectionIndex.clear();
@@ -94,7 +99,7 @@ void ScrapeResultSelectionModel::onCollectionTreeCurrentChanged(QTreeWidgetItem 
 }
 
 void ScrapeResultSelectionModel::applyCollectionCheckState(int collectionIndex, bool checked) {
-  if (collectionIndex < 0) return;
+  if (m_infoOnly || collectionIndex < 0) return;
   if (checked) {
     // Newly-checked collection: default the inclusion set to "every
     // item we know about". The items list rebuild ticks each row.
@@ -253,8 +258,8 @@ void ScrapeResultSelectionModel::fetchItemsIntoCache(int collectionIndex) {
         // scrape of a shell parent routes per item rather
         // than dumping everything on the parent.
         guard->m_itemOwnerByCollection[collectionIndex] = fileToCollectionIndex;
-        // If the collection was checked before items landed,
-        // populate the inclusion set with the full list now.
+        // Complete an ordinary "include all" selection even if its fetch
+        // finishes while the tree is showing info-only check marks.
         if (guard->m_itemSelectionByCollection.contains(collectionIndex) &&
             guard->m_itemSelectionByCollection.value(collectionIndex).isEmpty()) {
           guard->m_itemSelectionByCollection[collectionIndex] = filePaths;

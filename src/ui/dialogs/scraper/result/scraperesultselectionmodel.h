@@ -48,6 +48,10 @@ public:
   /// supplies the IDatabaseManager for the lazy per-collection item fetch.
   void setContext(QList<CollectionConfig> *collections, const ApplicationContext *ctx);
 
+  /// Keep collection checkbox edits from changing the ordinary item selection.
+  /// Call after the dialog sets the check marks for the new mode.
+  void setInfoOnly(bool enabled);
+
   /// Build the collection QTreeWidget from the injected collection list,
   /// mirroring the parent/child hierarchy.
   void populateCollectionTree();
@@ -104,6 +108,7 @@ private:
   // Injected context (borrowed). Null until setContext().
   QList<CollectionConfig> *m_collections = nullptr;
   const ApplicationContext *m_ctx = nullptr;
+  bool m_infoOnly = false;
 
   /// Per-collection-index inclusion sets. When a collection's tree
   /// checkbox is on, this list dictates which item paths to scrape
