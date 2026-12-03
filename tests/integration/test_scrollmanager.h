@@ -35,6 +35,7 @@ private slots:
   // scrollbar will be needed; an in-memory filter must shrink that geometry,
   // and clearing it must restore the original extent.
   void setupVirtualScrolling_populatedItemsProduceScrollableLayout();
+  void sidebarWidthRelayout_preservesVisibleArtwork();
   void applyFilter_shrinksLayoutExtentAndClearRestoresIt();
 
   // Kartend-2hzy pilot: gridLayoutChanged → ScrollManager::onGridLayoutChanged

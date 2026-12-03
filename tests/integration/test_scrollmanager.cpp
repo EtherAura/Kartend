@@ -4,14 +4,20 @@
 #include "artworkutils.h"
 #include "collection/collectioncontext.h"
 #include "filtermanager.h"
+#include "itemwidget.h"
 #include "mainwindow.h"
+#include "mainwindowfixture.h"
 #include "mocks/mockdatabasemanager.h"
 #include "mocks/mockedmainwindowfixture.h"
 #include "scrollmanager.h"
 
 #include <QFile>
+#include <QHBoxLayout>
+#include <QPixmap>
 #include <QScopeGuard>
+#include <QScrollArea>
 #include <QSignalSpy>
+#include <QStackedWidget>
 #include <QStringList>
 #include <QTemporaryDir>
 #include <QTest>
@@ -220,6 +226,73 @@ void TestScrollManager::setupVirtualScrolling_populatedItemsProduceScrollableLay
   // the scrollbar prediction (which drives MainWindow's scrollbar-policy
   // routing) must say a vertical scrollbar is coming.
   QVERIFY(sm->willNeedVerticalScrollbar());
+}
+
+void TestScrollManager::sidebarWidthRelayout_preservesVisibleArtwork() {
+  KartendTest::MainWindowFixture fixture;
+  auto *window = fixture.window();
+  auto *scroll = window->getAppContext().scrollManager();
+  QVERIFY(scroll);
+
+  auto *area = window->findChild<QScrollArea *>(QStringLiteral("itemScrollArea"));
+  auto *pane = window->findChild<QWidget *>(QStringLiteral("detailsPaneWidget"));
+  auto *layout = window->findChild<QHBoxLayout *>(QStringLiteral("m_mainHorizontalLayout"));
+  auto *pages = window->findChild<QStackedWidget *>(QStringLiteral("stackedWidget"));
+  auto *itemsPage = window->findChild<QWidget *>(QStringLiteral("itemsPage"));
+  QVERIFY(area && pane && layout && pages && itemsPage);
+  pages->setCurrentWidget(itemsPage);
+  // Dock the pane next to the grid so changing its width resizes the viewport.
+  QVERIFY(pane->parent() == layout->parentWidget());
+  if (layout->indexOf(pane) == -1) {
+    layout->addWidget(pane);
+  }
+  pane->setFixedWidth(300);
+  pane->show();
+  window->resize(1200, 800);
+  window->show();
+  layout->activate();
+
+  constexpr int kItemCount = 120;
+  CollectionContext context = makePopulatedContext(kItemCount);
+  context.config.viewType = ViewType::Grid;
+  scroll->setupVirtualScrolling(kItemCount, context);
+  scroll->handleLayoutChange(); // Complete the initial structural layout.
+
+  const GridMetrics before = scroll->getMetrics();
+  auto *viewport = area->viewport();
+  const auto intersectsViewport = [viewport](ItemWidget *tile) {
+    return tile && tile->isVisibleTo(viewport) && viewport->isAncestorOf(tile) &&
+           viewport->rect().intersects(QRect(tile->mapTo(viewport, QPoint()), tile->size()));
+  };
+  auto *tile = scroll->getActiveWidgets().value(0);
+  QVERIFY(intersectsViewport(tile));
+  const QString mediaPath = context.filePaths.first();
+  QCOMPARE(tile->getFilePath(), mediaPath);
+  QVERIFY(!tile->hasStoredArtwork());
+  QPixmap cover(32, 48);
+  cover.fill(Qt::red);
+  QVERIFY(!cover.isNull());
+  tile->setArtworkPixmap(cover);
+  QVERIFY(tile->hasStoredArtwork());
+
+  const QSize viewportBefore = viewport->size();
+  pane->setFixedWidth(pane->width() + 24);
+  layout->activate();
+  QVERIFY(viewport->width() < viewportBefore.width());
+  QCOMPARE(viewport->height(), viewportBefore.height());
+  scroll->handleLayoutChange();
+
+  const GridMetrics &after = scroll->getMetrics();
+  QCOMPARE(after.itemsPerRow, before.itemsPerRow);
+  QCOMPARE(after.totalRows, before.totalRows);
+  QCOMPARE(after.itemWidth, before.itemWidth);
+  QCOMPARE(after.itemHeight, before.itemHeight);
+  tile = scroll->getActiveWidgets().value(0);
+  QVERIFY(intersectsViewport(tile));
+  QCOMPARE(tile->getFilePath(), mediaPath);
+  // The pool can return the same widget after clearing its cover. Check the
+  // stored artwork before the event loop can deliver any deferred reload.
+  QVERIFY(tile->hasStoredArtwork());
 }
 
 void TestScrollManager::applyFilter_shrinksLayoutExtentAndClearRestoresIt() {
