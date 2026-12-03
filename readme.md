@@ -36,8 +36,6 @@ Pick a Linux, Windows or FreeBSD download from [Releases](https://github.com/Eth
 On Fedora, openSUSE, the Steam Deck or any other distribution without a Kartend package, take the AppImage: one file, make it executable and run it.
 [Installation and verification](docs/user/Installation.md) covers packages, the AppImage, unsigned Windows builds and download provenance.
 
-Support Kartend on Patreon: https://www.patreon.com/EtherAura
-
 ## Build from source
 
 ```bash
@@ -45,3 +43,8 @@ Support Kartend on Patreon: https://www.patreon.com/EtherAura
 ```
 
 [Dependencies and build options](docs/dev/building.md) · [Contributing](CONTRIBUTING.md) · [Development process](docs/dev/Development-Process.md) · [Security](SECURITY.md) · [Discussions](https://github.com/EtherAura/Kartend/discussions)
+
+## Support
+
+Kartend is free and open source and will stay that way.
+If you'd like to help, you can support Kartend on [Patreon](https://www.patreon.com/EtherAura) and visit the [patrons' request board](https://requests.agartha.digital).
