@@ -23,6 +23,7 @@ private slots:
   // displayNameForMediaEntry
   void display_showAll_lookupHit_returnsMappedName();
   void display_showAll_lookupMiss_returnsBasename();
+  void display_showAll_emptyMappedName_returnsBasename();
   void display_showAll_nullMap_returnsBasename();
   void display_perCollection_emptyMediaDir_returnsBasename();
   void display_perCollection_nullFileNamesMap_returnsBasename();
@@ -96,6 +97,13 @@ void TestFilterHelpers::display_showAll_lookupMiss_returnsBasename() {
   QCOMPARE(FilterHelpers::displayNameForMediaEntry(QStringLiteral("/path/to/cool_game.zip"), true,
                                                    QString(), &p2d, nullptr),
            QStringLiteral("cool_game"));
+}
+
+void TestFilterHelpers::display_showAll_emptyMappedName_returnsBasename() {
+  const QString path = QStringLiteral("/library/Orbit.Rev2.zip");
+  const QHash<QString, QString> p2d{{path, QStringLiteral("")}};
+  QCOMPARE(FilterHelpers::displayNameForMediaEntry(path, true, QString(), &p2d, nullptr),
+           QStringLiteral("Orbit.Rev2"));
 }
 
 void TestFilterHelpers::display_showAll_nullMap_returnsBasename() {
