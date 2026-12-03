@@ -23,6 +23,7 @@ private slots:
   void testApplyCaseInsensitiveSubstringFilter();
   void testApplyFilterEmitsFilterChanged();
   void testClearFilterRestoresUnfilteredView();
+  void testWhitespaceClearsActiveSearch();
   void testGetActualIndexBoundsCheck();
   void testHideMissingArtworkFlagToggles();
 
