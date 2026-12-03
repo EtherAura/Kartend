@@ -8090,7 +8090,12 @@ The app will still load, but please fix these — collections that share an iden
         <translation>Collection Tree Position</translation>
     </message>
     <message>
-        <location line="+186"/>
+        <location line="+55"/>
+        <source>Support Kartend</source>
+        <translation>Support Kartend</translation>
+    </message>
+    <message>
+        <location line="+131"/>
         <source>Fullscreen</source>
         <translation>Fullscreen</translation>
     </message>
