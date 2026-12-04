@@ -13,6 +13,7 @@
 #include "applicationcontext.h"
 #include "batchprogressview.h"
 #include "collection/collectionconfig.h"
+#include "collection/typehelpers.h"
 #include "collection/validationhelpers.h"
 #include "flowlayout.h"
 #include "formbuilders.h"
@@ -25,6 +26,7 @@
 #include "uiconstants/dialog.h"
 #include "valuemarqueeticker.h"
 
+#include <algorithm>
 #include <limits>
 #include <QCheckBox>
 #include <QCloseEvent>
@@ -60,6 +62,8 @@
 #include <QShowEvent>
 #include <QSpinBox>
 #include <QSplitter>
+#include <QSqlDatabase>
+#include <QSqlQuery>
 #include <QStackedWidget>
 #include <QtConcurrent/QtConcurrentRun>
 #include <QTextBrowser>
@@ -959,11 +963,40 @@ void ScrapeResultDialogUnified::startUnifiedScrape(int preCollectionIndex,
 
 bool ScrapeResultDialogUnified::isShellCollection(int index) const {
   const QList<CollectionConfig> *cols = m_dlg->m_scraperCtx.collections;
-  if (!cols || index < 0 || index >= cols->size()) return false;
-  for (const CollectionConfig &c : *cols) {
-    if (c.parentCollectionIndex == index) return true;
+  if (!CollectionUtils::isValidIndex(index, cols) ||
+      std::none_of(cols->cbegin(), cols->cend(), [index](const CollectionConfig &child) {
+        return child.parentCollectionIndex == index;
+      })) {
+    return false;
   }
-  return false;
+
+  const CollectionConfig &collection = cols->at(index);
+  // A grouping parent without a media directory has no own item source.
+  if (collection.mediaDirectory.isEmpty()) return true;
+
+  const ApplicationContext *ctx = m_dlg->m_scraperCtx.ctx;
+  const IDatabaseManager *db = ctx ? ctx->databaseManager() : nullptr;
+  if (!db || db->connectionName().isEmpty()) return false;
+  const QSqlDatabase connection = QSqlDatabase::database(db->connectionName(), false);
+  if (!connection.isOpen()) return false;
+
+  const QString mediaDir =
+      PathUtils::validateAndExpandPath(collection.mediaDirectory, collection.name);
+  if (mediaDir.isEmpty()) return false;
+  const QString uuid = CollectionUtils::computeCollectionUuid(collection.name, mediaDir);
+
+  // Use the main-thread connection and the exact owner UUID. A missing scan
+  // or failed read leaves the row available for manual checking.
+  QSqlQuery query(connection);
+  if (!query.prepare(
+          QStringLiteral("SELECT last_scanned FROM collections WHERE uuid = ? AND NOT EXISTS "
+                         "(SELECT 1 FROM items WHERE collection_uuid = collections.uuid)"))) {
+    return false;
+  }
+  query.addBindValue(uuid);
+  if (!query.exec() || !query.next()) return false;
+  const QDateTime scanned = QDateTime::fromString(query.value(0).toString(), Qt::ISODate);
+  return scanned.isValid() && scanned.toSecsSinceEpoch() > 0;
 }
 
 QList<QTreeWidgetItem *> ScrapeResultDialogUnified::treeRowsInDisplayOrder() const {
