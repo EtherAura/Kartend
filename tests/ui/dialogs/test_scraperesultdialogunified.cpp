@@ -256,7 +256,7 @@ QList<CollectionConfig> makeCollections(const QString &base) {
 }
 
 /// Shell/Child/Plain hierarchy for the info-only tests (Kartend-2mt7v):
-/// "Shell" is a parent other collections name via parentCollectionIndex,
+/// "Shell" is a grouping parent with no media directory,
 /// "Child" is its subcollection, "Plain" is an ordinary root collection.
 QList<CollectionConfig> makeShellHierarchy(const QString &base) {
   auto make = [&base](const QString &name) {
@@ -269,6 +269,7 @@ QList<CollectionConfig> makeShellHierarchy(const QString &base) {
     return c;
   };
   CollectionConfig shell = make(QStringLiteral("Shell"));
+  shell.mediaDirectory.clear();
   CollectionConfig child = make(QStringLiteral("Child"));
   child.parentCollectionIndex = 0;
   child.isSubcollection = true;
@@ -1370,13 +1371,54 @@ void TestScrapeResultDialogUnified::startEntityScrapeNullProviderReturnsFalseWit
 }
 
 void TestScrapeResultDialogUnified::infoOnlyToggledPreChecksShellsAndRestores() {
-  // Kartend-2mt7v: entering info-only mode pre-checks shell collections
-  // (parents named via parentCollectionIndex) and unchecks everything else;
-  // leaving restores the user's previous check states. The item-media grid
-  // and mode radios disable while the mode is on.
   QTemporaryDir tmp;
   QVERIFY(tmp.isValid());
   QList<CollectionConfig> collections = makeShellHierarchy(tmp.path());
+  collections[0].mediaDirectory = QDir(tmp.path()).filePath(QStringLiteral("%collection%/media"));
+  collections.append(makeCollections(tmp.path()));
+  collections[4].parentCollectionIndex = 3;
+  collections[4].isSubcollection = true;
+
+  SessionManager session;
+  ApplicationContext appCtx;
+  appCtx.managers.sessionManager = &session;
+  DatabaseManager db(&appCtx);
+  db.initDatabase();
+  appCtx.managers.databaseManager = &db;
+  {
+    const QString dbPath = QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
+                               .filePath(QStringLiteral("media.db"));
+    KartendTest::InspectorDb inspector(dbPath, QStringLiteral("test_scrape_shell_seed"));
+    QVERIFY(inspector.isOpen());
+    QSqlQuery collection(inspector.db());
+    QVERIFY(collection.prepare(
+        QStringLiteral("INSERT INTO collections (name, uuid, last_scanned) VALUES (?, ?, ?)")));
+    QSqlQuery item(inspector.db());
+    QVERIFY(item.prepare(QStringLiteral(
+        "INSERT INTO items (collection_id, collection_uuid, path, rel_path, name, last_modified) "
+        "VALUES (?, ?, ?, ?, ?, ?)")));
+    for (int index : {0, 1, 3, 4}) {
+      const CollectionConfig &cfg = collections[index];
+      const QString uuid = expectedUuid(cfg);
+      const QString scanned = QStringLiteral("2026-01-01T00:00:00Z");
+      collection.addBindValue(cfg.name);
+      collection.addBindValue(uuid);
+      collection.addBindValue(scanned);
+      QVERIFY2(collection.exec(), qPrintable(collection.lastError().text()));
+      if (index == 0) continue;
+      const QString fileName = QStringLiteral("item.mp4");
+      const QString path = QDir(cfg.mediaDirectory).filePath(fileName);
+      QFile file(path);
+      QVERIFY(file.open(QIODevice::WriteOnly));
+      item.addBindValue(collection.lastInsertId());
+      item.addBindValue(uuid);
+      item.addBindValue(path);
+      item.addBindValue(fileName);
+      item.addBindValue(QStringLiteral("item"));
+      item.addBindValue(scanned);
+      QVERIFY2(item.exec(), qPrintable(item.lastError().text()));
+    }
+  }
   auto provider = std::make_shared<ScriptedProvider>();
 
   ScraperService service;
@@ -1389,6 +1431,7 @@ void TestScrapeResultDialogUnified::infoOnlyToggledPreChecksShellsAndRestores() 
 
   ScrapeResultDialog dlg(nullptr, {});
   ScrapeResultDialog::ScraperContext dctx;
+  dctx.ctx = &appCtx;
   dctx.collections = &collections;
   dctx.providerBuilder = sctx.providerBuilder;
   dlg.setScraperContext(dctx);
@@ -1400,8 +1443,11 @@ void TestScrapeResultDialogUnified::infoOnlyToggledPreChecksShellsAndRestores() 
   QTreeWidgetItem *shellRow = treeRowNamed(tree, QStringLiteral("Shell"));
   QTreeWidgetItem *childRow = treeRowNamed(tree, QStringLiteral("Child"));
   QTreeWidgetItem *plainRow = treeRowNamed(tree, QStringLiteral("Plain"));
-  QVERIFY(shellRow && childRow && plainRow);
+  QTreeWidgetItem *populatedRow = treeRowNamed(tree, collections[3].name);
+  QTreeWidgetItem *populatedChildRow = treeRowNamed(tree, collections[4].name);
+  QVERIFY(shellRow && childRow && plainRow && populatedRow && populatedChildRow);
   QCOMPARE(childRow->parent(), shellRow); // hierarchy round-tripped
+  QCOMPARE(populatedChildRow->parent(), populatedRow);
 
   // The "user" had Plain checked before entering the mode.
   plainRow->setCheckState(0, Qt::Checked);
@@ -1411,9 +1457,13 @@ void TestScrapeResultDialogUnified::infoOnlyToggledPreChecksShellsAndRestores() 
   QVERIFY(infoOnly);
   infoOnly->setChecked(true);
 
-  QCOMPARE(shellRow->checkState(0), Qt::Checked);   // pre-checked: it has children
+  QCOMPARE(shellRow->checkState(0), Qt::Checked);   // pre-checked: all items belong to its child
   QCOMPARE(childRow->checkState(0), Qt::Unchecked); // no cascade into the child
   QCOMPARE(plainRow->checkState(0), Qt::Unchecked); // ordinary collection dropped
+  QCOMPARE(populatedRow->checkState(0), Qt::Unchecked);
+  QCOMPARE(populatedChildRow->checkState(0), Qt::Unchecked);
+  populatedRow->setCheckState(0, Qt::Checked);
+  QCOMPARE(populatedRow->checkState(0), Qt::Checked);
   QGroupBox *mediaGroup = nullptr;
   for (QGroupBox *g : dlg.findChildren<QGroupBox *>()) {
     if (g->title() == QStringLiteral("What to scrape")) mediaGroup = g;
@@ -1424,7 +1474,56 @@ void TestScrapeResultDialogUnified::infoOnlyToggledPreChecksShellsAndRestores() 
   infoOnly->setChecked(false);
   QCOMPARE(plainRow->checkState(0), Qt::Checked); // snapshot restored
   QCOMPARE(shellRow->checkState(0), Qt::Unchecked);
+  QCOMPARE(childRow->checkState(0), Qt::Unchecked);
+  QCOMPARE(populatedRow->checkState(0), Qt::Unchecked);
+  QCOMPARE(populatedChildRow->checkState(0), Qt::Unchecked);
   QVERIFY(mediaGroup->isEnabled());
+
+  // A configured path that resolves to a file or no directory is not proof of
+  // emptiness, even though the original collection has a successful scan.
+  const QString shellMediaDirectory = collections[0].mediaDirectory;
+  const QString filePath = QDir(tmp.path()).filePath(QStringLiteral("not-a-directory"));
+  QFile file(filePath);
+  QVERIFY(file.open(QIODevice::WriteOnly));
+  file.close();
+  for (const QString &unavailablePath :
+       {filePath, QDir(tmp.path()).filePath(QStringLiteral("missing\nmedia"))}) {
+    collections[0].mediaDirectory = unavailablePath;
+    infoOnly->setChecked(true);
+    QCOMPARE(shellRow->checkState(0), Qt::Unchecked);
+    infoOnly->setChecked(false);
+    QCOMPARE(plainRow->checkState(0), Qt::Checked);
+  }
+  collections[0].mediaDirectory = shellMediaDirectory;
+
+  QSqlDatabase connection = QSqlDatabase::database(db.connectionName(), false);
+  for (const QString &statement :
+       {QStringLiteral("UPDATE collections SET last_scanned = '' WHERE uuid = ?"),
+        QStringLiteral("DELETE FROM collections WHERE uuid = ?")}) {
+    QVERIFY(connection.transaction());
+    QSqlQuery missingScan(connection);
+    QVERIFY(missingScan.prepare(statement));
+    missingScan.addBindValue(expectedUuid(collections[0]));
+    QVERIFY(missingScan.exec());
+    infoOnly->setChecked(true);
+    const Qt::CheckState unknownCheck = shellRow->checkState(0);
+    QVERIFY(connection.rollback());
+    QCOMPARE(unknownCheck, Qt::Unchecked);
+    infoOnly->setChecked(false);
+    QCOMPARE(plainRow->checkState(0), Qt::Checked);
+  }
+
+  // Exercise failed reads on the same SQLite connection used by the dialog.
+  // Roll back the schema change before checking the UI result.
+  QVERIFY(connection.transaction());
+  QSqlQuery unavailableItems(connection);
+  QVERIFY(unavailableItems.exec(QStringLiteral("ALTER TABLE items RENAME TO unavailable_items")));
+  infoOnly->setChecked(true);
+  const Qt::CheckState failedReadCheck = shellRow->checkState(0);
+  QVERIFY(connection.rollback());
+  QCOMPARE(failedReadCheck, Qt::Unchecked);
+  infoOnly->setChecked(false);
+  QCOMPARE(plainRow->checkState(0), Qt::Checked);
 }
 
 void TestScrapeResultDialogUnified::infoOnlyRestoresItemQueue_data() {
