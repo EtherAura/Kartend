@@ -85,7 +85,11 @@ A small grid above the tabs with running totals:
 | Items launched at least once | Count of items with `play_count > 0` |
 | Played in last 7 days | Count of distinct items with a `launch_history` row in the past 7 days |
 | Total launches | Sum of `play_count` across all items |
-| Total time played | Sum of `items.total_play_seconds` across all items. **Shows "Disabled" when [`runtimeDetectionEnabled=false`](Splash-and-Now-Playing.md#what-runtime-detection-turns-on)** — and the inline note explains how to turn it on. |
+| Total time played | Sum of `items.total_play_seconds` across all items, shown as a formatted duration when positive or `0s` when zero. |
+
+When Runtime Detection is off, the dialog shows a hint pointing to
+Settings → General. Any previously recorded play time still appears in
+the totals.
 
 ### Most played tab
 
@@ -96,7 +100,7 @@ Tree view of items, sorted by `play_count` descending. Columns:
 | Item | Item name |
 | Collection | Owning collection (with icon) |
 | Plays | `items.play_count` |
-| Time | `items.total_play_seconds` (or `—` if runtime detection is off) |
+| Time | `items.total_play_seconds`, shown as a formatted duration when positive. The cell is blank when the total is zero. |
 | Last played | `items.last_played` timestamp |
 
 **Double-click a row to navigate to the item** — the dialog closes,
