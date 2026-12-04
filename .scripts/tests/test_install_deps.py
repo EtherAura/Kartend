@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Tests for .github/actions/install-deps/install-packages.sh (Kartend-wym32, Kartend-b128j).
+"""Tests for the install-deps composite action's apt refresh and install.
 
 Every Linux job installs its dependencies through that script, and the thing it
 guards against (a mirror that hangs on some files) cannot be had on demand. So
-these tests run the real script with a stand-in apt-get whose download hangs
+these tests run the real refresh step and install script with a stand-in apt-get that hangs
 while a named mirror is first in the list, and assert what the script ran, in
 which order, the list it left and its exit status.
 
@@ -14,12 +14,16 @@ from __future__ import annotations
 
 import os
 import pathlib
+import shutil
 import subprocess
 import tempfile
+import textwrap
 import unittest
 
 REPO = pathlib.Path(__file__).resolve().parent.parent.parent
 SCRIPT = REPO / ".github" / "actions" / "install-deps" / "install-packages.sh"
+ACTION = SCRIPT.with_name("action.yml")
+UPDATE_FLAGS = "-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
 A, B, C = "http://a.example/ubuntu/", "https://b.example/ubuntu/", "http://c.example/ubuntu/"
 
 # The stand-in apt-get: appends "<first mirror> <its arguments>" to calls.log. A download hangs while the first
@@ -28,8 +32,19 @@ A, B, C = "http://a.example/ubuntu/", "https://b.example/ubuntu/", "http://c.exa
 APT_GET = r"""#!/bin/sh
 here="$(dirname "$0")"
 first="$(awk '$1 ~ /^https?:/ { print $1; exit }' "$APT_MIRRORS_FILE" 2>/dev/null)"
-echo "${first:-nolist} frontend=${DEBIAN_FRONTEND:-unset} $*" >> "$here/calls.log"
+log="$here/calls.log"
+first_call=
+[ -e "$log" ] || first_call=1
+echo "${first:-nolist} frontend=${DEBIAN_FRONTEND:-unset} $*" >> "$log"
 case " $* " in
+*" update "*)
+    [ -z "${FAIL_UPDATE:-}" ] || exit 100
+    if [ -n "${HANG_UPDATE_ONCE:-}" ] && [ -n "$first_call" ]; then
+        exec sleep 60
+    fi
+    for mirror in ${HANG_UPDATE:-}; do
+        [ "$mirror" = "${first:-nolist}" ] && exec sleep 60
+    done ;;
 *" --download-only "*)
     [ -z "${FAIL_DOWNLOAD:-}" ] || exit 100
     for mirror in ${HANGS:-}; do
@@ -40,6 +55,23 @@ case " $* " in
 esac
 exit 0
 """
+
+# Intercept privileged operations and shorten the action's production bounds
+# while still letting GNU timeout produce the timeout status.
+UPDATE_TOOLS = {
+    "sudo": r"""case "$1" in
+rm) [ "$2" = -f ] ;;
+install) [ -z "${FAIL_MIRROR_WRITE:-}" ] && exec "$@" ;;
+apt-get) exec "$@" ;;
+*) exit 2 ;;
+esac
+""",
+    "timeout": r"""[ "$1" = 120 ] || exit 2
+shift
+exec "$REAL_TIMEOUT" 1 "$@"
+""",
+    "sleep": '[ "$1" = 5 ]\n',
+}
 
 
 class InstallPackages(unittest.TestCase):
@@ -71,6 +103,105 @@ class InstallPackages(unittest.TestCase):
 
     def urls(self) -> list[str]:
         return [line.split("\t")[0] for line in self.list.read_text().splitlines()]
+
+    def run_update(self, **env: str) -> subprocess.CompletedProcess:
+        tools = self.dir / "tools"
+        tools.mkdir(exist_ok=True)
+        for name, body in UPDATE_TOOLS.items():
+            tool = tools / name
+            tool.write_text("#!/bin/sh\n" + body)
+            tool.chmod(0o755)
+        # Keep the apt stand-in's long sleep distinct from the action's retry pause.
+        apt_get = tools / "apt-get"
+        apt_get.write_text(APT_GET.replace("exec sleep", 'exec "$REAL_SLEEP"'))
+        apt_get.chmod(0o755)
+        step = ACTION.read_text().split("    - name: Update apt package index\n", 1)[1]
+        body, step_env = step.split("      run: |\n", 1)[1].split("      env:\n", 1)
+        opts = step_env.split("        APT_OPTS: >-\n", 1)[1].split("\n\n", 1)[0]
+        settings = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}", REAL_TIMEOUT=shutil.which("timeout"),
+                        REAL_SLEEP=shutil.which("sleep"), APT_MIRRORS_FILE=str(self.list),
+                        APT_GET="apt-get", APT_SUDO="sudo", APT_MIRROR_FALLBACKS=C,
+                        APT_OPTS=" ".join(opts.split()), GITHUB_WORKSPACE=str(REPO),
+                        GITHUB_ACTION_PATH=str(SCRIPT.parent))
+        for name in ("DEBIAN_FRONTEND", "FAIL_UPDATE", "FAIL_MIRROR_WRITE", "HANG_UPDATE", "HANG_UPDATE_ONCE"):
+            settings.pop(name, None)
+        settings.update(env)
+        return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", textwrap.dedent(body)],
+                              env=settings, capture_output=True, text=True, check=False, timeout=10)
+
+    def assert_updates(self, *mirrors):
+        self.assertEqual((self.dir / "tools" / "calls.log").read_text().splitlines(),
+                         [f"{mirror} frontend=unset {UPDATE_FLAGS} update -qq" for mirror in mirrors])
+
+    def test_update_timeout_rotates_to_the_next_listed_mirror(self):
+        # A mirror-list path can contain whitespace, and its final line need
+        # not end in a newline. Exercise the nested composite path fallback.
+        self.list = self.dir / "apt mirrors.txt"
+        self.list.write_text(f"# configured mirrors\n{A}\tpriority:1\n{B}\tpriority:2")
+        done = self.run_update(HANG_UPDATE=A, GITHUB_ACTION_PATH=str(SCRIPT.parent.parent / "script-lint"))
+        self.assert_updates(A, B)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.urls(), [B, A])
+
+    def test_healthy_update_runs_once_and_keeps_the_mirror_list(self):
+        before = self.write_list(A, B)
+        done = self.run_update()
+        self.assert_updates(A)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.list.read_text(), before)
+        self.assertEqual(done.stdout + done.stderr, "")
+
+    def test_two_timed_out_updates_fail_visibly_without_installing(self):
+        self.write_list(A, B)
+        done = self.run_update(HANG_UPDATE=f"{A} {B}")
+        self.assert_updates(A, B)
+        self.assertEqual(done.returncode, 124, done.stdout + done.stderr)
+        self.assertIn("::error title=apt index refresh failed::", done.stderr)
+
+    def test_apt_update_failure_keeps_mirror_order_and_fails_without_installing(self):
+        before = self.write_list(A, B)
+        done = self.run_update(FAIL_UPDATE="1")
+        self.assert_updates(A, A)
+        self.assertEqual(done.returncode, 100, done.stdout + done.stderr)
+        self.assertIn("exit 100", done.stderr)
+        self.assertEqual(self.list.read_text(), before)
+
+    def test_update_retries_without_a_mirror_list(self):
+        done = self.run_update(HANG_UPDATE_ONCE="1")
+        self.assert_updates("nolist", "nolist")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertFalse(self.list.exists())
+
+    def test_update_retries_when_the_mirror_listing_cannot_be_used(self):
+        for kind in ("empty", "directory", "single", "unwritable", "symlink"):
+            with self.subTest(kind=kind):
+                self.list = self.dir / kind
+                target = self.list
+                settings = {}
+                if kind == "directory":
+                    self.list.mkdir()
+                    before, first = None, "nolist"
+                elif kind == "empty":
+                    before, first = self.write_list(), "nolist"
+                elif kind == "single":
+                    before, first = self.write_list(A), A
+                elif kind == "unwritable":
+                    before, first = self.write_list(A, B), A
+                    settings["FAIL_MIRROR_WRITE"] = "1"
+                else:
+                    target = self.dir / "target"
+                    before, first = f"{A}\n{B}\n", A
+                    target.write_text(before)
+                    self.list.symlink_to(target)
+                done = self.run_update(HANG_UPDATE_ONCE="1", **settings)
+                self.assert_updates(first, first)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertNotIn("::warning", done.stdout)
+                if before is not None:
+                    self.assertEqual(target.read_text(), before)
+                if kind == "symlink":
+                    self.assertTrue(self.list.is_symlink())
+                (self.dir / "tools" / "calls.log").unlink()
 
     def test_healthy_mirror_one_download_one_install_and_the_list_is_left(self):
         before = self.write_list(A, B)

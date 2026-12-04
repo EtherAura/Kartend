@@ -52,32 +52,18 @@ runs:
     # local `act` reproduction via .scripts/ci-local.sh.
     - name: Update apt package index
       shell: bash
-      # Retry once after a short pause so a transient mirror failure surfaces
-      # apt's own network error rather than a confusing "Unable to locate
-      # package" in the install step further down.
-      #
-      # Kartend-cqnsi: the apt -o flags harden against a stalled mirror
-      # (azure.archive.ubuntu.com once hung ~29 min on a single connection and
-      # burned a whole 30-min job). Acquire::Retries makes apt retry a failed
-      # fetch itself, and the short http/https Timeout turns a silent stall
-      # into a fast failure that the retry can route around, instead of a hang
-      # that only the job's timeout-minutes eventually kills.
+      # Retry once after a short pause. A timed-out refresh moves the first
+      # mirror to the end if the runner has another configured mirror.
       run: |
         # Kartend audit xm8wu: the hosted ubuntu-24.04 image ships azure-cli /
         # microsoft-prod apt repos that intermittently 403 or report "no longer
         # signed", which fails this update outright (it took build-no-zstd red on
         # main). Nothing here needs them, so drop the sources before refreshing
         # the index. -f keeps it a no-op when they are absent (e.g. act's image).
-        #
-        # Kartend-wym32: `timeout` bounds each attempt because the Acquire
-        # timeouts fire only on INACTIVITY — a mirror trickling bytes trips
-        # neither them nor Acquire::Retries, and an unbounded update would eat
-        # into the install's budget. A healthy update takes ~5s; 120s is
-        # mirror-weather headroom, and the existing retry gives a second
-        # attempt a fresh connection to route around the sick backend.
         sudo rm -f /etc/apt/sources.list.d/microsoft* /etc/apt/sources.list.d/azure-cli*
-        timeout 120 sudo apt-get $APT_OPTS update -qq \
-          || { sleep 5; timeout 120 sudo apt-get $APT_OPTS update -qq; }
+        script="${GITHUB_ACTION_PATH:-}/install-packages.sh"
+        [ -f "$script" ] || script="$GITHUB_WORKSPACE/.github/actions/install-deps/install-packages.sh"
+        bash "$script" --update-index
       env:
         APT_OPTS: >-
           -o Acquire::Retries=3
