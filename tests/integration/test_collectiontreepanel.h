@@ -131,6 +131,7 @@ private slots:
   void mixedJustificationRight_paneFullHeightNavBelowToolbar();
 
   void navigationSide_isSharedBySidebarSettingsAndViewMenu();
+  void detailsPaneJustification_movesBetweenRowsThroughSidebarSettings();
 
   // Kartend-auh7u: the details pane and navigation sidebar justifications
   // persist PER COLLECTION. Two collections saved together with opposite
