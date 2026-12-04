@@ -123,6 +123,7 @@ kartend_add_test(NAME CreateSmartPlaylistDialog
   SOURCES ui/dialogs/test_createsmartplaylistdialog.cpp
   LINK kartend_ui kartend_input kartend_data kartend_chrome kartend_api kartend_utils
 )
+set_property(TEST CreateSmartPlaylistDialog APPEND PROPERTY ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 # ItemArtworkLinksDialog: override-map round trip with blank-drop, auto-path
 # fill vs promotion guard, clear action, standard/custom label rendering.

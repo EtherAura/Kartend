@@ -17,8 +17,11 @@
 #include <QApplication>
 #include <QComboBox>
 #include <QDialogButtonBox>
+#include <QLabel>
 #include <QLineEdit>
+#include <QLocale>
 #include <QPushButton>
+#include <QScopeGuard>
 #include <QTest>
 
 namespace {
@@ -174,6 +177,7 @@ private slots:
   void titleSearchAndDateWindowMap();
   void nameIsTrimmed();
   void addRuleAppendsRowsAndBuildsAComposedSet();
+  void matchLabelsMapToMatchModes();
   void lastRuleCannotBeRemovedAndMatchHidesAtOneRule();
   void okGatesOnEveryRuleNotJustTheFirst();
   void initialFilterSetLoadsEveryRuleAndTheMatchMode();
@@ -318,6 +322,37 @@ void TestCreateSmartPlaylistDialog::addRuleAppendsRowsAndBuildsAComposedSet() {
   QVERIFY(match);
   match->setCurrentIndex(match->findData(static_cast<int>(SmartFilter::MatchMode::Any)));
   QCOMPARE(dlg.filterSet().match, SmartFilter::MatchMode::Any);
+}
+
+void TestCreateSmartPlaylistDialog::matchLabelsMapToMatchModes() {
+  const QLocale previousLocale;
+  const auto restoreLocale = qScopeGuard([previousLocale] { QLocale::setDefault(previousLocale); });
+  QLocale::setDefault(QLocale::c());
+
+  CreateSmartPlaylistDialog dlg;
+  QPushButton *add = buttonWithText(dlg, QStringLiteral("Add rule"));
+  QVERIFY(add);
+  add->click();
+
+  QComboBox *match = matchCombo(dlg);
+  QVERIFY(match);
+  const auto *caption = match->parentWidget()->findChild<QLabel *>(Qt::FindDirectChildrenOnly);
+  QVERIFY(caption);
+  QCOMPARE(caption->text(), QStringLiteral("Match:"));
+  QCOMPARE(match->count(), 2);
+
+  const auto exactCase = Qt::MatchExactly | Qt::MatchCaseSensitive;
+  const int any = match->findText(QStringLiteral("any of the rules"), exactCase);
+  QVERIFY(any >= 0);
+  QCOMPARE(match->itemData(any), QVariant(static_cast<int>(SmartFilter::MatchMode::Any)));
+  match->setCurrentIndex(any);
+  QCOMPARE(dlg.filterSet().match, SmartFilter::MatchMode::Any);
+
+  const int all = match->findText(QStringLiteral("all of the rules"), exactCase);
+  QVERIFY(all >= 0);
+  QCOMPARE(match->itemData(all), QVariant(static_cast<int>(SmartFilter::MatchMode::All)));
+  match->setCurrentIndex(all);
+  QCOMPARE(dlg.filterSet().match, SmartFilter::MatchMode::All);
 }
 
 void TestCreateSmartPlaylistDialog::lastRuleCannotBeRemovedAndMatchHidesAtOneRule() {
