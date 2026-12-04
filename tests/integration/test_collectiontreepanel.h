@@ -130,6 +130,8 @@ private slots:
   // relative order only; the on-screen look is not covered here.
   void mixedJustificationRight_paneFullHeightNavBelowToolbar();
 
+  void navigationSide_isSharedBySidebarSettingsAndViewMenu();
+
   // Kartend-auh7u: the details pane and navigation sidebar justifications
   // persist PER COLLECTION. Two collections saved together with opposite
   // pairs through the real saveCollections path read back from the sandbox

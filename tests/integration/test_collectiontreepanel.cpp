@@ -16,16 +16,26 @@
 #include "overlayscrollbars.h"
 #include "settingsmanager.h"
 
+#include <QAction>
+#include <QApplication>
+#include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QFile>
 #include <QHBoxLayout>
 #include <QImage>
 #include <QLabel>
+#include <QListWidget>
+#include <QMenu>
 #include <QPainter>
+#include <QPushButton>
+#include <QScopeGuard>
 #include <QScrollBar>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTimer>
 #include <QToolButton>
 #include <QTreeWidget>
 #include <QTreeWidgetItemIterator>
@@ -1473,6 +1483,148 @@ void TestCollectionTreePanel::mixedJustificationRight_paneFullHeightNavBelowTool
   QVERIFY2(contentRow->indexOf(panel) != -1,
            "the below-toolbar navigation sidebar must dock in the content row");
   QCOMPARE(row->indexOf(panel), -1);
+}
+
+void TestCollectionTreePanel::navigationSide_isSharedBySidebarSettingsAndViewMenu() {
+  QTemporaryDir mediaDir;
+  QVERIFY(mediaDir.isValid());
+  {
+    QFile media(QDir(mediaDir.path()).filePath(QStringLiteral("clip.mp4")));
+    QVERIFY(media.open(QIODevice::WriteOnly));
+    QCOMPARE(media.write("fake video bytes"), 16);
+  }
+
+  CollectionConfig cfg;
+  cfg.name = QStringLiteral("Clips");
+  cfg.type = QStringLiteral("video");
+  cfg.mediaDirectory = mediaDir.path();
+  cfg.extensions = QStringList{QStringLiteral("mp4")};
+  cfg.collectionTree.treeVisible = true;
+  cfg.collectionTree.treeMode = DetailsPaneMode::Expand;
+  cfg.collectionTree.treePosition = DetailsPanePosition::Right;
+  cfg.collectionTree.treeJustification = SidebarJustification::FullHeight;
+
+  KartendTest::MainWindowFixture fixture([&cfg]() {
+    ApplicationContext seedCtx;
+    SettingsManager seedSettings(&seedCtx);
+    if (seedSettings.saveCollections({cfg}).isError()) {
+      qFatal("failed to seed the sandbox collection INI");
+    }
+  });
+  MainWindow *win = fixture.window();
+  QVERIFY(win);
+  auto *panel = win->findChild<QWidget *>(QStringLiteral("collectionTreePanel"));
+  const auto *row = win->m_sidebarRowLayout;
+  const auto *column = win->m_toolbarColumnWidget;
+  QVERIFY(panel);
+  QVERIFY(row);
+  QVERIFY(column);
+
+  auto hasSide = [&](DetailsPanePosition side) {
+    const int index = win->m_currentCollectionIndex;
+    if (index < 0 || index >= win->m_collections.size() || !panel->isVisible()) {
+      return false;
+    }
+    const auto &active = win->m_collections.at(index);
+    const auto &tree = active.collectionTree;
+    const int panelAt = row->indexOf(panel);
+    const int columnAt = row->indexOf(column);
+    return active.name == cfg.name && tree.treePosition == side &&
+           tree.treeJustification == SidebarJustification::FullHeight && panelAt >= 0 &&
+           columnAt >= 0 &&
+           (side == DetailsPanePosition::Left ? panelAt < columnAt : panelAt > columnAt);
+  };
+
+  auto *settings = win->findChild<QAction *>(QStringLiteral("actionSettings"));
+  auto *view = win->findChild<QMenu *>(QStringLiteral("menuView"));
+  QVERIFY(settings);
+  QVERIFY(settings->isEnabled());
+  QVERIFY(view);
+  QMenu *positionMenu = nullptr;
+  for (QAction *action : view->actions()) {
+    if (action->text() == QStringLiteral("Collection Tree Position")) {
+      positionMenu = action->menu();
+      break;
+    }
+  }
+  QVERIFY(positionMenu);
+  QAction *left = nullptr;
+  QAction *right = nullptr;
+  for (QAction *action : positionMenu->actions()) {
+    if (action->text() == QStringLiteral("Left")) {
+      left = action;
+    } else if (action->text() == QStringLiteral("Right")) {
+      right = action;
+    }
+  }
+  QVERIFY(left);
+  QVERIFY(right);
+
+  win->show();
+  QVERIFY(QTest::qWaitForWindowExposed(win));
+  QTRY_VERIFY_WITH_TIMEOUT(hasSide(DetailsPanePosition::Right), 10000);
+
+  auto verifyMenuSide = [&](DetailsPanePosition side) {
+    // Showing the submenu refreshes its checkmarks for the active collection.
+    positionMenu->popup(win->mapToGlobal(win->rect().center()));
+    const auto hideMenu = qScopeGuard([positionMenu]() { positionMenu->hide(); });
+    QVERIFY(positionMenu->isVisible());
+    QCOMPARE(left->isChecked(), side == DetailsPanePosition::Left);
+    QCOMPARE(right->isChecked(), side == DetailsPanePosition::Right);
+  };
+  verifyMenuSide(DetailsPanePosition::Right);
+
+  auto useSidebarSettings = [&](bool changeToLeft) {
+    bool interacted = false;
+    // Run inside the modal Settings event loop opened by the action.
+    QTimer interact;
+    interact.setSingleShot(true);
+    connect(&interact, &QTimer::timeout, win, [&]() {
+      auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+      QVERIFY(dialog);
+      // Close the dialog even if a widget assertion fails in this callback.
+      const auto closeDialog = qScopeGuard([dialog]() {
+        if (dialog->isVisible()) {
+          dialog->done(QDialog::Rejected);
+        }
+      });
+      auto *categories = dialog->findChild<QListWidget *>(QStringLiteral("categoryList"));
+      QVERIFY(categories);
+      const auto sidebar = categories->findItems(QStringLiteral("Sidebar"), Qt::MatchExactly);
+      QCOMPARE(sidebar.size(), 1);
+      categories->setCurrentItem(sidebar.constFirst());
+      auto *side = dialog->findChild<QComboBox *>(QStringLiteral("treeSideComboBox"));
+      QVERIFY(side);
+      QVERIFY(side->isVisible());
+      QCOMPARE(side->currentText(), QStringLiteral("Right"));
+      if (changeToLeft) {
+        const int leftIndex = side->findText(QStringLiteral("Left"));
+        QVERIFY(leftIndex >= 0);
+        QVERIFY(side->isEnabled());
+        side->setCurrentIndex(leftIndex);
+        auto *buttons = dialog->findChild<QDialogButtonBox *>(QStringLiteral("buttonBox"));
+        QVERIFY(buttons);
+        auto *ok = buttons->button(QDialogButtonBox::Ok);
+        QVERIFY(ok);
+        QVERIFY(ok->isEnabled());
+        QTest::mouseClick(ok, Qt::LeftButton);
+        QCOMPARE(dialog->result(), int(QDialog::Accepted));
+      }
+      interacted = true;
+    });
+    interact.start(0);
+    settings->trigger();
+    QVERIFY(interacted);
+  };
+
+  useSidebarSettings(true);
+  QTRY_VERIFY(hasSide(DetailsPanePosition::Left));
+
+  verifyMenuSide(DetailsPanePosition::Left);
+  QVERIFY(right->isEnabled());
+  right->trigger();
+  QTRY_VERIFY(hasSide(DetailsPanePosition::Right));
+  useSidebarSettings(false);
 }
 
 void TestCollectionTreePanel::justification_roundTripsPerCollectionThroughIni() {
