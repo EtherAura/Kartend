@@ -13,6 +13,7 @@
 #include "applicationcontext.h"
 #include "batchprogressview.h"
 #include "collection/collectionconfig.h"
+#include "collection/collectionhierarchycache.h"
 #include "collection/typehelpers.h"
 #include "collection/validationhelpers.h"
 #include "flowlayout.h"
@@ -961,12 +962,10 @@ void ScrapeResultDialogUnified::startUnifiedScrape(int preCollectionIndex,
   }
 }
 
-bool ScrapeResultDialogUnified::isShellCollection(int index) const {
+bool ScrapeResultDialogUnified::isShellCollection(int index,
+                                                  const CollectionHierarchyCache &hierarchy) const {
   const QList<CollectionConfig> *cols = m_dlg->m_scraperCtx.collections;
-  if (!CollectionUtils::isValidIndex(index, cols) ||
-      std::none_of(cols->cbegin(), cols->cend(), [index](const CollectionConfig &child) {
-        return child.parentCollectionIndex == index;
-      })) {
+  if (!CollectionUtils::isValidIndex(index, cols) || hierarchy.directChildren(index).isEmpty()) {
     return false;
   }
 
@@ -1020,11 +1019,15 @@ void ScrapeResultDialogUnified::onInfoOnlyToggled(bool checked) {
   const QList<QTreeWidgetItem *> rows = treeRowsInDisplayOrder();
   QSignalBlocker blocker(m_dlg->m_collectionTree);
   if (checked) {
+    CollectionHierarchyCache hierarchy;
+    if (const auto *collections = m_dlg->m_scraperCtx.collections) {
+      hierarchy.rebuild(*collections);
+    }
     m_preInfoOnlyChecks.clear();
     for (QTreeWidgetItem *row : rows) {
       const int idx = m_dlg->m_selectionModel->collectionIndexForRow(row);
       m_preInfoOnlyChecks.insert(idx, row->checkState(0));
-      row->setCheckState(0, isShellCollection(idx) ? Qt::Checked : Qt::Unchecked);
+      row->setCheckState(0, isShellCollection(idx, hierarchy) ? Qt::Checked : Qt::Unchecked);
     }
   } else {
     for (QTreeWidgetItem *row : rows) {

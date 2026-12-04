@@ -23,6 +23,7 @@ class QTreeWidgetItem;
 class QWidget;
 QT_END_NAMESPACE
 
+class CollectionHierarchyCache;
 class MetadataLookupProvider;
 class ScrapeResultDialog;
 
@@ -72,9 +73,8 @@ public:
   void onScrapeClicked();
   /// Kartend-2mt7v: enter/leave "collection info only" mode. Entering
   /// snapshots the tree's check states and pre-checks shell collections
-  /// (parents other collections name via parentCollectionIndex — the rows
-  /// item scraping never forms owner groups for); leaving restores the
-  /// snapshot. The item-media grid and mode radios disable while active:
+  /// (primary or linked parents without items of their own). Leaving restores
+  /// the snapshot. The item-media grid and mode radios disable while active:
   /// entity jobs fetch metadata + logo + background regardless and always
   /// run auto.
   void onInfoOnlyToggled(bool checked);
@@ -207,11 +207,8 @@ private:
   /// QTreeWidgetItem*) so a tree repopulation between toggles can never
   /// leave dangling row pointers — stale indices just miss on restore.
   QHash<int, Qt::CheckState> m_preInfoOnlyChecks;
-  /// True when @p index is a shell: some other collection names it as
-  /// parent. Config-derived (synchronous) on purpose — the per-collection
-  /// item lists load async from the DB, and the pre-check must happen at
-  /// toggle time.
-  [[nodiscard]] bool isShellCollection(int index) const;
+  /// True when @p index has a direct child in @p hierarchy and no own items.
+  [[nodiscard]] bool isShellCollection(int index, const CollectionHierarchyCache &hierarchy) const;
   /// The collection tree's rows in display order (parents before their
   /// subcollection rows) — the same order onScrapeClicked queues jobs in.
   [[nodiscard]] QList<QTreeWidgetItem *> treeRowsInDisplayOrder() const;
