@@ -11,6 +11,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QObject>
+#include <QScopeGuard>
 #include <QString>
 #include <QTemporaryDir>
 #include <QTest>
@@ -34,10 +35,16 @@ private slots:
   void assetsDirectoryFromConfig_fallsBackToASiblingAssetsTree();
   void resolveAssetsDirectory_acceptsTheTreeItselfAsAnOverride();
   void resolveAssetsDirectory_readsTheKeyFromACfgOverride();
+  void discoverCachedIconPacks_validCache();
+  void discoverCachedIconPacks_mixedCache();
+  void discoverCachedIconPacks_unusableCache_data();
+  void discoverCachedIconPacks_unusableCache();
+  void discoverCachedIconPacks_rejectsRelativeBase();
 
 private:
   QTemporaryDir m_dir;
   static void writeFile(const QString &path, const QByteArray &bytes);
+  static void writeGameBoyIcons(const QDir &png);
 };
 
 void TestRetroArchUtils::writeFile(const QString &path, const QByteArray &bytes) {
@@ -202,6 +209,113 @@ void TestRetroArchUtils::resolveAssetsDirectory_readsTheKeyFromACfgOverride() {
   const QString cfg = m_dir.filePath(QStringLiteral("assets-override.cfg"));
   writeFile(cfg, QStringLiteral("assets_directory = \"%1\"\n").arg(assets).toUtf8());
   QCOMPARE(RetroArchUtils::resolveAssetsDirectory(cfg), QDir::cleanPath(assets));
+}
+
+void TestRetroArchUtils::writeGameBoyIcons(const QDir &png) {
+  QVERIFY(QDir().mkpath(png.path()));
+  writeFile(png.filePath(QStringLiteral("Nintendo - Game Boy.png")), "fixture");
+  writeFile(png.filePath(QStringLiteral("Nintendo - Game Boy-content.png")), "fixture");
+}
+
+void TestRetroArchUtils::discoverCachedIconPacks_validCache() {
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+#ifdef Q_OS_UNIX
+  const QDir cache(dir.filePath(QStringLiteral("cache\nwith spaces")));
+#else
+  const QDir cache(dir.filePath(QStringLiteral("cache with spaces")));
+#endif
+  const QDir assets(cache.filePath(QStringLiteral("libretro-assets")));
+  writeGameBoyIcons(QDir(assets.filePath(QStringLiteral("xmb/flatui/png"))));
+  writeGameBoyIcons(QDir(assets.filePath(QStringLiteral("xmb-extra/other/png"))));
+
+  const auto result = RetroArchUtils::discoverCachedIconPacks(cache.path());
+  QCOMPARE(result.assetsRoot, assets.path());
+  QCOMPARE(result.packs.size(), 1);
+  QCOMPARE(result.packs.first().id, QStringLiteral("flatui"));
+  QCOMPARE(result.packs.first().systemCount, 1);
+}
+
+void TestRetroArchUtils::discoverCachedIconPacks_mixedCache() {
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QDir assets(dir.filePath(QStringLiteral("libretro-assets")));
+  writeGameBoyIcons(QDir(assets.filePath(QStringLiteral("xmb/flatui/png"))));
+  const QDir incomplete(assets.filePath(QStringLiteral("xmb/incomplete/png")));
+  QVERIFY(QDir().mkpath(incomplete.path()));
+  writeFile(incomplete.filePath(QStringLiteral("Nintendo - Game Boy.png")), "fixture");
+  writeFile(incomplete.filePath(QStringLiteral("Nintendo - Game Boy-content.png.txt")), "fixture");
+  writeFile(incomplete.filePath(QStringLiteral("Other-content.png")), "fixture");
+
+  const auto result = RetroArchUtils::discoverCachedIconPacks(dir.path());
+  QCOMPARE(result.assetsRoot, assets.path());
+  QStringList packIds;
+  for (const auto &pack : result.packs) {
+    packIds.append(pack.id);
+  }
+  QCOMPARE(packIds, QStringList{QStringLiteral("flatui")});
+}
+
+void TestRetroArchUtils::discoverCachedIconPacks_unusableCache_data() {
+  QTest::addColumn<QString>("base");
+  QTest::addColumn<QString>("directory");
+  QTest::addColumn<QString>("file");
+  QTest::newRow("missing-base") << QStringLiteral("absent") << QString() << QString();
+  QTest::newRow("base-is-file") << QStringLiteral("file") << QString() << QStringLiteral("file");
+  QTest::newRow("missing-mirror") << QString() << QString() << QString();
+  QTest::newRow("mirror-is-file") << QString() << QString() << QStringLiteral("libretro-assets");
+#ifdef Q_OS_UNIX
+  QTest::newRow("mirror-is-symlink-to-file")
+      << QString() << QString() << QStringLiteral("symlink-target");
+#endif
+  QTest::newRow("empty-mirror") << QString() << QStringLiteral("libretro-assets") << QString();
+  QTest::newRow("xmb-is-file") << QString() << QStringLiteral("libretro-assets")
+                               << QStringLiteral("libretro-assets/xmb");
+  QTest::newRow("empty-xmb") << QString() << QStringLiteral("libretro-assets/xmb") << QString();
+  QTest::newRow("empty-pack") << QString() << QStringLiteral("libretro-assets/xmb/flatui/png")
+                              << QString();
+  QTest::newRow("unpaired-system")
+      << QString() << QStringLiteral("libretro-assets/xmb/flatui/png")
+      << QStringLiteral("libretro-assets/xmb/flatui/png/Nintendo - Game Boy.png");
+}
+
+void TestRetroArchUtils::discoverCachedIconPacks_unusableCache() {
+  QFETCH(QString, base);
+  QFETCH(QString, directory);
+  QFETCH(QString, file);
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  if (!directory.isEmpty()) {
+    QVERIFY(QDir().mkpath(dir.filePath(directory)));
+  }
+  if (!file.isEmpty()) {
+    writeFile(dir.filePath(file), "fixture");
+  }
+  if (file == QStringLiteral("symlink-target")) {
+    QVERIFY(QFile::link(dir.filePath(file), dir.filePath(QStringLiteral("libretro-assets"))));
+  }
+
+  const auto result =
+      RetroArchUtils::discoverCachedIconPacks(base.isEmpty() ? dir.path() : dir.filePath(base));
+  QVERIFY(result.assetsRoot.isEmpty());
+  QVERIFY(result.packs.isEmpty());
+}
+
+void TestRetroArchUtils::discoverCachedIconPacks_rejectsRelativeBase() {
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  writeGameBoyIcons(QDir(dir.filePath(QStringLiteral("libretro-assets/xmb/flatui/png"))));
+  writeGameBoyIcons(QDir(dir.filePath(QStringLiteral("relative/libretro-assets/xmb/flatui/png"))));
+  const QString original = QDir::currentPath();
+  QVERIFY(QDir::setCurrent(dir.path()));
+  const auto restoreWorkingDirectory = qScopeGuard([&original] { QDir::setCurrent(original); });
+
+  for (const QString &base :
+       {QString(), QStringLiteral("."), QStringLiteral("relative"), QStringLiteral(":/cache")}) {
+    const auto result = RetroArchUtils::discoverCachedIconPacks(base);
+    QVERIFY(result.assetsRoot.isEmpty());
+    QVERIFY(result.packs.isEmpty());
+  }
 }
 
 QTEST_MAIN(TestRetroArchUtils)

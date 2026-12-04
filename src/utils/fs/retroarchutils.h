@@ -1,6 +1,8 @@
 #ifndef RETROARCHUTILS_H
 #define RETROARCHUTILS_H
 
+#include "retroarchicons.h"
+
 #include <QList>
 #include <QString>
 #include <QStringList>
@@ -72,6 +74,16 @@ struct Core {
 /// `launchers.retroarchConfigPath` setting), so a user who has already
 /// pointed Kartend at a non-standard install does not point at it twice.
 [[nodiscard]] QString resolveAssetsDirectory(const QString &overridePath = QString());
+
+struct CachedIconPacks {
+  QString assetsRoot;
+  QList<RetroArchIcons::Pack> packs;
+};
+
+/// Read the manually populated `libretro-assets/xmb/<pack>/png/` mirror under
+/// an absolute filesystem cache base. Both fields are empty if no usable packs
+/// are found. Callers must opt in explicitly by supplying the cache base.
+[[nodiscard]] CachedIconPacks discoverCachedIconPacks(const QString &cacheBase);
 
 } // namespace RetroArchUtils
 

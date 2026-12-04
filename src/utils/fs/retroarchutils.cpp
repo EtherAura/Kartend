@@ -13,6 +13,7 @@
 #include <QTextStream>
 
 #include <algorithm>
+#include <utility>
 
 namespace RetroArchUtils {
 
@@ -266,6 +267,20 @@ QString resolveAssetsDirectory(const QString &overridePath) {
     }
   }
   return {};
+}
+
+CachedIconPacks discoverCachedIconPacks(const QString &cacheBase) {
+  // Qt also considers resource paths absolute. This mirror lives on disk.
+  if (!QDir::isAbsolutePath(cacheBase) || cacheBase.startsWith(QLatin1Char(':'))) {
+    return {};
+  }
+  const QString assetsRoot =
+      QDir::cleanPath(QDir(cacheBase).filePath(QStringLiteral("libretro-assets")));
+  auto packs = RetroArchIcons::discoverPacks(assetsRoot);
+  if (packs.isEmpty()) {
+    return {};
+  }
+  return {assetsRoot, std::move(packs)};
 }
 
 QList<Core> discoverCores(const QString &coreDirectory) {
