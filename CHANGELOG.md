@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Keyboard Shortcuts now lists F6 for Show Collection Tree under Navigation.
 - Collection info only in the scraper preselects parent collections with no
   items of their own, including parents assigned through Linked Parents.
 - Turning off Collection info only in the scraper restores your previous item selection.

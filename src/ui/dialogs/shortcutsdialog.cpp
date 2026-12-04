@@ -126,8 +126,8 @@ void ShortcutsDialog::populateContent() {
   if (settings.startup.useHomeView && settings.keybindings.keyHomeView != 0) {
     addShortcut(navSection, keyText(settings.keybindings.keyHomeView), tr("Jump to Home view"));
   }
-  // F6 is the fixed menu chord; this row surfaces the user's rebindable
-  // alternative when one is set (Kartend-ob1c9).
+  // Fixed shortcut declared by actionShowCollectionTree in mainwindow.ui.
+  addShortcut(navSection, keyText(Qt::Key_F6), tr("Show Collection Tree"));
   if (settings.keybindings.keyToggleCollectionTree != 0) {
     addShortcut(navSection, keyText(settings.keybindings.keyToggleCollectionTree),
                 tr("Toggle collection tree panel"));
