@@ -126,8 +126,8 @@ side by side but stay distinct entries.
 
 | Item | Effect |
 |------|--------|
-| **Name (A → Z)** | `sortMode=NameAscending`. |
-| **Name (Z → A)** | `sortMode=NameDescending`. |
+| **Name (A → Z)** | `sortMode=0`. |
+| **Name (Z → A)** | `sortMode=1`. |
 | (separator) |
 | **Date (Newest First)** | `sortMode=DateDescending`. Uses file mtime. |
 | **Date (Oldest First)** | `sortMode=DateAscending`. |
