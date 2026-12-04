@@ -37,6 +37,7 @@ private slots:
   void display_perCollection_whitespaceMediaDir_treatedAsEmpty();
   void display_showAll_absoluteRawEntry_lookupHit_returnsMappedName();
   void display_perCollection_pathSeparatorJoinIsRobust();
+  void display_perCollection_absoluteRawEntry_lookupHit_returnsMappedName();
 };
 
 void TestFilterHelpers::map_unfiltered_returnsPassthrough() {
@@ -175,9 +176,8 @@ void TestFilterHelpers::display_showAll_absoluteRawEntry_lookupHit_returnsMapped
 }
 
 void TestFilterHelpers::display_perCollection_pathSeparatorJoinIsRobust() {
-  // mediaDirectory with a trailing slash, mediaDirectory without one, and
-  // rawEntry with a leading slash should all resolve to the same fileNames
-  // entry — QDir::absoluteFilePath normalises the join.
+  // A relative entry resolves to the same key with or without a trailing slash
+  // on the media directory.
   QHash<QString, QString> fileNames{
       {QStringLiteral("/roms/sub/game.zip"), QStringLiteral("Canonical Title")},
   };
@@ -189,6 +189,15 @@ void TestFilterHelpers::display_perCollection_pathSeparatorJoinIsRobust() {
   QCOMPARE(FilterHelpers::displayNameForMediaEntry(QStringLiteral("sub/game.zip"), false,
                                                    QStringLiteral("/roms"), nullptr, &fileNames),
            QStringLiteral("Canonical Title"));
+}
+
+void TestFilterHelpers::display_perCollection_absoluteRawEntry_lookupHit_returnsMappedName() {
+  const QHash<QString, QString> fileNames{
+      {QStringLiteral("/archive/Orbit.zip"), QStringLiteral("Orbit Arcade Edition")},
+  };
+  QCOMPARE(FilterHelpers::displayNameForMediaEntry(QStringLiteral("/archive/Orbit.zip"), false,
+                                                   QStringLiteral("/library"), nullptr, &fileNames),
+           QStringLiteral("Orbit Arcade Edition"));
 }
 
 QTEST_APPLESS_MAIN(TestFilterHelpers)
