@@ -272,7 +272,10 @@ void DatAuditController::updateLibraryWatch() {
   QStringList toWatch{root};
   QDirIterator it(root, QDir::Dirs | QDir::NoDotAndDotDot, QDirIterator::NoIteratorFlags);
   while (it.hasNext()) {
-    toWatch.append(it.next());
+    const QString path = it.next();
+    if (!PathUtils::hasDotDirectoryComponent(it.fileName())) {
+      toWatch.append(path);
+    }
   }
   m_libraryFsWatcher->addPaths(toWatch);
 }

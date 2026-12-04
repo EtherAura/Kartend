@@ -457,6 +457,11 @@ kartend_add_test(NAME DatLibraryScan
   LINK kartend_data kartend_api kartend_utils
 )
 
+kartend_add_test(NAME DatLibraryDirectoryDiscovery
+  SOURCES modules/dat/test_datlibrarydirectorydiscovery.cpp
+  LINK kartend_data kartend_api kartend_utils
+)
+
 # NoIntroParse tests (DAT-o-MATIC page parsing, Kartend-m6qsb.16)
 kartend_add_test(NAME NoIntroParse
   SOURCES modules/dat/test_nointroparse.cpp
