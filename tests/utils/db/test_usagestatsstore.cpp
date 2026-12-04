@@ -7,6 +7,8 @@
 #include <QDate>
 #include <QDateTime>
 #include <QFileInfo>
+#include <QLocale>
+#include <QScopeGuard>
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
@@ -520,11 +522,17 @@ void TestUsageStatsStore::resetAll_clearsAllTrackingColumns() {
 }
 
 void TestUsageStatsStore::formatDuration_handlesAllRanges() {
+  const QLocale previousLocale;
+  const auto restoreLocale = qScopeGuard([previousLocale] { QLocale::setDefault(previousLocale); });
+  QLocale::setDefault(QLocale::c());
+
   QCOMPARE(UsageStatsStore::formatDuration(0), QString());
   QCOMPARE(UsageStatsStore::formatDuration(-5), QString());
   QCOMPARE(UsageStatsStore::formatDuration(45), QStringLiteral("45s"));
   QCOMPARE(UsageStatsStore::formatDuration(75), QStringLiteral("1m 15s"));
   QCOMPARE(UsageStatsStore::formatDuration(3661), QStringLiteral("1h 01m"));
+  QCOMPARE(UsageStatsStore::formatDuration(86399), QStringLiteral("23h 59m"));
+  QCOMPARE(UsageStatsStore::formatDuration(86400), QStringLiteral("24h 00m"));
 }
 
 void TestUsageStatsStore::formatTimestamp_returnsInputForUnparseable() {
