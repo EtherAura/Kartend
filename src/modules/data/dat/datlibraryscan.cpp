@@ -1,39 +1,29 @@
 #include "datlibraryscan.h"
 
-#include <QDir>
-#include <QDirIterator>
-#include <QFileInfo>
-
+#include "datlibrarydiscovery.h"
 #include "datlibrarystate.h"
 #include "datlookup.h"
 
-namespace DatLibraryScan {
-
-namespace {
-
-// Sanity cap on enumerated candidate files. A library folder is a curated
-// set of catalogues (dozens, maybe hundreds); hitting this means the user
-// pointed the setting at something huge, and scanning on is just noise.
-constexpr int kMaxFilesScanned = 5000;
-
-} // namespace
-
-ScanResult scan(const QString &libraryRoot,
-                const QList<DatCollectionMatch::CollectionInfo> &collections,
-                const QSet<QString> &dismissedKeys) {
-  ScanResult out;
+DatLibraryScan::ScanResult
+DatLibraryDiscovery::scan(const QString &libraryRoot,
+                          const QList<DatCollectionMatch::CollectionInfo> &collections,
+                          const QSet<QString> &dismissedKeys, const ScanOptions &options) {
+  DatLibraryScan::ScanResult out;
   const QString root = libraryRoot.trimmed();
-  if (root.isEmpty() || !QFileInfo(root).isDir() || collections.isEmpty()) {
+  if (root.isEmpty() || !QFileInfo(root).isDir() || collections.isEmpty() ||
+      options.candidateLimit <= 0) {
     return out;
   }
 
-  QDirIterator it(root, {QStringLiteral("*.dat"), QStringLiteral("*.xml")},
-                  QDir::Files | QDir::NoSymLinks, QDirIterator::Subdirectories);
+  Walker walker(root, options);
   int seen = 0;
-  while (it.hasNext() && seen < kMaxFilesScanned) {
-    const QString path = it.next();
+  while (seen < options.candidateLimit) {
+    const QFileInfo fi = walker.nextCatalogue();
+    if (fi.filePath().isEmpty()) {
+      break;
+    }
     ++seen;
-    const QFileInfo fi = it.fileInfo();
+    const QString path = fi.filePath();
     const QString canonical = fi.canonicalFilePath();
     const qint64 mtimeMs = fi.lastModified().toMSecsSinceEpoch();
     if (dismissedKeys.contains(
@@ -61,7 +51,7 @@ ScanResult scan(const QString &libraryRoot,
       continue; // already attached — a fact, not a question
     }
 
-    Proposal p;
+    DatLibraryScan::Proposal p;
     p.datPath = path;
     p.canonicalPath = canonical.isEmpty() ? path : canonical;
     p.mtimeMs = mtimeMs;
@@ -79,4 +69,9 @@ ScanResult scan(const QString &libraryRoot,
   return out;
 }
 
-} // namespace DatLibraryScan
+DatLibraryScan::ScanResult
+DatLibraryScan::scan(const QString &libraryRoot,
+                     const QList<DatCollectionMatch::CollectionInfo> &collections,
+                     const QSet<QString> &dismissedKeys) {
+  return DatLibraryDiscovery::scan(libraryRoot, collections, dismissedKeys, {});
+}

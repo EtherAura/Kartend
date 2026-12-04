@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Turning off Collection info only in the scraper restores your previous item selection.
 - Recursive collection scans on Windows now ignore folders whose names begin
   with a dot, such as `.cache`, and everything inside them.
+- DAT Library discovery now ignores folders whose names begin with a dot,
+  such as `.cache`, and excludes their catalogues from collection proposals.
 
 ## [0.0.25] - 2026-11-24
 
