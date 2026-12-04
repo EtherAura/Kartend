@@ -65,10 +65,11 @@ QStringList groupBoxTitles(const QWidget &root) {
   return titles;
 }
 
-QStringList navigationKeysFor(const QWidget &root, const QString &description) {
+QStringList shortcutLabelsFor(const QWidget &root, const QString &sectionTitle,
+                              const QString &description) {
   QStringList keys;
   for (const auto *box : root.findChildren<QGroupBox *>()) {
-    if (box->title() != QStringLiteral("Navigation")) {
+    if (box->title() != sectionTitle) {
       continue;
     }
     const auto *section = box->layout();
@@ -97,6 +98,7 @@ private slots:
   void initTestCase() { QLocale::setDefault(QLocale::c()); }
   void rendersAllSectionsWithoutHost();
   void rendersCollectionTreeShortcuts();
+  void rendersGridColumnShortcuts();
   void rendersConfiguredBindingsFromHost();
   void gamepadRowsReflectBindingAndUnbound();
   void homeViewRowGatedOnStartupSetting();
@@ -119,18 +121,28 @@ void TestShortcutsDialog::rendersAllSectionsWithoutHost() {
 void TestShortcutsDialog::rendersCollectionTreeShortcuts() {
   const QString fixedDescription = QStringLiteral("Show Collection Tree");
   const QString alternateDescription = QStringLiteral("Toggle collection tree panel");
+  const QString navigation = QStringLiteral("Navigation");
   const QString f6 = QKeySequence(Qt::Key_F6).toString(QKeySequence::PortableText);
 
   ShortcutsDialog defaults;
   QVERIFY(!hasLabelWithText(defaults, alternateDescription));
-  QCOMPARE(navigationKeysFor(defaults, fixedDescription), QStringList{f6});
+  QCOMPARE(shortcutLabelsFor(defaults, navigation, fixedDescription), QStringList{f6});
 
   FakeMainWindow host;
   host.settings.keybindings.keyToggleCollectionTree = Qt::Key_F7;
   ShortcutsDialog configured(&host);
   const QString f7 = QKeySequence(Qt::Key_F7).toString(QKeySequence::PortableText);
-  QCOMPARE(navigationKeysFor(configured, fixedDescription), QStringList{f6});
-  QCOMPARE(navigationKeysFor(configured, alternateDescription), QStringList{f7});
+  QCOMPARE(shortcutLabelsFor(configured, navigation, fixedDescription), QStringList{f6});
+  QCOMPARE(shortcutLabelsFor(configured, navigation, alternateDescription), QStringList{f7});
+}
+
+void TestShortcutsDialog::rendersGridColumnShortcuts() {
+  ShortcutsDialog dlg;
+  const QString view = QStringLiteral("View");
+  QCOMPARE(shortcutLabelsFor(dlg, view, QStringLiteral("Decrease grid columns (larger items)")),
+           QStringList{QStringLiteral("Ctrl+Shift+-")});
+  QCOMPARE(shortcutLabelsFor(dlg, view, QStringLiteral("Increase grid columns (smaller items)")),
+           QStringList{QStringLiteral("Ctrl+Shift++, Ctrl+Shift+=")});
 }
 
 void TestShortcutsDialog::rendersConfiguredBindingsFromHost() {

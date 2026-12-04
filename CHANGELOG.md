@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Keyboard Shortcuts now lists both `Ctrl+Shift++` and `Ctrl+Shift+=` for increasing grid columns.
+
 ## [0.0.26] - 2026-12-04
 
 ### Added
