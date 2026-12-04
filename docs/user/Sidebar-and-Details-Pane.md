@@ -217,6 +217,8 @@ per-item manual links. See [Artwork](Artwork.md) for the type model.
 | File path | Item's file path (truncated; hover for tooltip with full path) |
 | File size | Bytes / KiB / MiB / GiB |
 | Last modified | File mtime |
+| **Release date** | Item's release date or year as supplied. Hidden when blank on an item with metadata. Shows a dash (—) in the empty-metadata placeholder. |
+| **Players** | Supplied player count or range. Hidden when blank. |
 | **Manual file** | Per-item manual link (PDF, EPUB, manual page). Clickable. See [Item Metadata](Item-Metadata.md#manual-files). |
 | **Launcher override** | Per-item launcher choice if set. Shows the launcher name. |
 | **Notes** | Free-form notes from the [Edit Metadata Dialog](Item-Metadata.md#edit-metadata-dialog). Multi-line; hidden when unset. |
