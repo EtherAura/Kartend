@@ -362,7 +362,7 @@ editor surface.
 Right-click each completed item → **Edit metadata…** → add `completed`
 to the tag list. Then search with `tag:completed` to surface the
 completed pile, or build a smart playlist using the
-**By title search** kind on a custom field if you want a persistent
+**Title contains…** criterion on a custom field if you want a persistent
 view.
 
 For a richer set of states (completed / in-progress / dropped),

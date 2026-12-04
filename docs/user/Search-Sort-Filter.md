@@ -84,7 +84,7 @@ filter didn't apply.
 
 Structured tokens also work across the whole library, not just the
 current collection. Build a smart playlist with the
-**By title search** kind for the plain-text component and chain
+**Title contains…** criterion for the plain-text component and chain
 tokens in the search bar — e.g. `tag:must-watch played:false` inside
 an *All Films* shell shows the unplayed must-watches across every
 nested collection.

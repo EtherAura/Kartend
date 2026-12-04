@@ -87,7 +87,7 @@ which is a confusing way to end up with an empty playlist.
 | **Missing artwork** | *(none)* | The complement of *Has artwork* — items no cover was found for on the last scan. Useful as a worklist for the [Artwork Wizard](Artwork.md#artwork-assignment-wizard). |
 | **Recently added** | Window (1–3650 days, default 30) | Items whose `date_added` falls within the last N days, newest first. |
 | **By collection** | Collection (picker) | Every item belonging to the chosen collection. The collection is referenced by UUID so renames don't break the filter. Empty selection yields zero matches. |
-| **By title search** | Substring | Every item whose name contains the given substring (case-insensitive, `LIKE %?%`). Empty substring yields zero matches. |
+| **Title contains…** | Substring | Every item whose name contains the given substring (case-insensitive, `LIKE %?%`). Empty substring yields zero matches. |
 | **Favorite** | *(none)* | Every item present in the reserved Favorites playlist. |
 | **Pinned** | *(none)* | Items toggled pinned via [item state flags](Item-Metadata.md#state-flags). |
 | **Hidden** | *(none)* | Items toggled hidden. Note that hidden items are de-emphasised in the regular grid, not filtered out of it, so this is a way to see them together rather than a way to see them at all. |
