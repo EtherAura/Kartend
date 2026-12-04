@@ -13,9 +13,11 @@
 #include <QLocale>
 #include <QObject>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QScrollArea>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTextDocumentFragment>
 
 #include "detailspane.h"
 
@@ -27,6 +29,8 @@ private slots:
   void subcollectionSummaryWinsAndClearsWithSelection();
   void collectionSwitchDropsStaleSubcollectionSummary();
   void unscrapedItemShowsPlaceholderSkeleton();
+  void itemReleaseAndPlayersRows_data();
+  void itemReleaseAndPlayersRows();
   void overviewShowsNoFilesystemPaths();
   void collectionTabFollowsSelectionOwner();
   void collectionTabCardKeepsUsableHeightAfterItemRender();
@@ -150,6 +154,71 @@ void TestDetailsPaneEmptyStates::unscrapedItemShowsPlaceholderSkeleton() {
   }
   QVERIFY(sawPlaceholderDescription);
   QVERIFY(sawPlaceholderRow);
+}
+
+void TestDetailsPaneEmptyStates::itemReleaseAndPlayersRows_data() {
+  QTest::addColumn<QString>("releaseDate");
+  QTest::addColumn<QString>("players");
+  QTest::addColumn<QStringList>("expectedReleaseRows");
+  QTest::addColumn<QStringList>("expectedPlayersRows");
+
+  const auto fullDate = QStringLiteral("1991-06-23");
+  const auto year = QStringLiteral("1991");
+  const auto singlePlayer = QStringLiteral("1");
+  const auto playerRange = QStringLiteral("1-2");
+  const auto whitespace = QStringLiteral(" \t\n ");
+  const QStringList fullDateRow{QStringLiteral("Release date: 1991-06-23")};
+  const QStringList yearRow{QStringLiteral("Release date: 1991")};
+  const QStringList singlePlayerRow{QStringLiteral("Players: 1")};
+  const QStringList playerRangeRow{QStringLiteral("Players: 1-2")};
+  const QStringList noRows;
+
+  QTest::newRow("full-date-single-player")
+      << fullDate << singlePlayer << fullDateRow << singlePlayerRow;
+  QTest::newRow("year-player-range") << year << playerRange << yearRow << playerRangeRow;
+  QTest::newRow("missing-release-date") << QString() << singlePlayer << noRows << singlePlayerRow;
+  QTest::newRow("whitespace-release-date") << whitespace << playerRange << noRows << playerRangeRow;
+  QTest::newRow("missing-players") << fullDate << QString() << fullDateRow << noRows;
+  QTest::newRow("whitespace-players") << year << whitespace << yearRow << noRows;
+  QTest::newRow("empty-record") << QString() << QString()
+                                << QStringList{QStringLiteral("Release date: —")} << noRows;
+}
+
+void TestDetailsPaneEmptyStates::itemReleaseAndPlayersRows() {
+  QFETCH(QString, releaseDate);
+  QFETCH(QString, players);
+  QFETCH(QStringList, expectedReleaseRows);
+  QFETCH(QStringList, expectedPlayersRows);
+
+  const QLocale previousLocale;
+  const auto restoreLocale = qScopeGuard([previousLocale] { QLocale::setDefault(previousLocale); });
+  QLocale::setDefault(QLocale::c());
+
+  const QString path = stageFile(QStringLiteral("game.kartlink"));
+  QVERIFY(!path.isEmpty());
+
+  ItemMetadataStore::ItemMetadata metadata;
+  metadata.releaseDate = releaseDate;
+  metadata.players = players;
+
+  DetailsPane pane;
+  pane.setActiveTab(DetailsPaneTab::Item);
+  pane.setMetadata(path, QStringLiteral("A Game"));
+  pane.setExtendedMetadata(metadata);
+
+  auto *backdrop = pane.findChild<QFrame *>(QStringLiteral("metadataBackdrop"));
+  QVERIFY(backdrop);
+  QStringList releaseRows;
+  QStringList playersRows;
+  const auto labels = backdrop->findChildren<QLabel *>();
+  for (const QLabel *row : labels) {
+    if (!row->isVisibleTo(&pane)) continue;
+    const QString text = QTextDocumentFragment::fromHtml(row->text()).toPlainText();
+    if (text.startsWith(QStringLiteral("Release date"))) releaseRows.append(text);
+    if (text.startsWith(QStringLiteral("Players"))) playersRows.append(text);
+  }
+  QCOMPARE(releaseRows, expectedReleaseRows);
+  QCOMPARE(playersRows, expectedPlayersRows);
 }
 
 void TestDetailsPaneEmptyStates::overviewShowsNoFilesystemPaths() {

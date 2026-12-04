@@ -285,6 +285,7 @@ kartend_add_test(NAME DetailsPaneEmptyStates
   SOURCES ui/widgets/test_detailspaneemptystates.cpp
   LINK kartend_ui kartend_input kartend_data kartend_chrome kartend_api kartend_utils
 )
+set_property(TEST DetailsPaneEmptyStates APPEND PROPERTY ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 # Kartend-liye: PathStatusGlyph attaches a trailing-action warning glyph to a
 # QLineEdit. Test links kartend_ui (for the helper) + kartend_utils (for
