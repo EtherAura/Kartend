@@ -8,6 +8,7 @@
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QIcon>
+#include <QKeySequence>
 #include <QLabel>
 #include <QLayout>
 #include <QPushButton>
@@ -187,7 +188,11 @@ void ShortcutsDialog::populateContent() {
   addShortcut(viewSection, tr("Ctrl+="), tr("Increase text zoom"));
   addShortcut(viewSection, tr("Ctrl+-"), tr("Decrease text zoom"));
   addShortcut(viewSection, tr("Ctrl+0"), tr("Reset text zoom"));
-  addShortcut(viewSection, tr("Ctrl+Shift++"), tr("Increase grid columns (smaller items)"));
+  const QKeySequence increaseWithEqual(Qt::CTRL | Qt::SHIFT | Qt::Key_Equal);
+  addShortcut(viewSection,
+              tr("Ctrl+Shift++") + QStringLiteral(", ") +
+                  increaseWithEqual.toString(QKeySequence::PortableText),
+              tr("Increase grid columns (smaller items)"));
   addShortcut(viewSection, tr("Ctrl+Shift+-"), tr("Decrease grid columns (larger items)"));
 
   m_rightColumnLayout->addStretch();
