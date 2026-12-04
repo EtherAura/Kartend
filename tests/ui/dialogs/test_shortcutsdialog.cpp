@@ -15,6 +15,8 @@
 #include <QGroupBox>
 #include <QKeySequence>
 #include <QLabel>
+#include <QLayout>
+#include <QLocale>
 #include <QTest>
 
 namespace {
@@ -63,13 +65,38 @@ QStringList groupBoxTitles(const QWidget &root) {
   return titles;
 }
 
+QStringList navigationKeysFor(const QWidget &root, const QString &description) {
+  QStringList keys;
+  for (const auto *box : root.findChildren<QGroupBox *>()) {
+    if (box->title() != QStringLiteral("Navigation")) {
+      continue;
+    }
+    const auto *section = box->layout();
+    for (int i = 0; i < section->count(); ++i) {
+      const auto *container = section->itemAt(i)->widget();
+      const auto *row = container ? container->layout() : nullptr;
+      if (!row || row->count() != 2) {
+        continue;
+      }
+      const auto *key = qobject_cast<QLabel *>(row->itemAt(0)->widget());
+      const auto *label = qobject_cast<QLabel *>(row->itemAt(1)->widget());
+      if (key && label && label->text() == description) {
+        keys << key->text();
+      }
+    }
+  }
+  return keys;
+}
+
 } // namespace
 
 class TestShortcutsDialog : public QObject {
   Q_OBJECT
 
 private slots:
+  void initTestCase() { QLocale::setDefault(QLocale::c()); }
   void rendersAllSectionsWithoutHost();
+  void rendersCollectionTreeShortcuts();
   void rendersConfiguredBindingsFromHost();
   void gamepadRowsReflectBindingAndUnbound();
   void homeViewRowGatedOnStartupSetting();
@@ -87,6 +114,23 @@ void TestShortcutsDialog::rendersAllSectionsWithoutHost() {
              qPrintable(QStringLiteral("missing section: %1").arg(expected)));
   }
   QCOMPARE(titles.size(), 6);
+}
+
+void TestShortcutsDialog::rendersCollectionTreeShortcuts() {
+  const QString fixedDescription = QStringLiteral("Show Collection Tree");
+  const QString alternateDescription = QStringLiteral("Toggle collection tree panel");
+  const QString f6 = QKeySequence(Qt::Key_F6).toString(QKeySequence::PortableText);
+
+  ShortcutsDialog defaults;
+  QVERIFY(!hasLabelWithText(defaults, alternateDescription));
+  QCOMPARE(navigationKeysFor(defaults, fixedDescription), QStringList{f6});
+
+  FakeMainWindow host;
+  host.settings.keybindings.keyToggleCollectionTree = Qt::Key_F7;
+  ShortcutsDialog configured(&host);
+  const QString f7 = QKeySequence(Qt::Key_F7).toString(QKeySequence::PortableText);
+  QCOMPARE(navigationKeysFor(configured, fixedDescription), QStringList{f6});
+  QCOMPARE(navigationKeysFor(configured, alternateDescription), QStringList{f7});
 }
 
 void TestShortcutsDialog::rendersConfiguredBindingsFromHost() {
