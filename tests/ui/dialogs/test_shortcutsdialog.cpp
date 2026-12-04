@@ -97,6 +97,8 @@ class TestShortcutsDialog : public QObject {
 private slots:
   void initTestCase() { QLocale::setDefault(QLocale::c()); }
   void rendersAllSectionsWithoutHost();
+  void rendersDefaultNavigationAndSearchShortcuts_data();
+  void rendersDefaultNavigationAndSearchShortcuts();
   void rendersCollectionTreeShortcuts();
   void rendersGridColumnShortcuts();
   void rendersConfiguredBindingsFromHost();
@@ -116,6 +118,56 @@ void TestShortcutsDialog::rendersAllSectionsWithoutHost() {
              qPrintable(QStringLiteral("missing section: %1").arg(expected)));
   }
   QCOMPARE(titles.size(), 6);
+}
+
+void TestShortcutsDialog::rendersDefaultNavigationAndSearchShortcuts_data() {
+  QTest::addColumn<QString>("section");
+  QTest::addColumn<QString>("description");
+  QTest::addColumn<QString>("portableKey");
+
+  const QString navigation = QStringLiteral("Navigation");
+  const QString search = QStringLiteral("Search");
+  QTest::newRow("move-up") << navigation << QStringLiteral("Move selection up")
+                           << QStringLiteral("Up");
+  QTest::newRow("move-down") << navigation << QStringLiteral("Move selection down")
+                             << QStringLiteral("Down");
+  QTest::newRow("move-left") << navigation << QStringLiteral("Move selection left")
+                             << QStringLiteral("Left");
+  QTest::newRow("move-right") << navigation << QStringLiteral("Move selection right")
+                              << QStringLiteral("Right");
+  QTest::newRow("open-item") << navigation
+                             << QStringLiteral("Open selected item / Enter subcollection")
+                             << QStringLiteral("Return");
+  QTest::newRow("go-back") << navigation
+                           << QStringLiteral("Go back / Clear search / Exit search mode")
+                           << QStringLiteral("Esc");
+  QTest::newRow("jump-first") << navigation << QStringLiteral("Jump to first item")
+                              << QStringLiteral("Home");
+  QTest::newRow("jump-last") << navigation << QStringLiteral("Jump to last item")
+                             << QStringLiteral("End");
+  QTest::newRow("previous-letter")
+      << navigation << QStringLiteral("Jump to previous letter (alphabetic)")
+      << QStringLiteral("PgUp");
+  QTest::newRow("next-letter") << navigation << QStringLiteral("Jump to next letter (alphabetic)")
+                               << QStringLiteral("PgDown");
+  QTest::newRow("item-details") << navigation << QStringLiteral("Open item detail page")
+                                << QStringLiteral("I");
+  QTest::newRow("focus-search") << search << QStringLiteral("Focus search bar / Toggle search mode")
+                                << QStringLiteral("/");
+  QTest::newRow("clear-search") << search << QStringLiteral("Clear search text / Exit search")
+                                << QStringLiteral("Esc");
+}
+
+void TestShortcutsDialog::rendersDefaultNavigationAndSearchShortcuts() {
+  QFETCH(QString, section);
+  QFETCH(QString, description);
+  QFETCH(QString, portableKey);
+
+  // The dialog displays native labels, which can use glyphs on macOS.
+  const QString expected = QKeySequence::fromString(portableKey, QKeySequence::PortableText)
+                               .toString(QKeySequence::NativeText);
+  ShortcutsDialog dlg;
+  QCOMPARE(shortcutLabelsFor(dlg, section, description), QStringList{expected});
 }
 
 void TestShortcutsDialog::rendersCollectionTreeShortcuts() {
