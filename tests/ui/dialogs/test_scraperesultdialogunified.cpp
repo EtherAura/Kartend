@@ -1378,6 +1378,15 @@ void TestScrapeResultDialogUnified::infoOnlyToggledPreChecksShellsAndRestores() 
   collections.append(makeCollections(tmp.path()));
   collections[4].parentCollectionIndex = 3;
   collections[4].isSubcollection = true;
+  collections.append(makeCollections(QDir(tmp.path()).filePath(QStringLiteral("linked"))));
+  constexpr int linkedShell = 5;
+  constexpr int linkedPopulated = 6;
+  collections[linkedShell].name = QStringLiteral("Linked Shell");
+  collections[linkedPopulated].name = QStringLiteral("Linked Populated");
+  collections[1].additionalParentNames = {
+      collections[linkedShell].name, collections[linkedPopulated].name, QStringLiteral("Shell"),
+      QStringLiteral("Plain extra"), QStringLiteral("Plain\n"),         QString()};
+  collections[2].additionalParentNames = {collections[2].name}; // invalid self-link
 
   SessionManager session;
   ApplicationContext appCtx;
@@ -1397,7 +1406,7 @@ void TestScrapeResultDialogUnified::infoOnlyToggledPreChecksShellsAndRestores() 
     QVERIFY(item.prepare(QStringLiteral(
         "INSERT INTO items (collection_id, collection_uuid, path, rel_path, name, last_modified) "
         "VALUES (?, ?, ?, ?, ?, ?)")));
-    for (int index : {0, 1, 3, 4}) {
+    for (int index : {0, 1, 2, 3, 4, linkedShell, linkedPopulated}) {
       const CollectionConfig &cfg = collections[index];
       const QString uuid = expectedUuid(cfg);
       const QString scanned = QStringLiteral("2026-01-01T00:00:00Z");
@@ -1405,7 +1414,7 @@ void TestScrapeResultDialogUnified::infoOnlyToggledPreChecksShellsAndRestores() 
       collection.addBindValue(uuid);
       collection.addBindValue(scanned);
       QVERIFY2(collection.exec(), qPrintable(collection.lastError().text()));
-      if (index == 0) continue;
+      if (index == 0 || index == 2 || index == linkedShell) continue;
       const QString fileName = QStringLiteral("item.mp4");
       const QString path = QDir(cfg.mediaDirectory).filePath(fileName);
       QFile file(path);
@@ -1446,8 +1455,14 @@ void TestScrapeResultDialogUnified::infoOnlyToggledPreChecksShellsAndRestores() 
   QTreeWidgetItem *populatedRow = treeRowNamed(tree, collections[3].name);
   QTreeWidgetItem *populatedChildRow = treeRowNamed(tree, collections[4].name);
   QVERIFY(shellRow && childRow && plainRow && populatedRow && populatedChildRow);
+  QTreeWidgetItem *linkedShellRow = treeRowNamed(tree, collections[linkedShell].name);
+  QTreeWidgetItem *linkedPopulatedRow = treeRowNamed(tree, collections[linkedPopulated].name);
+  QVERIFY(linkedShellRow && linkedPopulatedRow);
   QCOMPARE(childRow->parent(), shellRow); // hierarchy round-tripped
   QCOMPARE(populatedChildRow->parent(), populatedRow);
+  QCOMPARE(shellRow->childCount(), 1);
+  QCOMPARE(linkedShellRow->childCount(), 0);
+  QCOMPARE(linkedPopulatedRow->childCount(), 0);
 
   // The "user" had Plain checked before entering the mode.
   plainRow->setCheckState(0, Qt::Checked);
@@ -1462,8 +1477,15 @@ void TestScrapeResultDialogUnified::infoOnlyToggledPreChecksShellsAndRestores() 
   QCOMPARE(plainRow->checkState(0), Qt::Unchecked); // ordinary collection dropped
   QCOMPARE(populatedRow->checkState(0), Qt::Unchecked);
   QCOMPARE(populatedChildRow->checkState(0), Qt::Unchecked);
+  QCOMPARE(linkedShellRow->checkState(0), Qt::Checked);
+  QCOMPARE(linkedPopulatedRow->checkState(0), Qt::Unchecked);
   populatedRow->setCheckState(0, Qt::Checked);
   QCOMPARE(populatedRow->checkState(0), Qt::Checked);
+  linkedShellRow->setCheckState(0, Qt::Unchecked);
+  linkedPopulatedRow->setCheckState(0, Qt::Checked);
+  QCOMPARE(linkedShellRow->checkState(0), Qt::Unchecked);
+  QCOMPARE(linkedPopulatedRow->checkState(0), Qt::Checked);
+  QCOMPARE(childRow->checkState(0), Qt::Unchecked);
   QGroupBox *mediaGroup = nullptr;
   for (QGroupBox *g : dlg.findChildren<QGroupBox *>()) {
     if (g->title() == QStringLiteral("What to scrape")) mediaGroup = g;
@@ -1477,6 +1499,8 @@ void TestScrapeResultDialogUnified::infoOnlyToggledPreChecksShellsAndRestores() 
   QCOMPARE(childRow->checkState(0), Qt::Unchecked);
   QCOMPARE(populatedRow->checkState(0), Qt::Unchecked);
   QCOMPARE(populatedChildRow->checkState(0), Qt::Unchecked);
+  QCOMPARE(linkedShellRow->checkState(0), Qt::Unchecked);
+  QCOMPARE(linkedPopulatedRow->checkState(0), Qt::Unchecked);
   QVERIFY(mediaGroup->isEnabled());
 
   // A configured path that resolves to a file or no directory is not proof of
@@ -1691,6 +1715,7 @@ void TestScrapeResultDialogUnified::infoOnlyScrapeEnqueuesEntityJobsOnlyNoItemJo
   QTemporaryDir tmp;
   QVERIFY(tmp.isValid());
   QList<CollectionConfig> collections = makeShellHierarchy(tmp.path());
+  collections[1].additionalParentNames = {collections[0].name};
   auto provider = std::make_shared<ScriptedProvider>(); // {Game, Platform}
   provider->parkEntityInto(m_parkedCallbacks);
 
@@ -1738,11 +1763,15 @@ void TestScrapeResultDialogUnified::infoOnlyScrapeEnqueuesEntityJobsOnlyNoItemJo
 
   const QJsonArray queue = readPendingRoot().value(QStringLiteral("queue")).toArray();
   QCOMPARE(queue.size(), 4);
+  QHash<int, int> jobsPerCollection;
   for (const QJsonValue &v : queue) {
     const QJsonObject job = v.toObject();
     QVERIFY(job.contains(QStringLiteral("entity")));
     QVERIFY(job.value(QStringLiteral("remaining")).toArray().isEmpty());
+    ++jobsPerCollection[job.value(QStringLiteral("collection_index")).toInt(-1)];
   }
+  const QHash<int, int> expectedJobsPerCollection{{0, 2}, {2, 2}};
+  QCOMPARE(jobsPerCollection, expectedJobsPerCollection);
 
   service.cancel(); // unpark cleanly before teardown
 }
