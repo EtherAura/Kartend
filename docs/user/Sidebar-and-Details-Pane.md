@@ -42,14 +42,14 @@ It has its own settings, its own dock side, and its own toggle:
 | | Details pane | Collection tree |
 |---|---|---|
 | Shows | The selected item | Your collections |
-| Toggle | `F9` | **View → Show Collection Tree** |
+| Toggle | `F9` | `F6` (**View → Show Collection Tree**). The optional alternate key is unbound by default. |
 | Dock side | Any of four edges | Left or Right |
 | Settings | Settings Dialog → **Sidebar** tab | Same tab, its own group |
 
-**Toggling it.** There is no default keyboard shortcut — use **View →
-Show Collection Tree**, or bind one under Settings Dialog → **Controls**
-→ *Toggle Collection Tree*. On a gamepad it is **L1** by default,
-rebindable in the same place.
+**Toggling it.** Press `F6` or choose **View → Show Collection Tree**.
+The optional alternate key is unbound by default. Set it under Settings
+Dialog → **Controls** → *Toggle Collection Tree*. On a gamepad it is
+**L1** by default, rebindable in the same place.
 
 **Per-collection, like everything else here.** Visibility, dock side,
 width, and every appearance option below are remembered per collection,
