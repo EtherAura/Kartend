@@ -1627,6 +1627,119 @@ void TestCollectionTreePanel::navigationSide_isSharedBySidebarSettingsAndViewMen
   useSidebarSettings(false);
 }
 
+void TestCollectionTreePanel::detailsPaneJustification_movesBetweenRowsThroughSidebarSettings() {
+  QTemporaryDir mediaDir;
+  QVERIFY(mediaDir.isValid());
+  {
+    QFile media(QDir(mediaDir.path()).filePath(QStringLiteral("clip.mp4")));
+    QVERIFY(media.open(QIODevice::WriteOnly));
+    QCOMPARE(media.write("fake video bytes"), 16);
+  }
+
+  CollectionConfig cfg;
+  cfg.name = QStringLiteral("Clips");
+  cfg.type = QStringLiteral("video");
+  cfg.mediaDirectory = mediaDir.path();
+  cfg.extensions = QStringList{QStringLiteral("mp4")};
+  cfg.sidebar.sidebarVisible = true;
+  cfg.sidebar.sidebarMode = DetailsPaneMode::Expand;
+  cfg.sidebar.sidebarPosition = DetailsPanePosition::Right;
+  cfg.sidebar.sidebarJustification = SidebarJustification::BelowToolbar;
+  cfg.collectionTree.treeVisible = false;
+
+  KartendTest::MainWindowFixture fixture([&cfg]() {
+    ApplicationContext seedCtx;
+    SettingsManager seedSettings(&seedCtx);
+    if (seedSettings.saveCollections({cfg}).isError()) {
+      qFatal("failed to seed the sandbox collection INI");
+    }
+  });
+  MainWindow *win = fixture.window();
+  QVERIFY(win);
+  auto *pane = win->findChild<DetailsPane *>(QStringLiteral("detailsPaneWidget"));
+  auto *gridScroll = win->findChild<QWidget *>(QStringLiteral("itemScrollArea"));
+  auto *settings = win->findChild<QAction *>(QStringLiteral("actionSettings"));
+  const auto *outerRow = win->m_sidebarRowLayout;
+  const auto *contentRow = win->m_mainHorizontalLayout;
+  const auto *column = win->m_toolbarColumnWidget;
+  QVERIFY(pane);
+  QVERIFY(gridScroll);
+  QVERIFY(settings);
+  QVERIFY(outerRow);
+  QVERIFY(contentRow);
+  QVERIFY(column);
+
+  auto verifyDock = [&](SidebarJustification justification) {
+    const bool fullHeight = justification == SidebarJustification::FullHeight;
+    const auto *dockRow = fullHeight ? outerRow : contentRow;
+    const auto *otherRow = fullHeight ? contentRow : outerRow;
+    const QWidget *neighbor = fullHeight ? column : gridScroll;
+    QTRY_VERIFY_WITH_TIMEOUT(pane->isVisible() && dockRow->indexOf(pane) >= 0, 10000);
+    const int index = win->m_currentCollectionIndex;
+    QVERIFY(index >= 0 && index < win->m_collections.size());
+    const auto &active = win->m_collections.at(index);
+    QCOMPARE(active.name, cfg.name);
+    QCOMPARE(active.sidebar.sidebarJustification, justification);
+    QCOMPARE(active.sidebar.sidebarPosition, cfg.sidebar.sidebarPosition);
+    QVERIFY(dockRow->indexOf(neighbor) >= 0);
+    QVERIFY(dockRow->indexOf(pane) > dockRow->indexOf(neighbor));
+    QCOMPARE(otherRow->indexOf(pane), -1);
+  };
+
+  auto applyJustification = [&](SidebarJustification from, SidebarJustification to) {
+    bool accepted = false;
+    // Run the interaction in the modal event loop opened by the Settings action.
+    QTimer interact;
+    interact.setSingleShot(true);
+    connect(&interact, &QTimer::timeout, win, [&]() {
+      auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+      const auto closeDialog = qScopeGuard([dialog]() {
+        if (dialog && dialog->isVisible()) {
+          dialog->done(QDialog::Rejected);
+        }
+      });
+      QVERIFY(dialog);
+      QCOMPARE(dialog->objectName(), QStringLiteral("SettingsDialog"));
+      auto *categories = dialog->findChild<QListWidget *>(QStringLiteral("categoryList"));
+      QVERIFY(categories);
+      const auto sidebar = categories->findItems(
+          QCoreApplication::translate("SettingsDialog", "Sidebar"), Qt::MatchExactly);
+      QCOMPARE(sidebar.size(), 1);
+      categories->setCurrentItem(sidebar.constFirst());
+      auto *combo = dialog->findChild<QComboBox *>(QStringLiteral("paneJustificationComboBox"));
+      QVERIFY(combo);
+      QVERIFY(combo->isVisible());
+      QVERIFY(combo->isEnabled());
+      // The control uses enum ordinals as indexes and has no item data.
+      QCOMPARE(combo->currentIndex(), static_cast<int>(from));
+      QVERIFY(static_cast<int>(to) < combo->count());
+      combo->setCurrentIndex(static_cast<int>(to));
+      auto *buttons = dialog->findChild<QDialogButtonBox *>(QStringLiteral("buttonBox"));
+      QVERIFY(buttons);
+      auto *ok = buttons->button(QDialogButtonBox::Ok);
+      QVERIFY(ok);
+      QVERIFY(ok->isEnabled());
+      QTest::mouseClick(ok, Qt::LeftButton);
+      accepted = dialog->result() == QDialog::Accepted;
+    });
+    interact.start(0);
+    settings->trigger();
+    return accepted;
+  };
+
+  win->show();
+  QVERIFY(QTest::qWaitForWindowExposed(win));
+  QTRY_VERIFY_WITH_TIMEOUT(win->m_currentCollectionIndex >= 0, 10000);
+  QTRY_VERIFY(settings->isEnabled());
+  verifyDock(SidebarJustification::BelowToolbar);
+
+  QVERIFY(applyJustification(SidebarJustification::BelowToolbar, SidebarJustification::FullHeight));
+  verifyDock(SidebarJustification::FullHeight);
+
+  QVERIFY(applyJustification(SidebarJustification::FullHeight, SidebarJustification::BelowToolbar));
+  verifyDock(SidebarJustification::BelowToolbar);
+}
+
 void TestCollectionTreePanel::justification_roundTripsPerCollectionThroughIni() {
   // Two collections with distinct names and media directories, so each owns
   // its own INI group.
