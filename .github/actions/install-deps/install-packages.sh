@@ -3,6 +3,7 @@
 # (Kartend-wym32, Kartend-b128j).
 #
 #     install-packages.sh PACKAGE...
+#     install-packages.sh --update-index
 #
 # The hosted Ubuntu images read their package mirrors from /etc/apt/apt-mirrors.txt, in priority order. apt moves
 # on to the next mirror only when one FAILS. On 2026-11-17 the first mirror, us-east-2.ec2.archive.ubuntu.com,
@@ -33,22 +34,14 @@
 #   APT_GET, APT_SUDO         the apt-get to run and how to become root   default apt-get, sudo ("" for none)
 set -u
 
-if [ "$#" -eq 0 ]; then
-    echo "install-packages: no package named" >&2
-    exit 2
-fi
-INSTALL_TIMEOUT="${INSTALL_TIMEOUT:-600}"
-DOWNLOAD_ATTEMPT="${DOWNLOAD_ATTEMPT_SECONDS:-120}"
 MIRRORS="${APT_MIRRORS_FILE:-/etc/apt/apt-mirrors.txt}"
 FALLBACKS="${APT_MIRROR_FALLBACKS-http://azure.archive.ubuntu.com/ubuntu/ http://archive.ubuntu.com/ubuntu/}"
 SUDO="${APT_SUDO-sudo}"
-# shellcheck disable=SC2086,SC2206  # SUDO, APT_OPTS and RECOMMENDS_OPT are word lists, possibly empty
-apt_install=($SUDO env DEBIAN_FRONTEND=noninteractive "${APT_GET:-apt-get}" ${APT_OPTS:-} ${RECOMMENDS_OPT:-} install -y)
 
 first_mirror() {
     local url _
     [ -f "$MIRRORS" ] || return 0
-    while read -r url _; do
+    while read -r url _ || [ -n "$url" ]; do
         case "$url" in http://* | https://*) echo "$url"; return 0 ;; esac
     done <"$MIRRORS"
 }
@@ -58,7 +51,7 @@ first_mirror() {
 next_mirror() {
     local listed=() order=() url _ have want known new priority=0
     [ -f "$MIRRORS" ] || return 1
-    while read -r url _; do
+    while read -r url _ || [ -n "$url" ]; do
         case "$url" in http://* | https://*) listed+=("$url") ;; esac
     done <"$MIRRORS"
     [ "${#listed[@]}" -gt 0 ] || return 1
@@ -78,16 +71,50 @@ next_mirror() {
     new="$(mktemp)" || return 1
     for url in "${order[@]}"; do
         priority=$((priority + 1))
-        printf '%s\tpriority:%d\n' "$url" "$priority" >>"$new"
+        if ! printf '%s\tpriority:%d\n' "$url" "$priority" >>"$new"; then
+            rm -f "$new"
+            return 1
+        fi
     done
     # shellcheck disable=SC2086  # SUDO is a command, possibly with arguments, possibly empty
-    if $SUDO install -m 0644 "$new" "$MIRRORS"; then
+    if $SUDO install -T -m 0644 -- "$new" "$MIRRORS"; then
         rm -f "$new"
         return 0
     fi
     rm -f "$new"
     return 1
 }
+
+update_index() {
+    local status=0
+    # shellcheck disable=SC2086,SC2206  # SUDO and APT_OPTS are word lists, possibly empty
+    local apt_update=($SUDO "${APT_GET:-apt-get}" ${APT_OPTS:-} update -qq)
+    # Acquire timeouts only catch inactivity. Keep both wall-clock bounds.
+    timeout 120 "${apt_update[@]}" || status=$?
+    [ "$status" -ne 0 ] || return 0
+
+    if [ "$status" -eq 124 ] && [ ! -L "$MIRRORS" ] && FALLBACKS='' next_mirror; then
+        echo "::warning title=apt index refresh timed out::Retrying with the next configured mirror."
+    fi
+    sleep 5 || return
+    timeout 120 "${apt_update[@]}" && return 0
+    status=$?
+    echo "::error title=apt index refresh failed::apt-get update failed after two attempts (exit $status)." >&2
+    return "$status"
+}
+
+if [ "$#" -eq 1 ] && [ "$1" = --update-index ]; then
+    update_index
+    exit $?
+fi
+if [ "$#" -eq 0 ]; then
+    echo "install-packages: no package named" >&2
+    exit 2
+fi
+INSTALL_TIMEOUT="${INSTALL_TIMEOUT:-600}"
+DOWNLOAD_ATTEMPT="${DOWNLOAD_ATTEMPT_SECONDS:-120}"
+# shellcheck disable=SC2086,SC2206  # SUDO, APT_OPTS and RECOMMENDS_OPT are word lists, possibly empty
+apt_install=($SUDO env DEBIAN_FRONTEND=noninteractive "${APT_GET:-apt-get}" ${APT_OPTS:-} ${RECOMMENDS_OPT:-} install -y)
 
 start=$SECONDS
 reserve=$((INSTALL_TIMEOUT / 3))
