@@ -5852,6 +5852,14 @@ Click Next to continue, or Cancel to skip — you can re-run this wizard any tim
     </message>
 </context>
 <context>
+    <name>ItemPositionLabel</name>
+    <message>
+        <location filename="../src/core/itempositionlabel.cpp" line="+16"/>
+        <source>%1 / %2</source>
+        <translation>%1 / %2</translation>
+    </message>
+</context>
+<context>
     <name>KartLauncherTrust</name>
     <message>
         <location filename="../src/modules/data/kart/kartsuspiciouspaths.cpp" line="+223"/>

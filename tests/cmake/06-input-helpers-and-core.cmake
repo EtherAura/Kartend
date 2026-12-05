@@ -424,6 +424,14 @@ kartend_add_test(NAME GridWidthDebouncer
 )
 target_include_directories(test_gridwidthdebouncer PRIVATE ${SRC_DIR}/core)
 
+kartend_add_test(NAME ItemPositionLabel
+  SOURCES core/test_itempositionlabel.cpp
+          ${SRC_DIR}/core/itempositionlabel.cpp
+  LINK Qt6::Widgets
+)
+target_include_directories(test_itempositionlabel PRIVATE ${SRC_DIR}/core)
+set_tests_properties(ItemPositionLabel PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 # TitleCountsHelpers — window-title renderer extracted from MainWindow
 # (Kartend-tu2hq). Compiles titlecountshelpers.cpp directly (avoids the
 # kartend_core/MainWindow closure) and links the area libs its deps need
