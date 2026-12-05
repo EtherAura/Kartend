@@ -141,6 +141,7 @@ private slots:
   // INI, via a fresh SettingsManager, each with its own pair. Settings
   // round-trip only; layout is covered by the tests above.
   void justification_roundTripsPerCollectionThroughIni();
+  void justification_switchingCollectionsRestoresPanelRows();
 };
 
 #endif // TEST_COLLECTIONTREEPANEL_H
