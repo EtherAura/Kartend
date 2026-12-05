@@ -18,6 +18,7 @@
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
+#include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
@@ -160,6 +161,8 @@ private slots:
   void cleanup();
 
   void rendersSeededStatsAcrossTrees();
+  void neverPlayedZeroSummary_data();
+  void neverPlayedZeroSummary();
   void staleCollectionUuidRendersDeletedLabel();
   void historyToggleFlipsSettingPersistsAndShowsHint();
   void resetFlowClearsStatsAfterConfirm();
@@ -187,8 +190,12 @@ void TestStatisticsDialog::init() {
         "happens-before TSan can't observe; covered in non-TSan builds");
 #endif
   QVERIFY(m_dir.isValid());
-  m_conn = QStringLiteral("statsdialog_writer_%1").arg(QTest::currentTestFunction());
-  const QString path = m_dir.filePath(QStringLiteral("%1.db").arg(QTest::currentTestFunction()));
+  QString fixtureName = QString::fromLatin1(QTest::currentTestFunction());
+  if (const char *tag = QTest::currentDataTag()) {
+    fixtureName += QStringLiteral("_%1").arg(QString::fromLatin1(tag));
+  }
+  m_conn = QStringLiteral("statsdialog_writer_%1").arg(fixtureName);
+  const QString path = m_dir.filePath(QStringLiteral("%1.db").arg(fixtureName));
   m_db = openFileDb(m_conn, path);
   QVERIFY(m_db.isOpen());
   m_dbManager.path = path;
@@ -285,6 +292,40 @@ void TestStatisticsDialog::rendersSeededStatsAcrossTrees() {
     }
   }
   QVERIFY(!sawVisibleRuntimeNote);
+}
+
+void TestStatisticsDialog::neverPlayedZeroSummary_data() {
+  QTest::addColumn<bool>("hasLaunchedItem");
+  QTest::newRow("empty-library") << false;
+  QTest::newRow("one-launch-no-duration") << true;
+}
+
+void TestStatisticsDialog::neverPlayedZeroSummary() {
+  QFETCH(bool, hasLaunchedItem);
+  if (hasLaunchedItem) {
+    const QString path = QStringLiteral("/g/one");
+    insertItem(m_db, m_uuid, path, QStringLiteral("Alpha"));
+    QVERIFY(UsageStatsStore::recordLaunch(m_db, m_uuid, path).isOk());
+  }
+
+  GeneralSettings settings;
+  CountingSettingsManager sm;
+  StatisticsDialog dlg(&m_dbManager, &m_collections, true, &settings, &sm);
+  auto *tabs = dlg.findChild<QTabWidget *>();
+  QVERIFY(tabs);
+  auto *tree = treeWithHeaders(dlg, kNeverPlayedHeaders);
+  QVERIFY(tree);
+  auto *page = tree->parentWidget();
+  const int index = tabs->indexOf(page);
+  QVERIFY(index >= 0);
+  QCOMPARE(tabs->tabText(index), QStringLiteral("Never played"));
+  tabs->setCurrentIndex(index);
+
+  auto *summary = page->findChild<QLabel *>();
+  QVERIFY(summary);
+  QTRY_COMPARE(summary->text(),
+               QStringLiteral("Every item in your library has been launched at least once."));
+  QCOMPARE(tree->topLevelItemCount(), 0);
 }
 
 void TestStatisticsDialog::staleCollectionUuidRendersDeletedLabel() {
