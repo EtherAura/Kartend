@@ -14,7 +14,9 @@
 #include "mocks/mockedmainwindowfixture.h"
 #include "navigationmanager.h"
 #include "overlayscrollbars.h"
+#include "settingskeys.h"
 #include "settingsmanager.h"
+#include "settingsutils.h"
 
 #include <QAction>
 #include <QApplication>
@@ -23,6 +25,7 @@
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QHBoxLayout>
 #include <QImage>
 #include <QLabel>
@@ -32,6 +35,7 @@
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QScrollBar>
+#include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -2041,11 +2045,32 @@ void TestCollectionTreePanel::navigationJustification_movesBetweenRowsThroughSid
   QTRY_VERIFY_WITH_TIMEOUT(hasDock(SidebarJustification::BelowToolbar), 10000);
   QTRY_VERIFY(settings->isEnabled());
 
+  const QString iniPath = QDir(fixture.sandboxConfigPath()).filePath("kartend/kartend.cfg");
+  const auto verifySavedJustification = [&](const QString &expected) {
+    // Parse a fresh disk snapshot to bypass QSettings' cache for the live path.
+    const QFileInfo ini(iniPath);
+    QVERIFY(ini.isFile());
+    QVERIFY(!ini.isSymLink());
+    QTemporaryDir snapshot;
+    QVERIFY(snapshot.isValid());
+    const QString snapshotPath = QDir(snapshot.path()).filePath("kartend.cfg");
+    QVERIFY(QFile::copy(iniPath, snapshotPath));
+    QSettings saved(snapshotPath, SettingsUtils::getFormat());
+    saved.beginGroup(cfg.name);
+    const auto *key = kartend::settings::keys::kCollectionTreeJustification;
+    QVERIFY(saved.contains(key));
+    QCOMPARE(saved.status(), QSettings::NoError);
+    QCOMPARE(saved.value(key).toString(), expected);
+  };
+
   QVERIFY(applyJustification(SidebarJustification::BelowToolbar, SidebarJustification::FullHeight));
   QTRY_VERIFY(hasDock(SidebarJustification::FullHeight));
+  verifySavedJustification(QStringLiteral("full-height"));
+  if (QTest::currentTestFailed()) return;
 
   QVERIFY(applyJustification(SidebarJustification::FullHeight, SidebarJustification::BelowToolbar));
   QTRY_VERIFY(hasDock(SidebarJustification::BelowToolbar));
+  verifySavedJustification(QStringLiteral("below-toolbar"));
 }
 
 void TestCollectionTreePanel::justification_roundTripsPerCollectionThroughIni() {
