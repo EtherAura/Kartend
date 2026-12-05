@@ -7,6 +7,8 @@
 // Constructed headlessly and never shown, same pattern as
 // test_detailspanefileinfo.cpp: labels are reached by objectName so the
 // test needs no friendship with DetailsPane.
+#include <QCoreApplication>
+#include <QEvent>
 #include <QFrame>
 #include <QImage>
 #include <QLabel>
@@ -31,6 +33,7 @@ private slots:
   void unscrapedItemShowsPlaceholderSkeleton();
   void itemReleaseAndPlayersRows_data();
   void itemReleaseAndPlayersRows();
+  void itemReleaseDateRowsUpdateOnReuse();
   void overviewShowsNoFilesystemPaths();
   void collectionTabFollowsSelectionOwner();
   void collectionTabCardKeepsUsableHeightAfterItemRender();
@@ -219,6 +222,51 @@ void TestDetailsPaneEmptyStates::itemReleaseAndPlayersRows() {
   }
   QCOMPARE(releaseRows, expectedReleaseRows);
   QCOMPARE(playersRows, expectedPlayersRows);
+}
+
+void TestDetailsPaneEmptyStates::itemReleaseDateRowsUpdateOnReuse() {
+  const QLocale previousLocale;
+  const auto restoreLocale = qScopeGuard([previousLocale] { QLocale::setDefault(previousLocale); });
+  QLocale::setDefault(QLocale::c());
+
+  const QString path = stageFile(QStringLiteral("game.kartlink"));
+  QVERIFY(!path.isEmpty());
+
+  DetailsPane pane;
+  pane.setActiveTab(DetailsPaneTab::Item);
+  pane.setMetadata(path, QStringLiteral("A Game"));
+
+  ItemMetadataStore::ItemMetadata metadata;
+  metadata.releaseDate = QStringLiteral("1991-06-23");
+  pane.setExtendedMetadata(metadata);
+
+  const auto *backdrop = pane.findChild<QFrame *>(QStringLiteral("metadataBackdrop"));
+  QVERIFY(backdrop);
+  const auto releaseRows = [backdrop] {
+    // Rows removed from the layout remain QObject children until deleteLater runs.
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QStringList rows;
+    const auto labels = backdrop->findChildren<QLabel *>();
+    for (const QLabel *row : labels) {
+      const QString text = QTextDocumentFragment::fromHtml(row->text()).toPlainText();
+      if (text.startsWith(QStringLiteral("Release date"))) rows.append(text);
+    }
+    return rows;
+  };
+
+  QCOMPARE(releaseRows(), QStringList{QStringLiteral("Release date: 1991-06-23")});
+
+  metadata.releaseDate.clear();
+  metadata.title = QStringLiteral("A Game");
+  pane.setExtendedMetadata(metadata);
+  QCOMPARE(releaseRows(), QStringList{});
+
+  pane.setExtendedMetadata({});
+  QCOMPARE(releaseRows(), QStringList{QStringLiteral("Release date: —")});
+
+  metadata.releaseDate = QStringLiteral("1992");
+  pane.setExtendedMetadata(metadata);
+  QCOMPARE(releaseRows(), QStringList{QStringLiteral("Release date: 1992")});
 }
 
 void TestDetailsPaneEmptyStates::overviewShowsNoFilesystemPaths() {
