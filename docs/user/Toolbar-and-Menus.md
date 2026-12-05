@@ -174,7 +174,7 @@ the active collection.
 | **Setup Wizard…** | | Re-run the first-run setup wizard. The auto-launch on first run is one-shot (controlled by `[General] firstRunComplete`); this entry lets you re-enter the flow manually. |
 | **Scraper Providers…** | | Read-only registry of built-in metadata providers, their categories, and credential status. See [Scraper → Provider Registry](Scraper.md#provider-registry). |
 | (separator) |
-| **About** | | App info dialog (name, version, license). |
+| **About** | | Shows the application name, the version prefixed with v, the founder, and the build date. |
 | **About Qt** | | Standard Qt info dialog. |
 
 ### When to hide menu items
