@@ -35,6 +35,8 @@ private slots:
   void itemReleaseAndPlayersRows();
   void itemReleaseDateRowsUpdateOnReuse();
   void overviewShowsNoFilesystemPaths();
+  void collectionTabShowsItemCount_data();
+  void collectionTabShowsItemCount();
   void collectionTabFollowsSelectionOwner();
   void collectionTabCardKeepsUsableHeightAfterItemRender();
   void scrapedCollectionFieldsRenderInBothSummarySurfaces();
@@ -283,6 +285,38 @@ void TestDetailsPaneEmptyStates::overviewShowsNoFilesystemPaths() {
     QVERIFY2(!l->text().contains(QStringLiteral("/secret/")),
              qPrintable(QStringLiteral("path leaked into overview: %1").arg(l->text())));
   }
+}
+
+void TestDetailsPaneEmptyStates::collectionTabShowsItemCount_data() {
+  QTest::addColumn<int>("itemCount");
+  QTest::addColumn<QString>("expectedRow");
+
+  QTest::newRow("empty") << 0 << QStringLiteral("Items: 0");
+  QTest::newRow("single-item") << 1 << QStringLiteral("Items: 1");
+  QTest::newRow("multi-item") << 3 << QStringLiteral("Items: 3");
+}
+
+void TestDetailsPaneEmptyStates::collectionTabShowsItemCount() {
+  QFETCH(int, itemCount);
+  QFETCH(QString, expectedRow);
+
+  DetailsPane pane;
+  pane.setActiveTab(DetailsPaneTab::Collection);
+  auto summary = gamesSummary();
+  summary.itemCount = itemCount;
+  pane.setCollectionSummary(summary);
+  QCOMPARE(pane.activeTab(), DetailsPaneTab::Collection);
+
+  const auto *backdrop = pane.findChild<QFrame *>(QStringLiteral("metadataBackdrop"));
+  QVERIFY(backdrop);
+  QStringList itemRows;
+  const auto labels = backdrop->findChildren<QLabel *>();
+  for (const QLabel *row : labels) {
+    if (!row->isVisibleTo(&pane)) continue;
+    const QString text = QTextDocumentFragment::fromHtml(row->text()).toPlainText();
+    if (text.startsWith(QStringLiteral("Items:"))) itemRows.append(text);
+  }
+  QCOMPARE(itemRows, QStringList{expectedRow});
 }
 
 void TestDetailsPaneEmptyStates::collectionTabFollowsSelectionOwner() {
