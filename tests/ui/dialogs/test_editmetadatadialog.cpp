@@ -80,6 +80,7 @@ private slots:
   void tagsAreSplitTrimmedAndEmptiesDropped();
   void sourceUrlIsTrimmed();
   void clearButtonResetsRatingToUnset();
+  void loadedZeroRatingCanBeCleared();
   void ratingLabelRendersHalfAndWholeStars();
   void addRowAppendsEmptyCustomField();
   void removeSelectedRowsHandlesNonAdjacentSelection();
@@ -137,6 +138,21 @@ void TestEditMetadataDialog::clearButtonResetsRatingToUnset() {
   clear->click();
   QCOMPARE(dlg.payload().rating, -1);
   QVERIFY(hasLabelWithText(dlg, QStringLiteral("Unrated"))); // label tracked the change
+}
+
+void TestEditMetadataDialog::loadedZeroRatingCanBeCleared() {
+  EditMetadataDialog dlg;
+  EditMetadataPayload p;
+  p.rating = 0;
+  dlg.setPayload(p);
+  QVERIFY(hasLabelWithText(dlg, QStringLiteral("0 / 5")));
+  QCOMPARE(dlg.payload().rating, 0);
+
+  QPushButton *clear = buttonWithText(dlg, QStringLiteral("Clear"));
+  QVERIFY(clear);
+  clear->click();
+  QVERIFY(hasLabelWithText(dlg, QStringLiteral("Unrated")));
+  QCOMPARE(dlg.payload().rating, -1);
 }
 
 void TestEditMetadataDialog::ratingLabelRendersHalfAndWholeStars() {
