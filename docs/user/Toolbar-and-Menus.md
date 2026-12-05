@@ -139,7 +139,7 @@ side by side but stay distinct entries.
 | (separator) |
 | **Exclude Subfolders** | Subcollection / virtual-folder tiles always render at the top regardless of sort. Persistent. |
 
-All sort options are checkable radio entries — exactly one is active.
+One sort mode is checked in the menu. If you sort by Collection or Artwork using a List view column header, the menu keeps its previous check mark. You can check or uncheck Exclude Subfolders independently.
 
 ### Tools
 
