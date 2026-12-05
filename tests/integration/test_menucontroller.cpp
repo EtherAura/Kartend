@@ -62,34 +62,42 @@ private:
 void TestMenuController::syncSortActions_checksMatchingEntry_data() {
   QTest::addColumn<int>("sortMode");
   QTest::addColumn<QByteArray>("expectedAction");
+  QTest::addColumn<QString>("expectedLabel");
 
   // Only the modes that have a menu entry (the list-view-only modes are
   // covered separately). Names mirror kSortActions in menucontroller.cpp.
   QTest::newRow("NameAscending") << int(SortMode::NameAscending)
-                                 << QByteArrayLiteral("actionSortNameAsc");
+                                 << QByteArrayLiteral("actionSortNameAsc")
+                                 << QStringLiteral("Name (A → Z)");
   QTest::newRow("NameDescending") << int(SortMode::NameDescending)
-                                  << QByteArrayLiteral("actionSortNameDesc");
+                                  << QByteArrayLiteral("actionSortNameDesc")
+                                  << QStringLiteral("Name (Z → A)");
   QTest::newRow("DateDescending") << int(SortMode::DateDescending)
-                                  << QByteArrayLiteral("actionSortDateDesc");
+                                  << QByteArrayLiteral("actionSortDateDesc")
+                                  << QStringLiteral("Date (Newest First)");
   QTest::newRow("DateAscending") << int(SortMode::DateAscending)
-                                 << QByteArrayLiteral("actionSortDateAsc");
+                                 << QByteArrayLiteral("actionSortDateAsc")
+                                 << QStringLiteral("Date (Oldest First)");
   QTest::newRow("SizeDescending") << int(SortMode::SizeDescending)
-                                  << QByteArrayLiteral("actionSortSizeDesc");
+                                  << QByteArrayLiteral("actionSortSizeDesc")
+                                  << QStringLiteral("Size (Largest First)");
   QTest::newRow("SizeAscending") << int(SortMode::SizeAscending)
-                                 << QByteArrayLiteral("actionSortSizeAsc");
-  QTest::newRow("Random") << int(SortMode::Random) << QByteArrayLiteral("actionSortRandom");
+                                 << QByteArrayLiteral("actionSortSizeAsc")
+                                 << QStringLiteral("Size (Smallest First)");
+  QTest::newRow("Random") << int(SortMode::Random) << QByteArrayLiteral("actionSortRandom")
+                          << QStringLiteral("Random");
 }
 
 void TestMenuController::syncSortActions_checksMatchingEntry() {
   QFETCH(int, sortMode);
   QFETCH(QByteArray, expectedAction);
+  QFETCH(QString, expectedLabel);
 
   QMainWindow win;
   Ui_MainWindow ui;
   ui.setupUi(&win);
 
   GeneralSettings settings;
-  settings.view.sortMode = SortMode(sortMode);
 
   MenuController controller;
   MenuControllerContext ctx;
@@ -97,7 +105,16 @@ void TestMenuController::syncSortActions_checksMatchingEntry() {
   ctx.mainWindow = &win;
   ctx.getGeneralSettings = [&settings] { return &settings; };
   controller.setContext(ctx);
+  controller.setupMenuBar();
 
+  // Establish a different checkmark so each row must replace a prior selection.
+  const bool selectsRandom = SortMode(sortMode) == SortMode::Random;
+  settings.view.sortMode = selectsRandom ? SortMode::NameDescending : SortMode::Random;
+  controller.syncSortActions();
+  const QAction *priorAction = selectsRandom ? ui.actionSortNameDesc : ui.actionSortRandom;
+  QVERIFY(priorAction->isChecked());
+
+  settings.view.sortMode = SortMode(sortMode);
   controller.syncSortActions();
 
   auto *action = win.findChild<QAction *>(QString::fromLatin1(expectedAction));
@@ -108,6 +125,20 @@ void TestMenuController::syncSortActions_checksMatchingEntry() {
       action->isChecked(),
       qPrintable(
           QStringLiteral("expected %1 to be checked").arg(QString::fromLatin1(expectedAction))));
+
+  QVERIFY(ui.menuSort);
+  int modeActionCount = 0;
+  QList<QAction *> checkedModeActions;
+  for (QAction *menuAction : ui.menuSort->actions()) {
+    if (menuAction->isSeparator() || menuAction == ui.actionSortSubfolders) continue;
+    ++modeActionCount;
+    QVERIFY(menuAction->isCheckable());
+    if (menuAction->isChecked()) checkedModeActions.append(menuAction);
+  }
+  QCOMPARE(modeActionCount, 7);
+  QCOMPARE(checkedModeActions.size(), 1);
+  QCOMPARE(checkedModeActions.first(), action);
+  QCOMPARE(checkedModeActions.first()->text(), expectedLabel);
 }
 
 void TestMenuController::syncSortActions_listViewOnlyModeLeavesPriorSelection() {
