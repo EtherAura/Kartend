@@ -1619,13 +1619,37 @@ void TestCollectionTreePanel::navigationSide_isSharedBySidebarSettingsAndViewMen
     QVERIFY(interacted);
   };
 
+  // Reload the sandbox INI independently at each step, including the baseline
+  // so the first transition starts from a confirmed saved Right value.
+  const auto savedSide = [name = cfg.name]() -> std::optional<DetailsPanePosition> {
+    ApplicationContext readCtx;
+    SettingsManager reader(&readCtx);
+    QList<CollectionConfig> loaded;
+    reader.loadCollections(loaded);
+    for (const CollectionConfig &collection : loaded) {
+      if (collection.name == name) {
+        return collection.collectionTree.treePosition;
+      }
+    }
+    return std::nullopt;
+  };
+
+  const auto initialSide = savedSide();
+  QVERIFY(initialSide.has_value());
+  QCOMPARE(*initialSide, DetailsPanePosition::Right);
+
   useSidebarSettings(true);
   QTRY_VERIFY(hasSide(DetailsPanePosition::Left));
+  const auto savedLeft = savedSide();
+  QVERIFY(savedLeft.has_value());
+  QCOMPARE(*savedLeft, DetailsPanePosition::Left);
 
   verifyMenuSide(DetailsPanePosition::Left);
   QVERIFY(right->isEnabled());
   right->trigger();
   QTRY_VERIFY(hasSide(DetailsPanePosition::Right));
+  // View-menu changes debounce the INI write after updating the live layout.
+  QTRY_VERIFY(savedSide() == DetailsPanePosition::Right);
   useSidebarSettings(false);
 }
 
