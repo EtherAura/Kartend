@@ -20,7 +20,7 @@ left to right:
 | **Hamburger** (`≡`) | Opens the menu (only visible when the menu bar is hidden). |
 | **Collection title** | Bold label of the active collection. Updates as you navigate. |
 | **Subfolder path** | Italic label, shown only when navigating inside a virtual subfolder. |
-| **Item position** | Right-aligned counter, e.g. `42 / 1000`. Shows the current selection's position in the filtered list. |
+| **Item position** | Shows the selected item’s position and the filtered total, for example `42 / 1000`. See [Search, Sort & Filter](Search-Sort-Filter.md#how-filters-compose) for the other display states. |
 | **View Mode** dropdown | Switches between Grid / List / Cover Flow / Horizontal. See [View Modes](View-Modes.md). |
 | **Detail Page** (`ℹ`) | Opens the [item detail page](Item-Metadata.md#detail-page) for the selected item. |
 | **Filter** dropdown | Opens a popup with: type filter, hide-subcollections toggle, title-pattern editor. |

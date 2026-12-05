@@ -287,9 +287,10 @@ items whose displayed name (or, if All mode, metadata) matches search text
 items inside the current subcollection only
 ```
 
-The filtered count updates live in the toolbar's item position label
-(`42 / 1000`). The left number is the **selected item's position**, not
-a count of matches; the right one is the filtered total.
+With a selection, the top toolbar shows the selected item’s position
+(starting at 1) and the filtered total, for example `42 / 1000`. With a
+nonempty list and no selection, it shows just the filtered total, for
+example `1000`. When the list is empty, the label is hidden.
 
 ### Clearing all filters
 
