@@ -471,6 +471,12 @@ kartend_add_test(NAME ScrollEventHandler
   LINK kartend_input kartend_data kartend_chrome kartend_api kartend_utils Qt6::Widgets
 )
 
+kartend_add_test(NAME ListHeaderTextIndicators
+  SOURCES modules/scroll/test_listheadertextindicators.cpp
+  LINK kartend_input kartend_data kartend_chrome kartend_api kartend_utils Qt6::Widgets
+)
+set_tests_properties(ListHeaderTextIndicators PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 kartend_add_test(NAME ListHeaderArtworkIndicator
   SOURCES modules/scroll/test_listheaderartworkindicator.cpp
   LINK kartend_input kartend_data kartend_chrome kartend_api kartend_utils Qt6::Widgets
