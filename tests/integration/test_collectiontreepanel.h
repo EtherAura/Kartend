@@ -132,6 +132,8 @@ private slots:
 
   void navigationSide_isSharedBySidebarSettingsAndViewMenu();
   void detailsPaneSide_isSharedBySidebarSettingsControls();
+  void detailsPaneFullHeight_preservesTopBottomAndOverlayPlacement_data();
+  void detailsPaneFullHeight_preservesTopBottomAndOverlayPlacement();
   void detailsPaneJustification_movesBetweenRowsThroughSidebarSettings();
   void navigationJustification_movesBetweenRowsThroughSidebarSettings();
 
