@@ -1627,6 +1627,128 @@ void TestCollectionTreePanel::navigationSide_isSharedBySidebarSettingsAndViewMen
   useSidebarSettings(false);
 }
 
+void TestCollectionTreePanel::detailsPaneSide_isSharedBySidebarSettingsControls() {
+  QTemporaryDir mediaDir;
+  QVERIFY(mediaDir.isValid());
+  {
+    QFile media(QDir(mediaDir.path()).filePath(QStringLiteral("clip.mp4")));
+    QVERIFY(media.open(QIODevice::WriteOnly));
+    QCOMPARE(media.write("fake video bytes"), 16);
+  }
+
+  CollectionConfig cfg;
+  cfg.name = QStringLiteral("Clips");
+  cfg.type = QStringLiteral("video");
+  cfg.mediaDirectory = mediaDir.path();
+  cfg.extensions = QStringList{QStringLiteral("mp4")};
+  cfg.sidebar.sidebarVisible = true;
+  cfg.sidebar.sidebarMode = DetailsPaneMode::Expand;
+  cfg.sidebar.sidebarPosition = DetailsPanePosition::Right;
+  cfg.sidebar.sidebarJustification = SidebarJustification::BelowToolbar;
+  cfg.collectionTree.treeVisible = false;
+
+  KartendTest::MainWindowFixture fixture([&cfg]() {
+    ApplicationContext seedCtx;
+    SettingsManager seedSettings(&seedCtx);
+    if (seedSettings.saveCollections({cfg}).isError()) {
+      qFatal("failed to seed the sandbox collection INI");
+    }
+  });
+  MainWindow *win = fixture.window();
+  QVERIFY(win);
+  auto *pane = win->findChild<DetailsPane *>(QStringLiteral("detailsPaneWidget"));
+  auto *gridScroll = win->findChild<QWidget *>(QStringLiteral("itemScrollArea"));
+  auto *settings = win->findChild<QAction *>(QStringLiteral("actionSettings"));
+  const auto *contentRow = win->m_mainHorizontalLayout;
+  QVERIFY(pane);
+  QVERIFY(gridScroll);
+  QVERIFY(settings);
+  QVERIFY(contentRow);
+  QVERIFY(win->m_sidebarRowLayout);
+
+  auto hasDock = [&](DetailsPanePosition side) {
+    const int index = win->m_currentCollectionIndex;
+    if (index < 0 || index >= win->m_collections.size()) {
+      return false;
+    }
+    const auto &active = win->m_collections.at(index);
+    const int paneAt = contentRow->indexOf(pane);
+    const int gridAt = contentRow->indexOf(gridScroll);
+    return active.name == cfg.name && active.sidebar.sidebarPosition == side &&
+           active.sidebar.sidebarMode == DetailsPaneMode::Expand &&
+           active.sidebar.sidebarJustification == cfg.sidebar.sidebarJustification &&
+           pane->isVisible() && paneAt >= 0 && gridAt >= 0 &&
+           win->m_sidebarRowLayout->indexOf(pane) == -1 &&
+           (side == DetailsPanePosition::Left ? paneAt < gridAt : paneAt > gridAt);
+  };
+
+  auto useSidebarSettings = [&](DetailsPanePosition from, DetailsPanePosition to,
+                                const QString &controlId) {
+    bool completed = false;
+    // Interact once the Settings action enters its modal event loop.
+    QTimer interact;
+    interact.setSingleShot(true);
+    connect(&interact, &QTimer::timeout, win, [&]() {
+      auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+      const auto closeDialog = qScopeGuard([dialog]() {
+        if (dialog && dialog->isVisible()) {
+          dialog->done(QDialog::Rejected);
+        }
+      });
+      QVERIFY(dialog);
+      QCOMPARE(dialog->objectName(), QStringLiteral("SettingsDialog"));
+      auto *categories = dialog->findChild<QListWidget *>(QStringLiteral("categoryList"));
+      QVERIFY(categories);
+      const auto sidebar = categories->findItems(
+          QCoreApplication::translate("SettingsDialog", "Sidebar"), Qt::MatchExactly);
+      QCOMPARE(sidebar.size(), 1);
+      categories->setCurrentItem(sidebar.constFirst());
+
+      for (const auto &id :
+           {QStringLiteral("paneSideComboBox"), QStringLiteral("sidebarPositionComboBox")}) {
+        auto *combo = dialog->findChild<QComboBox *>(id);
+        QVERIFY(combo);
+        QVERIFY(combo->isVisible());
+        QVERIFY(combo->isEnabled());
+        // Both controls use DetailsPanePosition ordinals as indexes.
+        QCOMPARE(combo->currentIndex(), static_cast<int>(from));
+      }
+      if (from == to) {
+        completed = true;
+        return;
+      }
+
+      auto *combo = dialog->findChild<QComboBox *>(controlId);
+      QVERIFY(combo);
+      QTest::keyClick(combo, to == DetailsPanePosition::Left ? Qt::Key_Down : Qt::Key_Up);
+      QCOMPARE(combo->currentIndex(), static_cast<int>(to));
+      auto *buttons = dialog->findChild<QDialogButtonBox *>(QStringLiteral("buttonBox"));
+      QVERIFY(buttons);
+      auto *ok = buttons->button(QDialogButtonBox::Ok);
+      QVERIFY(ok);
+      QVERIFY(ok->isEnabled());
+      QTest::mouseClick(ok, Qt::LeftButton);
+      completed = dialog->result() == QDialog::Accepted;
+    });
+    interact.start(0);
+    settings->trigger();
+    return completed;
+  };
+
+  win->show();
+  QVERIFY(QTest::qWaitForWindowExposed(win));
+  QTRY_VERIFY_WITH_TIMEOUT(hasDock(DetailsPanePosition::Right), 10000);
+  QTRY_VERIFY(settings->isEnabled());
+
+  QVERIFY(useSidebarSettings(DetailsPanePosition::Right, DetailsPanePosition::Left,
+                             QStringLiteral("paneSideComboBox")));
+  QTRY_VERIFY(hasDock(DetailsPanePosition::Left));
+  QVERIFY(useSidebarSettings(DetailsPanePosition::Left, DetailsPanePosition::Right,
+                             QStringLiteral("sidebarPositionComboBox")));
+  QTRY_VERIFY(hasDock(DetailsPanePosition::Right));
+  QVERIFY(useSidebarSettings(DetailsPanePosition::Right, DetailsPanePosition::Right, QString{}));
+}
+
 void TestCollectionTreePanel::detailsPaneJustification_movesBetweenRowsThroughSidebarSettings() {
   QTemporaryDir mediaDir;
   QVERIFY(mediaDir.isValid());

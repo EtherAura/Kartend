@@ -131,6 +131,7 @@ private slots:
   void mixedJustificationRight_paneFullHeightNavBelowToolbar();
 
   void navigationSide_isSharedBySidebarSettingsAndViewMenu();
+  void detailsPaneSide_isSharedBySidebarSettingsControls();
   void detailsPaneJustification_movesBetweenRowsThroughSidebarSettings();
   void navigationJustification_movesBetweenRowsThroughSidebarSettings();
 
