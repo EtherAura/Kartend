@@ -1460,6 +1460,12 @@ void TestCollectionTreePanel::bothFullHeightOppositeSides_flankToolbarColumn() {
                            10000);
   QCOMPARE(belowToolbarRow->indexOf(panel), -1);
   QCOMPARE(belowToolbarRow->indexOf(pane), -1);
+
+  const auto *topBar = win->findChild<QWidget *>(QStringLiteral("itemsTopBar"));
+  QVERIFY(topBar);
+  const auto *columnLayout = column->layout();
+  QVERIFY(columnLayout);
+  QVERIFY(columnLayout->indexOf(topBar) >= 0);
 }
 
 void TestCollectionTreePanel::mixedJustificationRight_paneFullHeightNavBelowToolbar() {
