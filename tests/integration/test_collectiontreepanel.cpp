@@ -2143,3 +2143,84 @@ void TestCollectionTreePanel::justification_roundTripsPerCollectionThroughIni() 
   QCOMPARE(loadedNavFull->sidebar.sidebarJustification, SidebarJustification::BelowToolbar);
   QCOMPARE(loadedNavFull->collectionTree.treeJustification, SidebarJustification::FullHeight);
 }
+
+void TestCollectionTreePanel::justification_switchingCollectionsRestoresPanelRows() {
+  QTemporaryDir paneFullDir;
+  QTemporaryDir navFullDir;
+  QVERIFY(paneFullDir.isValid());
+  QVERIFY(navFullDir.isValid());
+  for (const auto *dir : {&paneFullDir, &navFullDir}) {
+    QFile media(QDir(dir->path()).filePath(QStringLiteral("clip.mp4")));
+    QVERIFY(media.open(QIODevice::WriteOnly));
+    QCOMPARE(media.write("fake video bytes"), 16);
+  }
+
+  CollectionConfig paneFull;
+  paneFull.name = QStringLiteral("Pane Full Height");
+  paneFull.type = QStringLiteral("video");
+  paneFull.mediaDirectory = paneFullDir.path();
+  paneFull.extensions = QStringList{QStringLiteral("mp4")};
+  paneFull.sidebar.sidebarVisible = true;
+  paneFull.sidebar.sidebarMode = DetailsPaneMode::Expand;
+  paneFull.sidebar.sidebarPosition = DetailsPanePosition::Right;
+  paneFull.sidebar.sidebarJustification = SidebarJustification::FullHeight;
+  paneFull.collectionTree.treeVisible = true;
+  paneFull.collectionTree.treeMode = DetailsPaneMode::Expand;
+  paneFull.collectionTree.treePosition = DetailsPanePosition::Right;
+  paneFull.collectionTree.treeJustification = SidebarJustification::BelowToolbar;
+
+  CollectionConfig navFull = paneFull;
+  navFull.name = QStringLiteral("Navigation Full Height");
+  navFull.mediaDirectory = navFullDir.path();
+  navFull.sidebar.sidebarJustification = SidebarJustification::BelowToolbar;
+  navFull.collectionTree.treeJustification = SidebarJustification::FullHeight;
+
+  KartendTest::MainWindowFixture fixture([&]() {
+    ApplicationContext seedCtx;
+    SettingsManager seedSettings(&seedCtx);
+    // Start in B so every activation in A → B → A changes collections.
+    GeneralSettings settings;
+    settings.startup.firstRunComplete = true;
+    settings.startup.startupCollection = navFull.name;
+    if (seedSettings.saveGeneralSettings(settings).isError() ||
+        seedSettings.saveCollections({paneFull, navFull}).isError()) {
+      qFatal("failed to seed the sandbox collection INI");
+    }
+  });
+  MainWindow *win = fixture.window();
+  QVERIFY(win);
+  auto *tree = win->findChild<QTreeWidget *>(QStringLiteral("collectionTreeWidget"));
+  auto *panel = win->findChild<QWidget *>(QStringLiteral("collectionTreePanel"));
+  auto *pane = win->findChild<DetailsPane *>();
+  const auto *outerRow = win->m_sidebarRowLayout;
+  const auto *contentRow = win->m_mainHorizontalLayout;
+  QVERIFY(tree);
+  QVERIFY(panel);
+  QVERIFY(pane);
+  QVERIFY(outerRow);
+  QVERIFY(contentRow);
+
+  const auto activeName = [win]() {
+    const int index = win->m_currentCollectionIndex;
+    return index >= 0 && index < win->m_collections.size() ? win->m_collections.at(index).name
+                                                           : QString{};
+  };
+  win->show();
+  QVERIFY(QTest::qWaitForWindowExposed(win));
+  QTRY_COMPARE_WITH_TIMEOUT(activeName(), navFull.name, 10000);
+
+  for (const auto *expected : {&paneFull, &navFull, &paneFull}) {
+    const auto findItems = [&]() { return tree->findItems(expected->name, Qt::MatchExactly); };
+    QTRY_COMPARE(findItems().size(), 1);
+    tree->itemActivated(findItems().constFirst(), 0);
+    QTRY_COMPARE(activeName(), expected->name);
+
+    const bool paneFullHeight =
+        expected->sidebar.sidebarJustification == SidebarJustification::FullHeight;
+    const auto *paneRow = paneFullHeight ? outerRow : contentRow;
+    const auto *navRow = paneFullHeight ? contentRow : outerRow;
+    QTRY_VERIFY(pane->isVisible() && panel->isVisible() && paneRow->indexOf(pane) >= 0 &&
+                navRow->indexOf(panel) >= 0 && paneRow->indexOf(panel) == -1 &&
+                navRow->indexOf(pane) == -1);
+  }
+}
