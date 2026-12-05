@@ -253,9 +253,9 @@ you clicked:
 
 ### Inside a playlist (right-click on its items)
 
-All media-item entries above, plus:
-
-- **Remove from playlist**
+The media-item entries above also apply here. Right-click a selected
+item in a static playlist, including Favorites, to see **Remove from playlist**.
+Smart playlist views omit this action.
 
 ## Gamepad
 

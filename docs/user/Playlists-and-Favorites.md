@@ -67,9 +67,10 @@ Adding an item that's already in the playlist is a no-op.
 
 ### Removing items
 
-Right-click an item *inside the playlist* → **Remove from Playlist**.
-The item is removed from the playlist; the underlying item file and
-its database state are untouched.
+Right-click a selected item in a static playlist, including Favorites,
+and choose **Remove from playlist**. This removes it from the playlist
+while leaving the underlying item file and its database state intact.
+Smart playlist views omit this action.
 
 ### Deleting a playlist
 
