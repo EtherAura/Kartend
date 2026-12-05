@@ -124,10 +124,14 @@ Items with zero recorded launches. Two-column tree:
 | Item | Item name |
 | Collection | Owning collection |
 
-Above the tree, a short summary line shows the count and a hint that
-these are good candidates for a *Never launched* [Smart
-Playlist](Smart-Playlists.md#never-launched) if you want a persistent
-backlog tile.
+When there are items with zero recorded launches, the summary above the
+tree shows the full count. If the list is capped, the summary also says
+that the tree shows only the first 50 items. If the count is zero,
+including when the library is empty, the summary reads “Every item in
+your library has been launched at least once.”
+
+For a persistent backlog tile, create a *Never launched* [Smart
+Playlist](Smart-Playlists.md#never-launched).
 
 ### By collection tab
 
