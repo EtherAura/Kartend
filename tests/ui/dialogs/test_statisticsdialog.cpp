@@ -163,6 +163,7 @@ private slots:
   void rendersSeededStatsAcrossTrees();
   void neverPlayedZeroSummary_data();
   void neverPlayedZeroSummary();
+  void neverPlayedSummaryReportsTotalWhenCapped();
   void staleCollectionUuidRendersDeletedLabel();
   void historyToggleFlipsSettingPersistsAndShowsHint();
   void resetFlowClearsStatsAfterConfirm();
@@ -326,6 +327,23 @@ void TestStatisticsDialog::neverPlayedZeroSummary() {
   QTRY_COMPARE(summary->text(),
                QStringLiteral("Every item in your library has been launched at least once."));
   QCOMPARE(tree->topLevelItemCount(), 0);
+}
+
+void TestStatisticsDialog::neverPlayedSummaryReportsTotalWhenCapped() {
+  for (int i = 1; i <= 51; ++i) {
+    insertItem(m_db, m_uuid, QStringLiteral("/g/item-%1").arg(i), QStringLiteral("Item %1").arg(i));
+  }
+
+  GeneralSettings settings;
+  CountingSettingsManager sm;
+  StatisticsDialog dlg(&m_dbManager, &m_collections, true, &settings, &sm);
+  auto *tree = treeWithHeaders(dlg, kNeverPlayedHeaders);
+  QVERIFY(tree);
+  auto *summary = tree->parentWidget()->findChild<QLabel *>();
+  QVERIFY(summary);
+  QTRY_COMPARE(summary->text(),
+               QStringLiteral("51 items have never been launched (showing first 50)."));
+  QCOMPARE(tree->topLevelItemCount(), 50);
 }
 
 void TestStatisticsDialog::staleCollectionUuidRendersDeletedLabel() {
