@@ -1382,6 +1382,86 @@ void TestCollectionTreePanel::bothFullHeightRight_stackColumnThenPaneThenNavOute
   QVERIFY2(paneAt < panelAt, "the navigation sidebar must sit outermost, right of the pane");
 }
 
+void TestCollectionTreePanel::bothFullHeightOppositeSides_flankToolbarColumn_data() {
+  QTest::addColumn<DetailsPanePosition>("navSide");
+  QTest::addColumn<DetailsPanePosition>("paneSide");
+  QTest::newRow("navigation-left-details-right")
+      << DetailsPanePosition::Left << DetailsPanePosition::Right;
+  QTest::newRow("navigation-right-details-left")
+      << DetailsPanePosition::Right << DetailsPanePosition::Left;
+}
+
+void TestCollectionTreePanel::bothFullHeightOppositeSides_flankToolbarColumn() {
+  QFETCH(DetailsPanePosition, navSide);
+  QFETCH(DetailsPanePosition, paneSide);
+
+  QTemporaryDir mediaDir;
+  QVERIFY(mediaDir.isValid());
+  {
+    QFile media(QDir(mediaDir.path()).filePath(QStringLiteral("clip.mp4")));
+    QVERIFY(media.open(QIODevice::WriteOnly));
+    QCOMPARE(media.write("fake video bytes"), 16);
+  }
+
+  CollectionConfig cfg;
+  cfg.name = QStringLiteral("Clips");
+  cfg.type = QStringLiteral("video");
+  cfg.mediaDirectory = mediaDir.path();
+  cfg.extensions = QStringList{QStringLiteral("mp4")};
+  cfg.sidebar.sidebarVisible = true;
+  cfg.sidebar.sidebarMode = DetailsPaneMode::Expand;
+  cfg.sidebar.sidebarPosition = paneSide;
+  cfg.sidebar.sidebarJustification = SidebarJustification::FullHeight;
+  cfg.collectionTree.treeVisible = true;
+  cfg.collectionTree.treeMode = DetailsPaneMode::Expand;
+  cfg.collectionTree.treePosition = navSide;
+  cfg.collectionTree.treeJustification = SidebarJustification::FullHeight;
+
+  KartendTest::MainWindowFixture fixture([&cfg]() {
+    ApplicationContext seedCtx;
+    SettingsManager seedSettings(&seedCtx);
+    GeneralSettings settings;
+    settings.startup.firstRunComplete = true;
+    settings.startup.startupCollection = cfg.name;
+    if (seedSettings.saveGeneralSettings(settings).isError() ||
+        seedSettings.saveCollections({cfg}).isError()) {
+      qFatal("failed to seed the sandbox collection INI");
+    }
+  });
+  MainWindow *win = fixture.window();
+  QVERIFY(win);
+  auto *panel = win->findChild<QWidget *>(QStringLiteral("collectionTreePanel"));
+  auto *pane = win->findChild<DetailsPane *>();
+  const auto *fullHeightRow = win->m_sidebarRowLayout;
+  const auto *belowToolbarRow = win->m_mainHorizontalLayout;
+  const auto *column = win->m_toolbarColumnWidget;
+  QVERIFY(panel);
+  QVERIFY(pane);
+  QVERIFY(fullHeightRow);
+  QVERIFY(belowToolbarRow);
+  QVERIFY(column);
+
+  const auto activeName = [win]() {
+    const int index = win->m_currentCollectionIndex;
+    return index >= 0 && index < win->m_collections.size() ? win->m_collections.at(index).name
+                                                           : QString{};
+  };
+  win->show();
+  QVERIFY(QTest::qWaitForWindowExposed(win));
+  QTRY_COMPARE_WITH_TIMEOUT(activeName(), cfg.name, 10000);
+
+  const bool navOnLeft = navSide == DetailsPanePosition::Left;
+  const QWidget *leftDock = navOnLeft ? panel : pane;
+  const QWidget *rightDock = navOnLeft ? pane : panel;
+  QTRY_VERIFY_WITH_TIMEOUT(panel->isVisible() && pane->isVisible() &&
+                               fullHeightRow->indexOf(leftDock) >= 0 &&
+                               fullHeightRow->indexOf(column) > fullHeightRow->indexOf(leftDock) &&
+                               fullHeightRow->indexOf(rightDock) > fullHeightRow->indexOf(column),
+                           10000);
+  QCOMPARE(belowToolbarRow->indexOf(panel), -1);
+  QCOMPARE(belowToolbarRow->indexOf(pane), -1);
+}
+
 void TestCollectionTreePanel::mixedJustificationRight_paneFullHeightNavBelowToolbar() {
   // A real collection on disk with one playable file, so the window's own
   // start-up load can make it current (an empty collection stays in the root

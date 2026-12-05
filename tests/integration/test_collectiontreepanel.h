@@ -123,6 +123,9 @@ private slots:
   // on-screen look is not covered here.
   void bothFullHeightRight_stackColumnThenPaneThenNavOutermost();
 
+  void bothFullHeightOppositeSides_flankToolbarColumn_data();
+  void bothFullHeightOppositeSides_flankToolbarColumn();
+
   // Kartend-auh7u: the two fixed panels honour different per-collection
   // justifications at once, both docked RIGHT — the details pane full-height
   // in the outer row right of the toolbar/content column, the navigation
