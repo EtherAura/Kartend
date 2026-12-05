@@ -41,6 +41,7 @@
 #include "icachemanager.h"
 #include "idatabasemanager.h"
 #include "interactionmanager.h"
+#include "itempositionlabel.h"
 #include "kartmanager.h"
 #include "kartreader.h"
 #include "titlecountshelpers.h"
@@ -728,20 +729,13 @@ void MainWindow::updateItemPositionLabel() {
   const int total =
       m_appManager->getScrollManager() ? m_appManager->getScrollManager()->getTotalItems() : 0;
   if (total <= 0) {
-    ui->itemPositionLabel->clear();
-    ui->itemPositionLabel->setVisible(false);
+    ItemPositionLabel::update(*ui->itemPositionLabel, total, -1);
     return;
   }
   const int sel = m_appManager->getInteractionManager()
                       ? m_appManager->getInteractionManager()->currentSelectedIndex()
                       : -1;
-  if (sel < 0) {
-    ui->itemPositionLabel->setText(QString("%1").arg(total));
-  } else {
-    // User-facing positions are 1-based.
-    ui->itemPositionLabel->setText(QString("%1 / %2").arg(sel + 1).arg(total));
-  }
-  ui->itemPositionLabel->setVisible(true);
+  ItemPositionLabel::update(*ui->itemPositionLabel, total, sel);
 }
 
 void MainWindow::closeEvent(QCloseEvent *event) {
