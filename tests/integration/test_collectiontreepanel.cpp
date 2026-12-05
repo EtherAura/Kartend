@@ -42,6 +42,8 @@
 #include <QWheelEvent>
 #include <QWidget>
 
+#include <optional>
+
 void TestCollectionTreePanel::hiddenTree_leavesNoIndicatorBehind() {
   CollectionConfig shell;
   shell.name = QStringLiteral("Shell");
@@ -1735,6 +1737,20 @@ void TestCollectionTreePanel::detailsPaneSide_isSharedBySidebarSettingsControls(
     return completed;
   };
 
+  // Each check reloads the sandbox INI through an independent settings manager.
+  const auto savedSide = [&cfg]() -> std::optional<DetailsPanePosition> {
+    ApplicationContext readCtx;
+    SettingsManager reader(&readCtx);
+    QList<CollectionConfig> loaded;
+    reader.loadCollections(loaded);
+    for (const CollectionConfig &collection : loaded) {
+      if (collection.name == cfg.name) {
+        return collection.sidebar.sidebarPosition;
+      }
+    }
+    return std::nullopt;
+  };
+
   win->show();
   QVERIFY(QTest::qWaitForWindowExposed(win));
   QTRY_VERIFY_WITH_TIMEOUT(hasDock(DetailsPanePosition::Right), 10000);
@@ -1743,9 +1759,16 @@ void TestCollectionTreePanel::detailsPaneSide_isSharedBySidebarSettingsControls(
   QVERIFY(useSidebarSettings(DetailsPanePosition::Right, DetailsPanePosition::Left,
                              QStringLiteral("paneSideComboBox")));
   QTRY_VERIFY(hasDock(DetailsPanePosition::Left));
+  const auto savedLeft = savedSide();
+  QVERIFY(savedLeft.has_value());
+  QCOMPARE(*savedLeft, DetailsPanePosition::Left);
+
   QVERIFY(useSidebarSettings(DetailsPanePosition::Left, DetailsPanePosition::Right,
                              QStringLiteral("sidebarPositionComboBox")));
   QTRY_VERIFY(hasDock(DetailsPanePosition::Right));
+  const auto savedRight = savedSide();
+  QVERIFY(savedRight.has_value());
+  QCOMPARE(*savedRight, DetailsPanePosition::Right);
   QVERIFY(useSidebarSettings(DetailsPanePosition::Right, DetailsPanePosition::Right, QString{}));
 }
 
