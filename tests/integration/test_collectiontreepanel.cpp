@@ -1460,6 +1460,25 @@ void TestCollectionTreePanel::bothFullHeightOppositeSides_flankToolbarColumn() {
                            10000);
   QCOMPARE(belowToolbarRow->indexOf(panel), -1);
   QCOMPARE(belowToolbarRow->indexOf(pane), -1);
+
+  const auto *topBar = win->findChild<QWidget *>(QStringLiteral("itemsTopBar"));
+  QVERIFY(topBar);
+  QTRY_VERIFY_WITH_TIMEOUT(topBar->isVisible() && !topBar->rect().isEmpty() &&
+                               !leftDock->rect().isEmpty() && !rightDock->rect().isEmpty(),
+                           10000);
+
+  const auto boundsInWindow = [win](const QWidget *widget) {
+    return QRect(widget->mapTo(win, QPoint()), widget->size());
+  };
+  const QRect toolbarBounds = boundsInWindow(topBar);
+  const QRect leftBounds = boundsInWindow(leftDock);
+  const QRect rightBounds = boundsInWindow(rightDock);
+  QCOMPARE_LT(leftBounds.right(), toolbarBounds.left());
+  QCOMPARE_LT(toolbarBounds.right(), rightBounds.left());
+  QCOMPARE_LE(qMax(leftBounds.top(), toolbarBounds.top()),
+              qMin(leftBounds.bottom(), toolbarBounds.bottom()));
+  QCOMPARE_LE(qMax(rightBounds.top(), toolbarBounds.top()),
+              qMin(rightBounds.bottom(), toolbarBounds.bottom()));
 }
 
 void TestCollectionTreePanel::mixedJustificationRight_paneFullHeightNavBelowToolbar() {
