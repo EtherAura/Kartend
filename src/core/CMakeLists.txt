@@ -2,6 +2,7 @@ target_sources(kartend_core PRIVATE
   dbeventscontroller.cpp
   dialogcontroller.cpp
   gridwidthdebouncer.cpp
+  itempositionlabel.cpp
   mainwindow.cpp
   mainwindow_dialogs.cpp
   mainwindow_scraper.cpp
@@ -25,6 +26,7 @@ target_sources(kartend_core PRIVATE
   dbeventscontroller.h
   dialogcontroller.h
   gridwidthdebouncer.h
+  itempositionlabel.h
   launcherimportcontroller.h
   librarytoolscontroller.h
   mainwindow.h
