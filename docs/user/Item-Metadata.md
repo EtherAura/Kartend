@@ -83,7 +83,7 @@ button on the [detail page](#detail-page).
 |-------|----------|
 | **Notes** | Free-form multi-line text. Empty = unset. Surfaced in the sidebar's Item tab and, when [search mode All](Search-Sort-Filter.md#search-modes) is active, in search. |
 | **Tags** | Comma-separated. Whitespace is trimmed and case-insensitive duplicates are dropped on save, so `comfort, comfort,COMFORT` becomes `comfort`. Searchable via the `tag:NAME` [structured token](Search-Sort-Filter.md#structured-search-tokens). |
-| **Rating** | Half-star widget (5 stars, 0–10 internal scale). Click to set; right-click on a star to clear back to "unrated". The numeric label next to the widget shows the value out of 5. |
+| **Rating** | Click the stars to select a rating in half-star steps from half a star to five stars. Click **Clear**, right-click anywhere within the star widget, or click the currently selected value again to clear the rating. A stored zero appears as **0 / 5** when loaded, while an item without a rating shows **Unrated**. Click **Save** to keep the change. |
 | **Source URL** | Optional. Plain text; surfaced as a clickable link in the sidebar / detail page. |
 | **Custom fields** | Same key/value table as before — directly-editable cells, **Add row** / **Remove row** buttons. Empty rows are dropped silently on save. |
 
