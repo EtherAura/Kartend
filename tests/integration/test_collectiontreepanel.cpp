@@ -43,6 +43,7 @@
 #include <QToolButton>
 #include <QTreeWidget>
 #include <QTreeWidgetItemIterator>
+#include <QVBoxLayout>
 #include <QWheelEvent>
 #include <QWidget>
 
@@ -1798,6 +1799,88 @@ void TestCollectionTreePanel::detailsPaneSide_isSharedBySidebarSettingsControls(
   QVERIFY(savedRight.has_value());
   QCOMPARE(*savedRight, DetailsPanePosition::Right);
   QVERIFY(useSidebarSettings(DetailsPanePosition::Right, DetailsPanePosition::Right, QString{}));
+}
+
+void TestCollectionTreePanel::detailsPaneFullHeight_preservesTopBottomAndOverlayPlacement_data() {
+  QTest::addColumn<DetailsPanePosition>("position");
+  QTest::addColumn<DetailsPaneMode>("mode");
+  QTest::newRow("top-expand") << DetailsPanePosition::Top << DetailsPaneMode::Expand;
+  QTest::newRow("bottom-expand") << DetailsPanePosition::Bottom << DetailsPaneMode::Expand;
+  QTest::newRow("right-overlay") << DetailsPanePosition::Right << DetailsPaneMode::Overlay;
+}
+
+void TestCollectionTreePanel::detailsPaneFullHeight_preservesTopBottomAndOverlayPlacement() {
+  QFETCH(DetailsPanePosition, position);
+  QFETCH(DetailsPaneMode, mode);
+
+  QTemporaryDir mediaDir;
+  QVERIFY(mediaDir.isValid());
+  {
+    QFile media(QDir(mediaDir.path()).filePath(QStringLiteral("clip.mp4")));
+    QVERIFY(media.open(QIODevice::WriteOnly));
+    QCOMPARE(media.write("fake video bytes"), 16);
+  }
+
+  QVERIFY(SidebarAppearance{}.sidebarJustification != SidebarJustification::FullHeight);
+  CollectionConfig cfg;
+  cfg.name = QStringLiteral("Clips");
+  cfg.type = QStringLiteral("video");
+  cfg.mediaDirectory = mediaDir.path();
+  cfg.extensions = QStringList{QStringLiteral("mp4")};
+  cfg.sidebar.sidebarVisible = true;
+  cfg.sidebar.sidebarMode = mode;
+  cfg.sidebar.sidebarPosition = position;
+  cfg.sidebar.sidebarJustification = SidebarJustification::FullHeight;
+  cfg.collectionTree.treeVisible = false;
+
+  KartendTest::MainWindowFixture fixture([&cfg]() {
+    ApplicationContext seedCtx;
+    SettingsManager seedSettings(&seedCtx);
+    if (seedSettings.saveCollections({cfg}).isError()) {
+      qFatal("failed to seed the sandbox collection INI");
+    }
+  });
+  MainWindow *win = fixture.window();
+  QVERIFY(win);
+  win->show();
+  auto *pane = win->findChild<DetailsPane *>(QStringLiteral("detailsPaneWidget"));
+  const auto *column = win->m_toolbarColumnLayout;
+  const auto *contentRow = win->m_mainHorizontalLayout;
+  const auto *outerRow = win->m_sidebarRowLayout;
+  QVERIFY(pane);
+  QVERIFY(column);
+  QVERIFY(contentRow);
+  QVERIFY(outerRow);
+  QVERIFY(win->m_mainContentWidget);
+  QVERIFY(win->m_itemsPage);
+
+  QTRY_VERIFY_WITH_TIMEOUT(win->m_currentCollectionIndex >= 0 &&
+                               win->m_currentCollectionIndex < win->m_collections.size() &&
+                               win->m_itemsPage->isVisible() && pane->isVisible(),
+                           10000);
+  const auto &active = win->m_collections.at(win->m_currentCollectionIndex);
+  QCOMPARE(active.name, cfg.name);
+  QCOMPARE(active.sidebar.sidebarVisible, true);
+  QCOMPARE(active.sidebar.sidebarMode, mode);
+  QCOMPARE(active.sidebar.sidebarPosition, position);
+  QCOMPARE(active.sidebar.sidebarJustification, SidebarJustification::FullHeight);
+
+  QCOMPARE(outerRow->indexOf(pane), -1);
+  QCOMPARE(contentRow->indexOf(pane), -1);
+  const int paneAt = column->indexOf(pane);
+  if (mode == DetailsPaneMode::Overlay) {
+    QCOMPARE(pane->parentWidget(), win->m_itemsPage);
+    QCOMPARE(paneAt, -1);
+  } else {
+    const int contentAt = column->indexOf(win->m_mainContentWidget);
+    QVERIFY(contentAt >= 0);
+    QVERIFY(paneAt >= 0);
+    if (position == DetailsPanePosition::Top) {
+      QVERIFY(paneAt < contentAt);
+    } else {
+      QVERIFY(paneAt > contentAt);
+    }
+  }
 }
 
 void TestCollectionTreePanel::detailsPaneJustification_movesBetweenRowsThroughSidebarSettings() {
