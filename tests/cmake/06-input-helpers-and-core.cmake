@@ -471,6 +471,14 @@ kartend_add_test(NAME ScrollEventHandler
   LINK kartend_input kartend_data kartend_chrome kartend_api kartend_utils Qt6::Widgets
 )
 
+kartend_add_test(NAME ListHeaderArtworkIndicator
+  SOURCES modules/scroll/test_listheaderartworkindicator.cpp
+  LINK kartend_input kartend_data kartend_chrome kartend_api kartend_utils Qt6::Widgets
+)
+target_compile_definitions(test_listheaderartworkindicator PRIVATE
+  KARTEND_TEST_ICON_PATH="${SRC_DIR}/assets/icon.png")
+set_tests_properties(ListHeaderArtworkIndicator PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 # DataSourceCoordinator — ownership/wiring bundle for ScrollManager's four
 # data-source sub-managers: construction + Qt-parent runtime guards,
 # filterChanged re-emission with real FilterManager counts, the
