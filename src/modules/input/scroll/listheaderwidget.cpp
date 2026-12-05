@@ -114,26 +114,15 @@ void ListHeaderWidget::updateSortIndicators() {
     m_collectionLabel->setText(collectionText);
   }
   if (m_artworkLabel) {
-    // Update artwork label with icon + optional sort indicator
-    QIcon icon = UIConstants::Icons::fromTheme(UIConstants::Icons::IMAGE);
-    if (!icon.isNull()) {
-      m_artworkLabel->setPixmap(icon.pixmap(16, 16));
-    }
-    // For artwork column sort indicator, we add text after the icon
     if (artworkSorted) {
-      QString arrow = m_sortAscending ? upArrow : downArrow;
-      m_artworkLabel->setText(arrow);
-      // Show both pixmap and text - clear pixmap, show text with arrow only
-      // Actually simpler: just show arrow text when sorted by artwork
-      m_artworkLabel->setPixmap(QPixmap());
-      QIcon artIcon = UIConstants::Icons::fromTheme(UIConstants::Icons::IMAGE);
-      if (!artIcon.isNull()) {
-        // Can't easily combine icon + text in QLabel, so just show arrow when
-        // sorted
-        m_artworkLabel->setText(arrow);
-      }
+      m_artworkLabel->setText(m_sortAscending ? upArrow : downArrow);
     } else {
-      m_artworkLabel->setText(QString());
+      const QIcon icon = UIConstants::Icons::fromTheme(UIConstants::Icons::IMAGE);
+      if (icon.isNull()) {
+        m_artworkLabel->clear();
+      } else {
+        m_artworkLabel->setPixmap(icon.pixmap(16, 16));
+      }
     }
   }
 }
