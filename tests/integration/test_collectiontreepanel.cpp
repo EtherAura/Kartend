@@ -1896,17 +1896,41 @@ void TestCollectionTreePanel::detailsPaneJustification_movesBetweenRowsThroughSi
     return accepted;
   };
 
+  // Reload the sandbox INI independently of the window after each save.
+  const auto savedJustification = [name = cfg.name]() -> std::optional<SidebarJustification> {
+    ApplicationContext readCtx;
+    SettingsManager reader(&readCtx);
+    QList<CollectionConfig> loaded;
+    reader.loadCollections(loaded);
+    for (const CollectionConfig &collection : loaded) {
+      if (collection.name == name) {
+        return collection.sidebar.sidebarJustification;
+      }
+    }
+    return std::nullopt;
+  };
+
   win->show();
   QVERIFY(QTest::qWaitForWindowExposed(win));
   QTRY_VERIFY_WITH_TIMEOUT(win->m_currentCollectionIndex >= 0, 10000);
   QTRY_VERIFY(settings->isEnabled());
   verifyDock(SidebarJustification::BelowToolbar);
+  const auto savedBaseline = savedJustification();
+  QVERIFY(savedBaseline.has_value());
+  QCOMPARE(*savedBaseline, SidebarJustification::BelowToolbar);
 
   QVERIFY(applyJustification(SidebarJustification::BelowToolbar, SidebarJustification::FullHeight));
   verifyDock(SidebarJustification::FullHeight);
+  const auto savedFullHeight = savedJustification();
+  QVERIFY(savedFullHeight.has_value());
+  QCOMPARE(*savedFullHeight, SidebarJustification::FullHeight);
 
   QVERIFY(applyJustification(SidebarJustification::FullHeight, SidebarJustification::BelowToolbar));
   verifyDock(SidebarJustification::BelowToolbar);
+  const auto savedBelowToolbar = savedJustification();
+  QVERIFY(savedBelowToolbar.has_value());
+  QVERIFY(*savedBelowToolbar != SidebarJustification::FullHeight);
+  QCOMPARE(*savedBelowToolbar, SidebarJustification::BelowToolbar);
 }
 
 void TestCollectionTreePanel::navigationJustification_movesBetweenRowsThroughSidebarSettings() {
