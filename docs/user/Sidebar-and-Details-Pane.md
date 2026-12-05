@@ -250,7 +250,7 @@ Per-collection summary, always available even when no item is selected.
 | Section | Contents |
 |---------|----------|
 | Header | Collection name (and type, if set) |
-| Stats | Item count (filtered if search active), subcollections count, total launches, total time played |
+| Stats | Total number of items in the collection and its subcollections, subcollections count, total launches, total time played |
 | Paths | Media / artwork / video / manual directories |
 | Launcher | Default launcher name + path (truncated) |
 
