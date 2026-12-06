@@ -10,6 +10,7 @@
 #include <QCoreApplication>
 #include <QEvent>
 #include <QFrame>
+#include <QGridLayout>
 #include <QImage>
 #include <QLabel>
 #include <QLocale>
@@ -33,6 +34,8 @@ private slots:
   void unscrapedItemShowsPlaceholderSkeleton();
   void itemReleaseAndPlayersRows_data();
   void itemReleaseAndPlayersRows();
+  void itemDeveloperAndPublisherRows_data();
+  void itemDeveloperAndPublisherRows();
   void itemReleaseDateRowsUpdateOnReuse();
   void overviewShowsNoFilesystemPaths();
   void collectionTabShowsItemCount_data();
@@ -224,6 +227,77 @@ void TestDetailsPaneEmptyStates::itemReleaseAndPlayersRows() {
   }
   QCOMPARE(releaseRows, expectedReleaseRows);
   QCOMPARE(playersRows, expectedPlayersRows);
+}
+
+// Kartend-hkei7: a scraped item shows Developer then Publisher, and a blank
+// (empty or whitespace-only) value leaves its row out.
+void TestDetailsPaneEmptyStates::itemDeveloperAndPublisherRows_data() {
+  QTest::addColumn<QString>("developer");
+  QTest::addColumn<QString>("publisher");
+  QTest::addColumn<QStringList>("expectedRows");
+
+  const auto developer = QStringLiteral("Wildfire Games");
+  const auto publisher = QStringLiteral("Wildfire Games Collective");
+  const auto whitespace = QStringLiteral(" \t\n ");
+  const QString developerRow = QStringLiteral("Developer: Wildfire Games");
+  const QString publisherRow = QStringLiteral("Publisher: Wildfire Games Collective");
+
+  QTest::newRow("both") << developer << publisher << QStringList{developerRow, publisherRow};
+  QTest::newRow("developer-only") << developer << QString() << QStringList{developerRow};
+  QTest::newRow("publisher-only") << whitespace << publisher << QStringList{publisherRow};
+  QTest::newRow("neither") << QString() << QString() << QStringList{};
+  QTest::newRow("html-escaped") << QStringLiteral("Tom & Jerry <Games>") << QString()
+                                << QStringList{QStringLiteral("Developer: Tom & Jerry <Games>")};
+}
+
+void TestDetailsPaneEmptyStates::itemDeveloperAndPublisherRows() {
+  QFETCH(QString, developer);
+  QFETCH(QString, publisher);
+  QFETCH(QStringList, expectedRows);
+
+  const QLocale previousLocale;
+  const auto restoreLocale = qScopeGuard([previousLocale] { QLocale::setDefault(previousLocale); });
+  QLocale::setDefault(QLocale::c());
+
+  const QString path = stageFile(QStringLiteral("game.kartlink"));
+  QVERIFY(!path.isEmpty());
+
+  ItemMetadataStore::ItemMetadata metadata;
+  // A genre keeps the record non-empty, so the scraped layout (not the
+  // placeholder skeleton) renders in every row.
+  metadata.genre = QStringLiteral("Strategy");
+  metadata.developer = developer;
+  metadata.publisher = publisher;
+
+  DetailsPane pane;
+  pane.setActiveTab(DetailsPaneTab::Item);
+  pane.setMetadata(path, QStringLiteral("A Game"));
+  pane.setExtendedMetadata(metadata);
+
+  auto *backdrop = pane.findChild<QFrame *>(QStringLiteral("metadataBackdrop"));
+  QVERIFY(backdrop);
+  // Walk the grid in its own item order (the order rows were added), so the
+  // Developer-before-Publisher check does not depend on sorting text.
+  QStringList rows;
+  bool sawGenre = false;
+  const auto grids = backdrop->findChildren<QGridLayout *>();
+  QVERIFY(!grids.isEmpty());
+  for (const QGridLayout *grid : grids) {
+    for (int i = 0; i < grid->count(); ++i) {
+      const auto *row = qobject_cast<const QLabel *>(grid->itemAt(i)->widget());
+      if (!row || !row->isVisibleTo(&pane)) continue;
+      const QString text = QTextDocumentFragment::fromHtml(row->text()).toPlainText();
+      if (text == QStringLiteral("Genre: Strategy")) sawGenre = true;
+      if (text.startsWith(QStringLiteral("Developer")) ||
+          text.startsWith(QStringLiteral("Publisher"))) {
+        rows.append(text);
+      }
+    }
+  }
+  // The genre row proves the scan reached the rendered rows, so an empty
+  // list means "no Developer/Publisher row", not "found nothing at all".
+  QVERIFY(sawGenre);
+  QCOMPARE(rows, expectedRows);
 }
 
 void TestDetailsPaneEmptyStates::itemReleaseDateRowsUpdateOnReuse() {
