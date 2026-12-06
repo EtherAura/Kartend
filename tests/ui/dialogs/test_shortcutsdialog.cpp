@@ -200,12 +200,16 @@ void TestShortcutsDialog::rendersGridColumnShortcuts() {
 void TestShortcutsDialog::rendersConfiguredBindingsFromHost() {
   FakeMainWindow host;
   host.settings.keybindings.keyNavUp = Qt::Key_W;
+  host.settings.keybindings.keySearch = Qt::Key_F8;
   ShortcutsDialog dlg(&host);
 
   // The nav-up row must render the HOST's binding, not the compiled default.
   const QString expected = QKeySequence(Qt::Key_W).toString(QKeySequence::NativeText);
   QVERIFY2(hasLabelWithText(dlg, expected),
            "configured key binding (W) must appear as a keys label");
+  QCOMPARE(shortcutLabelsFor(dlg, QStringLiteral("Search"),
+                             QStringLiteral("Focus search bar / Toggle search mode")),
+           QStringList{QKeySequence(Qt::Key_F8).toString(QKeySequence::NativeText)});
 }
 
 void TestShortcutsDialog::gamepadRowsReflectBindingAndUnbound() {
