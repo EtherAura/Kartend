@@ -85,6 +85,11 @@ struct PlaylistMenuFlags {
 [[nodiscard]] auto playlistContextFlags(bool insidePlaylist, bool isSmartPlaylist,
                                         bool isReservedPlaylist) -> PlaylistMenuFlags;
 
+// Label for the top-level Favorites toggle in the item context menu: offers
+// removal when the item is already a favorite, addition otherwise. Translated
+// under the "InteractionManager" context so existing translations still apply.
+[[nodiscard]] auto favoritesToggleLabel(bool alreadyFavorite) -> QString;
+
 // Picks the launcher index an item activation will use.
 //
 // Mirrors the production precedence shared by the launch-preview dialog and
