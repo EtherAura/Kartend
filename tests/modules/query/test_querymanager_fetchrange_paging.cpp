@@ -43,6 +43,8 @@ class TestQueryManagerFetchRangePaging : public QObject {
 private slots:
   void initTestCase();
   void orderingAndPagingHoldAt50kRows();
+  void collectionTitleSort_data();
+  void collectionTitleSort();
 };
 
 void TestQueryManagerFetchRangePaging::initTestCase() {
@@ -210,6 +212,102 @@ void TestQueryManagerFetchRangePaging::orderingAndPagingHoldAt50kRows() {
   // deep exist iff all 50k rows made it into sorted_items_cache.
   const QStringList shuffledTail = fetchPage(kItemCount - 50, 100);
   QCOMPARE(shuffledTail.size(), 50);
+}
+
+void TestQueryManagerFetchRangePaging::collectionTitleSort_data() {
+  QTest::addColumn<SortMode>("sortMode");
+  QTest::addColumn<QStringList>("expectedFiles");
+
+  QTest::newRow("ascending") << SortMode::NameAscending
+                             << QStringList{"02.bin", "01.bin", "03.bin"};
+  QTest::newRow("descending") << SortMode::NameDescending
+                              << QStringList{"03.bin", "01.bin", "02.bin"};
+}
+
+void TestQueryManagerFetchRangePaging::collectionTitleSort() {
+  QFETCH(SortMode, sortMode);
+  QFETCH(QStringList, expectedFiles);
+
+  QTemporaryDir mediaDir;
+  QVERIFY(mediaDir.isValid());
+
+  CollectionConfig coll;
+  coll.name = QStringLiteral("TitleSortColl");
+  coll.mediaDirectory = mediaDir.path();
+  coll.extensions = {QStringLiteral("bin")};
+  const QList<CollectionConfig> allCollections{coll};
+
+  CollectionContext ctx;
+  ctx.currentIndex = 0;
+  ctx.config = coll;
+  ctx.sortMode = sortMode;
+
+  SessionManager sessionManager;
+  auto *qm = new QueryManager(&sessionManager);
+  QThread worker;
+  qm->moveToThread(&worker);
+  QObject::connect(&worker, &QThread::finished, qm, &QObject::deleteLater);
+  worker.start();
+  const auto workerCleanup = KartendTest::makeScopeExit([&]() {
+    worker.quit();
+    if (!worker.wait(10'000)) {
+      worker.terminate();
+      worker.wait(10'000);
+    }
+  });
+  QVERIFY(QMetaObject::invokeMethod(qm, &QueryManager::initDatabase, Qt::BlockingQueuedConnection));
+
+  const QString dbDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+  KartendTest::InspectorDb inspector(QDir(dbDir).absoluteFilePath(QStringLiteral("media.db")),
+                                     QStringLiteral("test_qm_fetchrange_title_sort_inspect"));
+  QVERIFY2(inspector.isOpen(), "Failed to open inspector database");
+
+  const QString uuid = CollectionUtils::computeCollectionUuid(coll.name, coll.mediaDirectory);
+  QSqlDatabase inspectDb = inspector.db();
+  {
+    const QString timestamp = QStringLiteral("2026-01-01T00:00:00Z");
+    QSqlQuery col(inspectDb);
+    QVERIFY(col.prepare(
+        QStringLiteral("INSERT INTO collections (name, uuid, last_scanned) VALUES (?, ?, ?)")));
+    col.addBindValue(coll.name);
+    col.addBindValue(uuid);
+    col.addBindValue(timestamp);
+    QVERIFY2(col.exec(), qPrintable(col.lastError().text()));
+    const qint64 collectionId = col.lastInsertId().toLongLong();
+
+    QSqlQuery ins(inspectDb);
+    QVERIFY(ins.prepare(
+        QStringLiteral("INSERT INTO items (collection_id, collection_uuid, path, rel_path, "
+                       "name, last_modified) VALUES (?, ?, ?, ?, ?, ?)")));
+    // Title order differs from both insertion order and path order.
+    const QStringList titles{"Birch", "Cedar", "Amber"};
+    const QStringList files{"01.bin", "03.bin", "02.bin"};
+    for (qsizetype i = 0; i < titles.size(); ++i) {
+      ins.bindValue(0, collectionId);
+      ins.bindValue(1, uuid);
+      ins.bindValue(2, mediaDir.filePath(files[i]));
+      ins.bindValue(3, files[i]);
+      ins.bindValue(4, titles[i]);
+      ins.bindValue(5, timestamp);
+      QVERIFY2(ins.exec(), qPrintable(ins.lastError().text()));
+    }
+  }
+
+  WorkerSignalSpy rangeSpy(qm, &QueryManager::itemsRangeLoaded);
+  QVERIFY(rangeSpy.isValid());
+  QVERIFY(QMetaObject::invokeMethod(
+      qm,
+      [qm, ctx, allCollections]() { qm->fetchItemsRange(ctx, allCollections, 0, 3, QString()); },
+      Qt::QueuedConnection));
+  QVERIFY2(rangeSpy.wait(10'000), "Timed out waiting for itemsRangeLoaded");
+  const QList<QVariant> args = rangeSpy.takeFirst();
+  QCOMPARE(args.at(0).toInt(), 0);
+
+  QStringList expectedPaths;
+  for (const QString &file : expectedFiles) {
+    expectedPaths.append(mediaDir.filePath(file));
+  }
+  QCOMPARE(args.at(1).toStringList(), expectedPaths);
 }
 
 QTEST_MAIN(TestQueryManagerFetchRangePaging)
