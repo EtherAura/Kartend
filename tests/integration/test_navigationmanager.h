@@ -25,6 +25,7 @@ private slots:
   void testOnSubcollectionEnteredUnwindsPushOnNavigationFailure();
   void testOnSubcollectionEnteredSkipsPushWhenNoCurrentCollection();
   void testOnMediaLibraryErrorRendersErrorWidget();
+  void testOnItemsLoadedShowsAndHidesCollectionEmptyState();
 
   // Root/Home view routing (Kartend-ood0m): loadRootView's synchronous state
   // transition and goBackToCollections' three dispatch branches (root-view

@@ -182,6 +182,45 @@ void TestNavigationManager::testOnMediaLibraryErrorRendersErrorWidget() {
   QCOMPARE(errorLabel->text(), QStringLiteral("integration test forced error"));
 }
 
+void TestNavigationManager::testOnItemsLoadedShowsAndHidesCollectionEmptyState() {
+  CollectionConfig sample = makeCollectionStub(QStringLiteral("Sample"));
+  sample.type = QStringLiteral("video");
+  sample.mediaDirectory = QStringLiteral("/sample-media");
+  sample.extensions = {QStringLiteral("mp4")};
+  KartendTest::MockedMainWindowFixture fixture({sample});
+  MainWindow *win = fixture.window();
+  NavigationManager *nav = win->getApplicationManager()->getNavigationManager();
+  QVERIFY(nav);
+
+  QCOMPARE(win->m_collections.size(), 1);
+  win->m_currentCollectionIndex = 0;
+  win->rebuildHierarchyCache();
+
+  EmptyStateWidget *emptyState = win->m_loadingLabel;
+  QVERIFY(emptyState);
+  emptyState->hide();
+
+  nav->onItemsLoaded({}, {});
+
+  // Check explicit visibility because the fixture never shows the window.
+  QVERIFY(!emptyState->isHidden());
+  QList<const QLabel *> displayedLabels;
+  const auto labels = emptyState->findChildren<QLabel *>();
+  for (const QLabel *label : labels) {
+    if (label->isVisibleTo(emptyState)) {
+      displayedLabels.append(label);
+    }
+  }
+  QVERIFY(displayedLabels.size() >= 2);
+  QCOMPARE(displayedLabels[0]->text(), QStringLiteral("No items found"));
+  QCOMPARE(displayedLabels[1]->text(), QStringLiteral("Add files to Sample's media directory."));
+
+  const QString path = sample.mediaDirectory + QStringLiteral("/clip.mp4");
+  nav->onItemsLoaded({path}, {{path, QStringLiteral("Clip")}});
+
+  QVERIFY(emptyState->isHidden());
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Root/Home view routing
 // ─────────────────────────────────────────────────────────────────────────────
