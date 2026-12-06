@@ -343,7 +343,7 @@ jobs:
             Kartend-${{ steps.version.outputs.version }}-linux-x64.cdx.json
 
       - name: Publish release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           files: |
             ${{ steps.version.outputs.tarball }}
@@ -669,7 +669,7 @@ jobs:
         # sha256 sidecars alongside. fail_on_unmatched_files keeps a
         # packaging bug from silently publishing a release without the
         # Windows assets.
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           files: |
             ${{ steps.package.outputs.zip }}
@@ -760,7 +760,7 @@ jobs:
       - name: Attach the AppImage to the release
         # fail_on_unmatched_files keeps a packaging bug from publishing a
         # release that silently lacks one of the three files.
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           files: |
             ${{ steps.package.outputs.appimage }}
