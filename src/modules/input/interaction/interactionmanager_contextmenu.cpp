@@ -442,7 +442,7 @@ void InteractionManager::showContextMenu(ItemWidget *widget, int visualIndex,
       if (!favouritesId.isEmpty() && !srcUuid.isEmpty()) {
         const bool alreadyFavorite = playlistMgr()->containsItem(favouritesId, srcUuid, filePath);
         QAction *favAction =
-            menu.addAction(alreadyFavorite ? tr("Remove from Favorites") : tr("Add to Favorites"));
+            menu.addAction(InteractionHelpers::favoritesToggleLabel(alreadyFavorite));
         QObject::connect(
             favAction, &QAction::triggered, this,
             [this, favouritesId, srcUuid, filePath, alreadyFavorite]() {

@@ -56,6 +56,10 @@ private slots:
   void playlistFlagsSmartPlaylistOffersEditFilterNotRemove();
   void playlistFlagsReservedPlaylistHidesDelete();
 
+  // favoritesToggleLabel
+  void favoritesLabelWhenNotFavoriteIsAdd();
+  void favoritesLabelWhenFavoriteIsRemove();
+
   // pickLauncherIndex
   void launcherPickPrefersValidOverride();
   void launcherPickIgnoresOutOfRangeOverride();
@@ -299,6 +303,16 @@ void TestInteractionHelpers::playlistFlagsReservedPlaylistHidesDelete() {
   const auto flags = InteractionHelpers::playlistContextFlags(true, false, true);
   QVERIFY(flags.showRemoveFromPlaylist);
   QVERIFY(!flags.showDeletePlaylist);
+}
+
+// ------------------------------ favoritesToggleLabel ------------------------
+
+void TestInteractionHelpers::favoritesLabelWhenNotFavoriteIsAdd() {
+  QCOMPARE(InteractionHelpers::favoritesToggleLabel(false), QStringLiteral("Add to Favorites"));
+}
+
+void TestInteractionHelpers::favoritesLabelWhenFavoriteIsRemove() {
+  QCOMPARE(InteractionHelpers::favoritesToggleLabel(true), QStringLiteral("Remove from Favorites"));
 }
 
 // ------------------------------ pickLauncherIndex ---------------------------

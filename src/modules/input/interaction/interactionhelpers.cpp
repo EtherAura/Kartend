@@ -2,6 +2,7 @@
 
 #include <algorithm>
 
+#include <QCoreApplication>
 #include <QFileInfo>
 
 namespace InteractionHelpers {
@@ -74,6 +75,12 @@ auto playlistContextFlags(bool insidePlaylist, bool isSmartPlaylist, bool isRese
   flags.showEditSmartFilter = isSmartPlaylist;
   flags.showDeletePlaylist = !isReservedPlaylist;
   return flags;
+}
+
+auto favoritesToggleLabel(bool alreadyFavorite) -> QString {
+  return alreadyFavorite
+             ? QCoreApplication::translate("InteractionManager", "Remove from Favorites")
+             : QCoreApplication::translate("InteractionManager", "Add to Favorites");
 }
 
 auto pickLauncherIndex(int overrideIndex, int defaultLauncherIndex, int launcherCount) -> int {
