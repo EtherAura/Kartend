@@ -215,7 +215,7 @@ per-item manual links. See [Artwork](Artwork.md) for the type model.
 |-----|--------|
 | Display name | Item's display name (after title-pattern cleanup) |
 | File path | Item's file path (truncated; hover for tooltip with full path) |
-| File size | Bytes / KiB / MiB / GiB |
+| File size | bytes, KB, MB, or GB (scaled units are 1024-based) |
 | Last modified | File mtime |
 | **Release date** | Item's release date or year as supplied. Hidden when blank on an item with metadata. Shows a dash (—) in the empty-metadata placeholder. |
 | **Players** | Supplied player count or range. Hidden when blank. |
