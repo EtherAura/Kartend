@@ -65,6 +65,7 @@ private slots:
   void noDatabaseManagerIsNoOp();
   void outOfRangeIndexResetsToApplicationName();
   void subcollectionSuffixAgreesInNumber();
+  void subcollectionSuffixCountsDirectChildrenOnly();
   void itemCountAgreesInNumber_data();
   void itemCountAgreesInNumber();
 };
@@ -158,6 +159,37 @@ void TestTitleCountsHelpers::subcollectionSuffixAgreesInNumber() {
     QVERIFY2(host.windowTitle().contains(QStringLiteral("2 subcollections")),
              qPrintable(host.windowTitle()));
   }
+}
+
+// Kartend-jnqsc: the suffix counts direct children (directChildrenOf), not
+// descendants. A three-level chain Films > Shorts > Clips must give Films
+// "1 subcollection" — the grandchild Clips is not counted — and the leaf Clips
+// no suffix at all. MockDatabaseManager only satisfies the helper's
+// DatabaseManager guard; no SQL is involved.
+void TestTitleCountsHelpers::subcollectionSuffixCountsDirectChildrenOnly() {
+  KartendTest::MockDatabaseManager db;
+  ApplicationContext ctx;
+  ctx.managers.databaseManager = &db;
+
+  CollectionConfig root;
+  root.name = QStringLiteral("Films");
+  CollectionConfig child;
+  child.name = QStringLiteral("Shorts");
+  child.parentCollectionIndex = 0;
+  child.isSubcollection = true;
+  CollectionConfig grandchild;
+  grandchild.name = QStringLiteral("Clips");
+  grandchild.parentCollectionIndex = 1;
+  grandchild.isSubcollection = true;
+  const QList<CollectionConfig> collections{root, child, grandchild};
+
+  QWidget host;
+
+  TitleCountsHelpers::refreshTitleCounts(&host, ctx, collections, 0, nullptr);
+  QCOMPARE(host.windowTitle(), QStringLiteral("Films — 1 subcollection"));
+
+  TitleCountsHelpers::refreshTitleCounts(&host, ctx, collections, 2, nullptr);
+  QCOMPARE(host.windowTitle(), QStringLiteral("Clips"));
 }
 
 // The other half of the same report, confirmed by the reporter: a freshly
