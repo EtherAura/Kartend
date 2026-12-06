@@ -140,6 +140,7 @@ See [Launchers](Launchers.md) for the full launcher model.
 | **Background Type** | `color` / `image` / `video`. |
 | **Background Color / Image / Video** | Tie-ins to the chosen type. |
 | **Primary / Tile / Selection Colors** | Hex pickers. |
+| **Load color scheme…** | Bundled choices are Kartend Dark (bundled), Kartend Light (bundled), and Kartend Neon (bundled). |
 | **Vignette** | Enable + intensity slider. |
 | **Wallpaper Parallax** | Enable + strength slider. |
 | **Toolbar Backdrop Blur** | Enable + radius. |
