@@ -32,6 +32,7 @@ private slots:
   void subcollectionSummaryWinsAndClearsWithSelection();
   void collectionSwitchDropsStaleSubcollectionSummary();
   void unscrapedItemShowsPlaceholderSkeleton();
+  void unscrapedItemDeveloperPlaceholderOnly();
   void itemReleaseAndPlayersRows_data();
   void itemReleaseAndPlayersRows();
   void itemDeveloperAndPublisherRows_data();
@@ -162,6 +163,51 @@ void TestDetailsPaneEmptyStates::unscrapedItemShowsPlaceholderSkeleton() {
   }
   QVERIFY(sawPlaceholderDescription);
   QVERIFY(sawPlaceholderRow);
+}
+
+// Kartend-dj3zl: the no-metadata skeleton carries a dimmed Developer
+// placeholder row but no Publisher placeholder. This pins the current rule.
+void TestDetailsPaneEmptyStates::unscrapedItemDeveloperPlaceholderOnly() {
+  const QLocale previousLocale;
+  const auto restoreLocale = qScopeGuard([previousLocale] { QLocale::setDefault(previousLocale); });
+  QLocale::setDefault(QLocale::c());
+
+  const QString path = stageFile(QStringLiteral("clip.mp4"));
+  QVERIFY(!path.isEmpty());
+
+  DetailsPane pane;
+  pane.setActiveTab(DetailsPaneTab::Item);
+  pane.setMetadata(path, QStringLiteral("Clip"));
+  pane.setExtendedMetadata({});
+  // Rows replaced along the way remain QObject children until deleteLater runs.
+  QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+  const auto *backdrop = pane.findChild<QFrame *>(QStringLiteral("metadataBackdrop"));
+  QVERIFY(backdrop);
+  QStringList developerRows;
+  QStringList developerRichTexts;
+  QStringList publisherRows;
+  bool sawGenre = false;
+  const auto labels = backdrop->findChildren<QLabel *>();
+  for (const QLabel *row : labels) {
+    if (!row->isVisibleTo(&pane)) continue;
+    const QString text = QTextDocumentFragment::fromHtml(row->text()).toPlainText();
+    if (text == QStringLiteral("Genre: —")) sawGenre = true;
+    if (text.startsWith(QStringLiteral("Developer"))) {
+      developerRows.append(text);
+      developerRichTexts.append(row->text());
+    }
+    if (text.startsWith(QStringLiteral("Publisher"))) publisherRows.append(text);
+  }
+  // The visible Genre placeholder proves the scan reached the rendered
+  // skeleton rows, so an empty Publisher list means "no Publisher row", not
+  // "only hidden widgets were inspected".
+  QVERIFY(sawGenre);
+  QCOMPARE(developerRows, QStringList{QStringLiteral("Developer: —")});
+  QCOMPARE(publisherRows, QStringList{});
+  QCOMPARE(developerRichTexts.size(), 1);
+  QVERIFY2(developerRichTexts.first().contains(QStringLiteral("font-style:italic")),
+           qPrintable(developerRichTexts.first()));
 }
 
 void TestDetailsPaneEmptyStates::itemReleaseAndPlayersRows_data() {
