@@ -217,6 +217,9 @@ per-item manual links. See [Artwork](Artwork.md) for the type model.
 | File path | Item's file path (truncated; hover for tooltip with full path) |
 | File size | bytes, KB, MB, or GB (scaled units are 1024-based) |
 | Last modified | File mtime |
+| **Genre** | Item's genre as supplied. Hidden when blank on an item with metadata. Shows a dash (—) in the empty-metadata placeholder. |
+| **Developer** | Item's developer as supplied. Hidden when blank on an item with metadata. Shows a dash (—) in the empty-metadata placeholder. |
+| **Publisher** | Item's publisher as supplied. Hidden when blank on an item with metadata. Not shown in the empty-metadata placeholder. |
 | **Release date** | Item's release date or year as supplied. Hidden when blank on an item with metadata. Shows a dash (—) in the empty-metadata placeholder. |
 | **Players** | Supplied player count or range. Hidden when blank. |
 | **Manual file** | Per-item manual link (PDF, EPUB, manual page). Clickable. See [Item Metadata](Item-Metadata.md#manual-files). |
