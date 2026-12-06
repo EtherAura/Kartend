@@ -57,6 +57,7 @@ inline void calculateGridMetrics(int totalItems, int itemsPerRow, int itemWidth,
   // (clampValues dropped the width cap), so compute in int64 to avoid silent
   // int overflow, then clamp to Qt's max widget size.
   constexpr int MAX_WIDTH = kQtMaxWidgetSize - 1000; // Safety margin
+  qint64 rawWidth = 0;
   if (itemsPerRow > 0) {
     // Width spans the columns actually OCCUPIED, not the configured column
     // count. A collection with fewer items than columns used to report a
@@ -69,17 +70,15 @@ inline void calculateGridMetrics(int totalItems, int itemsPerRow, int itemWidth,
     const qint64 occupiedColumns = qBound(1, totalItems, itemsPerRow);
     const qint64 horizontalSpacingContribution =
         (occupiedColumns > 1 ? (occupiedColumns - 1) * horizontalSpacing : 0);
-    const qint64 rawWidth = static_cast<qint64>(margins) * 2 + occupiedColumns * itemWidth +
-                            horizontalSpacingContribution;
-    const int clampedWidth = static_cast<int>(qMin(rawWidth, static_cast<qint64>(MAX_WIDTH)));
-    actualGridWidth = clampedWidth;
-    totalWidth = clampedWidth;
+    rawWidth = static_cast<qint64>(margins) * 2 + occupiedColumns * itemWidth +
+               horizontalSpacingContribution;
   } else {
-    const qint64 rawWidth = static_cast<qint64>(margins) * 2 + itemWidth;
-    const int clampedWidth = static_cast<int>(qMin(rawWidth, static_cast<qint64>(MAX_WIDTH)));
-    totalWidth = clampedWidth;
-    actualGridWidth = clampedWidth;
+    rawWidth = static_cast<qint64>(margins) * 2 + itemWidth;
   }
+  // Both branches clamp the same way and report the same width twice.
+  const int clampedWidth = static_cast<int>(qMin(rawWidth, static_cast<qint64>(MAX_WIDTH)));
+  actualGridWidth = clampedWidth;
+  totalWidth = clampedWidth;
 
   // Use int64 to avoid overflow during calculation
   int verticalSpacingContribution = (totalRows > 1 ? (totalRows - 1) * verticalSpacing : 0);
