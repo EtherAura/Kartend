@@ -228,7 +228,7 @@ per-item manual links. See [Artwork](Artwork.md) for the type model.
 | **Custom fields** | User-defined key/value pairs from the [Edit Metadata Dialog](Item-Metadata.md#edit-metadata-dialog). |
 | **Play count** | From `play_count` in the database (Statistics dialog drives this too). |
 | **Last played** | From `last_played`. Format: `5 minutes ago`, `Yesterday`, etc. |
-| **Time played** | Sum from `launch_history` (only populated if [runtime detection](Splash-and-Now-Playing.md#what-runtime-detection-turns-on) is enabled). |
+| **Time played** | Shown only when the item's recorded play time is greater than zero. Displays seconds under a minute (`45s`), minutes and seconds from one minute to under an hour (`1m 15s`), and hours and minutes from one hour onward (`1h 01m` for 3,661 seconds). |
 
 #### Video preview player
 
