@@ -8,6 +8,7 @@
 // established offscreen dialog-test pattern.
 
 #include "commandpalettedialog.h"
+#include "fuzzymatch.h"
 
 #include <QLineEdit>
 #include <QListWidget>
@@ -19,6 +20,7 @@ class TestCommandPaletteDialog : public QObject {
 private slots:
   void emptyQueryListsEveryCommandInCallerOrder();
   void queryDropsNonMatchesAndRanksBetterMatchesFirst();
+  void typedQueryKeepsCallerOrderForEqualScores();
   void categoryPrefixedRenderingAndBareLabels();
   void enterAcceptsThenRunsSelectedCommand();
   void arrowKeysMoveListSelectionFromSearchField();
@@ -73,6 +75,33 @@ void TestCommandPaletteDialog::queryDropsNonMatchesAndRanksBetterMatchesFirst() 
   edit->clear();
   QCOMPARE(list->count(), 3);
   QCOMPARE(list->item(0)->text(), QStringLiteral("Grape"));
+}
+
+void TestCommandPaletteDialog::typedQueryKeepsCallerOrderForEqualScores() {
+  // Kartend-eqxce: a non-empty query whose survivors tie on a positive score
+  // must keep the caller's order (originalIndex tie-break under a stable
+  // sort). "Open beta" comes first although "Open alpha" sorts first
+  // alphabetically, so an alphabetical tie-break or an unstable sort shows.
+  const QString beta = QStringLiteral("Open beta");
+  const QString alpha = QStringLiteral("Open alpha");
+  const QString query = QStringLiteral("open");
+  // Fixture precondition, not a contract on the exact value: both labels
+  // score the same positive amount for this query.
+  const int betaScore = FuzzyMatch::score(query, beta);
+  QVERIFY(betaScore > 0);
+  QCOMPARE(FuzzyMatch::score(query, alpha), betaScore);
+
+  CommandPaletteDialog dlg;
+  dlg.setCommands({cmd(QString(), beta), cmd(QString(), alpha)});
+  auto *edit = dlg.findChild<QLineEdit *>();
+  auto *list = dlg.findChild<QListWidget *>();
+  QVERIFY(edit && list);
+
+  edit->setText(query);
+  QCOMPARE(list->count(), 2);
+  QCOMPARE(list->item(0)->text(), beta);
+  QCOMPARE(list->item(1)->text(), alpha);
+  QCOMPARE(list->currentRow(), 0);
 }
 
 void TestCommandPaletteDialog::categoryPrefixedRenderingAndBareLabels() {
