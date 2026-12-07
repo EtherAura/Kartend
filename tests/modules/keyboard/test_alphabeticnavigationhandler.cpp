@@ -99,6 +99,7 @@ private slots:
   void forwardWrapsPastEndToBeginning();
   void backwardJumpsToStartOfPreviousGroup();
   void backwardWrapsToLastGroupStart();
+  void backwardFromMidGroupSkipsOwnGroupStart();
   void allSameLetterNavigatesNowhere();
   void noSelectionStartsAtEdge();
   void emptyViewReturnsMinusOne();
@@ -144,6 +145,20 @@ void TestAlphabeticNavigationHandler::backwardWrapsToLastGroupStart() {
   // Nothing before index 0 → wrap: the previous group is the trailing "B"
   // run and the jump lands on its first member (index 2).
   QCOMPARE(h.handler.navigateToNextLetter(false), 2);
+}
+
+void TestAlphabeticNavigationHandler::backwardFromMidGroupSkipsOwnGroupStart() {
+  // Kartend-4ep0k: PageUp from a non-first member of a group must skip its own
+  // group's start and land on the first item of the previous group.
+  Harness h({QStringLiteral("Alpha"), QStringLiteral("Anchor"), QStringLiteral("Beacon"),
+             QStringLiteral("Breeze"), QStringLiteral("Canyon")});
+  h.selection.index = 3; // "Breeze", second member of the "B" group
+  QSignalSpy spy(&h.handler, &AlphabeticNavigationHandler::requestSelection);
+
+  // Lands on "Alpha" (0), not on "Beacon" (2), the current group's own start.
+  QCOMPARE(h.handler.navigateToNextLetter(/*forward=*/false), 0);
+  QCOMPARE(spy.count(), 1);
+  QCOMPARE(spy.takeFirst().at(0).toInt(), 0);
 }
 
 void TestAlphabeticNavigationHandler::allSameLetterNavigatesNowhere() {
