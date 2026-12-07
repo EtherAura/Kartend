@@ -66,6 +66,8 @@ private slots:
   void outOfRangeIndexResetsToApplicationName();
   void subcollectionSuffixAgreesInNumber();
   void subcollectionSuffixCountsDirectChildrenOnly();
+  void subcollectionSuffixExactTitle_data();
+  void subcollectionSuffixExactTitle();
   void itemCountAgreesInNumber_data();
   void itemCountAgreesInNumber();
 };
@@ -190,6 +192,46 @@ void TestTitleCountsHelpers::subcollectionSuffixCountsDirectChildrenOnly() {
 
   TitleCountsHelpers::refreshTitleCounts(&host, ctx, collections, 2, nullptr);
   QCOMPARE(host.windowTitle(), QStringLiteral("Clips"));
+}
+
+// Kartend-g2n29: the substring checks above leave the separator and the
+// zero-children case unpinned. These rows compare the whole title for a
+// standalone root "Films" with 0, 1 and 3 direct children and no session
+// manager (so no count is rendered). The zero row's exact "Films" also rules
+// out any " — " separator or "subcollection" noun. MockDatabaseManager only
+// satisfies the helper's DatabaseManager guard; no SQL is involved.
+void TestTitleCountsHelpers::subcollectionSuffixExactTitle_data() {
+  QTest::addColumn<int>("children");
+  QTest::addColumn<QString>("expected");
+
+  QTest::newRow("zero") << 0 << QStringLiteral("Films");
+  QTest::newRow("one") << 1 << QStringLiteral("Films — 1 subcollection");
+  QTest::newRow("three") << 3 << QStringLiteral("Films — 3 subcollections");
+}
+
+void TestTitleCountsHelpers::subcollectionSuffixExactTitle() {
+  QFETCH(int, children);
+  QFETCH(QString, expected);
+
+  KartendTest::MockDatabaseManager db;
+  ApplicationContext ctx;
+  ctx.managers.databaseManager = &db;
+
+  CollectionConfig root;
+  root.name = QStringLiteral("Films");
+  QList<CollectionConfig> collections{root};
+  for (int i = 0; i < children; ++i) {
+    CollectionConfig child;
+    child.name = QStringLiteral("Child %1").arg(i + 1);
+    child.parentCollectionIndex = 0;
+    child.isSubcollection = true;
+    collections.append(child);
+  }
+
+  QWidget host;
+  host.setWindowTitle(QStringLiteral("stale"));
+  TitleCountsHelpers::refreshTitleCounts(&host, ctx, collections, 0, nullptr);
+  QCOMPARE(host.windowTitle(), expected);
 }
 
 // The other half of the same report, confirmed by the reporter: a freshly
