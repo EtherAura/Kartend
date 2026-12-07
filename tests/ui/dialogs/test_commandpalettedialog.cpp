@@ -22,6 +22,7 @@ private slots:
   void queryDropsNonMatchesAndRanksBetterMatchesFirst();
   void typedQueryKeepsCallerOrderForEqualScores();
   void categoryPrefixedRenderingAndBareLabels();
+  void queryNarrowsAcrossCategoryAndLabel();
   void enterAcceptsThenRunsSelectedCommand();
   void arrowKeysMoveListSelectionFromSearchField();
   void enterWithNoMatchesIsANoOp();
@@ -119,6 +120,26 @@ void TestCommandPaletteDialog::categoryPrefixedRenderingAndBareLabels() {
   edit->setText(QStringLiteral("collection"));
   QCOMPARE(list->count(), 1);
   QCOMPARE(list->item(0)->text(), QStringLiteral("[Collection] Movies"));
+}
+
+void TestCommandPaletteDialog::queryNarrowsAcrossCategoryAndLabel() {
+  // Kartend-fggsg: the Toolbar and Menus guide promises that typing
+  // "view fullscreen" narrows the list. That only holds because the matcher
+  // sees "Category: Label", so one query can span both sides. A same-category
+  // command without the label word and an other-category command with it must
+  // both drop out.
+  CommandPaletteDialog dlg;
+  dlg.setCommands({cmd(QStringLiteral("View"), QStringLiteral("Toggle fullscreen")),
+                   cmd(QStringLiteral("View"), QStringLiteral("Zoom in")),
+                   cmd(QStringLiteral("Help"), QStringLiteral("Fullscreen tips"))});
+  auto *edit = dlg.findChild<QLineEdit *>();
+  auto *list = dlg.findChild<QListWidget *>();
+  QVERIFY(edit && list);
+  QCOMPARE(list->count(), 3);
+
+  edit->setText(QStringLiteral("view fullscreen"));
+  QCOMPARE(list->count(), 1);
+  QCOMPARE(list->item(0)->text(), QStringLiteral("[View] Toggle fullscreen"));
 }
 
 void TestCommandPaletteDialog::enterAcceptsThenRunsSelectedCommand() {
