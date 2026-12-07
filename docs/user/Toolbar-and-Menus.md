@@ -196,9 +196,9 @@ navigating menus.
 │ ┌──────────────────────────────────────────────────────┐   │
 │ │ scrap                                                │   │
 │ └──────────────────────────────────────────────────────┘   │
-│  File      Scraper…                                        │
-│  Help      Scraper Credentials…                            │
-│  Help      Scraper Providers…                              │
+│  [File] Scraper…                                           │
+│  [Help] Scraper Credentials…                               │
+│  [Help] Scraper Providers…                                 │
 └────────────────────────────────────────────────────────────┘
 ```
 
