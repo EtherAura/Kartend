@@ -97,6 +97,7 @@ class TestAlphabeticNavigationHandler : public QObject {
 private slots:
   void forwardJumpsToNextDifferentLetter();
   void forwardWrapsPastEndToBeginning();
+  void forwardWrapSkipsSameInitialAtStart();
   void backwardJumpsToStartOfPreviousGroup();
   void backwardWrapsToLastGroupStart();
   void backwardFromMidGroupSkipsOwnGroupStart();
@@ -127,6 +128,19 @@ void TestAlphabeticNavigationHandler::forwardWrapsPastEndToBeginning() {
              QStringLiteral("Cliff")});
   h.selection.index = 3;                             // inside the trailing "C" group
   QCOMPARE(h.handler.navigateToNextLetter(true), 0); // wraps to the "B" group
+}
+
+void TestAlphabeticNavigationHandler::forwardWrapSkipsSameInitialAtStart() {
+  // Kartend-z8n8q: the forward wrap scan must skip leading items that share
+  // the current initial, not stop on the first item after wrapping.
+  Harness h({QStringLiteral("Alpha"), QStringLiteral("Beacon"), QStringLiteral("Anchor")});
+  h.selection.index = 2; // "Anchor", last item, so the scan wraps immediately
+  QSignalSpy spy(&h.handler, &AlphabeticNavigationHandler::requestSelection);
+
+  // Wraps past "Alpha" (0, same 'A' initial) and lands on "Beacon" (1).
+  QCOMPARE(h.handler.navigateToNextLetter(true), 1);
+  QCOMPARE(spy.count(), 1);
+  QCOMPARE(spy.takeFirst().at(0).toInt(), 1);
 }
 
 void TestAlphabeticNavigationHandler::backwardJumpsToStartOfPreviousGroup() {
