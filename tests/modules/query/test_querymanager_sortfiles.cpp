@@ -56,6 +56,10 @@
 //     The load pipeline passes both maps; Date modes read only the mtime map
 //     and Size modes only the size map. The two maps order the paths
 //     differently from each other and from the names.
+//
+//   sizeSortOrdersLargeSizes (Kartend-yymmc)
+//     Disc-image sizes around the 2 GiB and 4 GiB boundaries order by their
+//     full 64-bit value; narrowing the key to uint32 reorders them.
 
 #include <algorithm>
 
@@ -91,6 +95,7 @@ private slots:
   void sizeDescendingBreaksTiesByName();
   void sizeAscendingBreaksTiesByName();
   void sortUsesOnlyItsOwnMapWhenBothSupplied();
+  void sizeSortOrdersLargeSizes();
 
 private:
   // Absolute paths for @p names under a subdirectory of m_dir that is never
@@ -523,6 +528,38 @@ void TestQueryManagerSortFiles::sortUsesOnlyItsOwnMapWhenBothSupplied() {
   files = paths;
   sortFiles(files, SortMode::SizeDescending, &mtimes, &sizes);
   QCOMPARE(files, (QStringList{alpha, charlie, bravo}));
+}
+
+void TestQueryManagerSortFiles::sizeSortOrdersLargeSizes() {
+  // Kartend-yymmc: real disc images exceed 2 GiB and 4 GiB. Names run opposite
+  // to size order and the input is in neither order. Truncating the key to
+  // uint32 makes bravo 0 and alpha 705032704, which reorders the result.
+  const QStringList paths = namePaths({
+      QStringLiteral("alpha.iso"),
+      QStringLiteral("bravo.iso"),
+      QStringLiteral("charlie.iso"),
+      QStringLiteral("delta.iso"),
+  });
+  const QString &alpha = paths[0];
+  const QString &bravo = paths[1];
+  const QString &charlie = paths[2];
+  const QString &delta = paths[3];
+
+  QHash<QString, qint64> sizes;
+  sizes[alpha] = Q_INT64_C(5000000000);
+  sizes[bravo] = Q_INT64_C(4294967296);
+  sizes[charlie] = Q_INT64_C(4294967295);
+  sizes[delta] = Q_INT64_C(2147483648);
+
+  const QStringList input{delta, alpha, charlie, bravo};
+
+  QStringList files = input;
+  sortFiles(files, SortMode::SizeAscending, nullptr, &sizes);
+  QCOMPARE(files, (QStringList{delta, charlie, bravo, alpha}));
+
+  files = input;
+  sortFiles(files, SortMode::SizeDescending, nullptr, &sizes);
+  QCOMPARE(files, (QStringList{alpha, bravo, charlie, delta}));
 }
 
 QTEST_GUILESS_MAIN(TestQueryManagerSortFiles)
