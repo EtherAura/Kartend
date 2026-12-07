@@ -47,6 +47,10 @@
 //
 //   sizeDescendingBreaksTiesByName (Kartend-cfdac)
 //     Equal sizes, largest first, fall back to descending name order.
+//
+//   sizeAscendingBreaksTiesByName (Kartend-r6597)
+//     Equal sizes, smallest first, fall back to priority bucket then
+//     ascending name order.
 
 #include <algorithm>
 
@@ -80,6 +84,7 @@ private slots:
   void nameSortIsCaseInsensitive();
   void dateSortBreaksTiesByName();
   void sizeDescendingBreaksTiesByName();
+  void sizeAscendingBreaksTiesByName();
 
 private:
   // Absolute paths for @p names under a subdirectory of m_dir that is never
@@ -439,6 +444,38 @@ void TestQueryManagerSortFiles::sizeDescendingBreaksTiesByName() {
   QStringList files = paths;
   sortFiles(files, SortMode::SizeDescending, nullptr, &sizes);
   QCOMPARE(files, (QStringList{big, zebra, mango, apple, tiny}));
+}
+
+void TestQueryManagerSortFiles::sizeAscendingBreaksTiesByName() {
+  // Kartend-r6597: the four 500-byte items span three priority buckets and
+  // arrive in neither name order, so only the bucket-then-ascending-name
+  // tie-break yields [Beta], 1 Two, apple, Zebra. The untied names sort
+  // opposite to their sizes, so size must win first.
+  const QStringList paths = namePaths({
+      QStringLiteral("Zebra.zip"),
+      QStringLiteral("1 Two.zip"),
+      QStringLiteral("apple.zip"),
+      QStringLiteral("[Beta].zip"),
+      QStringLiteral("zzz Smallest.zip"),
+      QStringLiteral("aaa Largest.zip"),
+  });
+  const QString &zebra = paths[0];
+  const QString &oneTwo = paths[1];
+  const QString &apple = paths[2];
+  const QString &beta = paths[3];
+  const QString &smallest = paths[4];
+  const QString &largest = paths[5];
+
+  QHash<QString, qint64> sizes;
+  for (const QString &p : {zebra, oneTwo, apple, beta}) {
+    sizes[p] = 500;
+  }
+  sizes[smallest] = 100;
+  sizes[largest] = 900;
+
+  QStringList files = paths;
+  sortFiles(files, SortMode::SizeAscending, nullptr, &sizes);
+  QCOMPARE(files, (QStringList{smallest, beta, oneTwo, apple, zebra, largest}));
 }
 
 QTEST_GUILESS_MAIN(TestQueryManagerSortFiles)
