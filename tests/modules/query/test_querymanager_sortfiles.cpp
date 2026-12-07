@@ -51,6 +51,11 @@
 //   sizeAscendingBreaksTiesByName (Kartend-r6597)
 //     Equal sizes, smallest first, fall back to priority bucket then
 //     ascending name order.
+//
+//   sortUsesOnlyItsOwnMapWhenBothSupplied (Kartend-gmsre)
+//     The load pipeline passes both maps; Date modes read only the mtime map
+//     and Size modes only the size map. The two maps order the paths
+//     differently from each other and from the names.
 
 #include <algorithm>
 
@@ -85,6 +90,7 @@ private slots:
   void dateSortBreaksTiesByName();
   void sizeDescendingBreaksTiesByName();
   void sizeAscendingBreaksTiesByName();
+  void sortUsesOnlyItsOwnMapWhenBothSupplied();
 
 private:
   // Absolute paths for @p names under a subdirectory of m_dir that is never
@@ -476,6 +482,47 @@ void TestQueryManagerSortFiles::sizeAscendingBreaksTiesByName() {
   QStringList files = paths;
   sortFiles(files, SortMode::SizeAscending, nullptr, &sizes);
   QCOMPARE(files, (QStringList{smallest, beta, oneTwo, apple, zebra, largest}));
+}
+
+void TestQueryManagerSortFiles::sortUsesOnlyItsOwnMapWhenBothSupplied() {
+  // Kartend-gmsre: buildSortMetadata fills both maps and the load pipeline
+  // passes both. Date order (alpha, charlie, bravo), size order (bravo,
+  // charlie, alpha) and name order (alpha, bravo, charlie) all differ, so
+  // reading the wrong map, or neither, gives a different result in every mode.
+  const QStringList paths = namePaths({
+      QStringLiteral("alpha.zip"),
+      QStringLiteral("bravo.zip"),
+      QStringLiteral("charlie.zip"),
+  });
+  const QString &alpha = paths[0];
+  const QString &bravo = paths[1];
+  const QString &charlie = paths[2];
+
+  QHash<QString, qint64> mtimes;
+  mtimes[alpha] = 1000;
+  mtimes[bravo] = 3000;
+  mtimes[charlie] = 2000;
+
+  QHash<QString, qint64> sizes;
+  sizes[alpha] = 300;
+  sizes[bravo] = 100;
+  sizes[charlie] = 200;
+
+  QStringList files = paths;
+  sortFiles(files, SortMode::DateAscending, &mtimes, &sizes);
+  QCOMPARE(files, (QStringList{alpha, charlie, bravo}));
+
+  files = paths;
+  sortFiles(files, SortMode::DateDescending, &mtimes, &sizes);
+  QCOMPARE(files, (QStringList{bravo, charlie, alpha}));
+
+  files = paths;
+  sortFiles(files, SortMode::SizeAscending, &mtimes, &sizes);
+  QCOMPARE(files, (QStringList{bravo, charlie, alpha}));
+
+  files = paths;
+  sortFiles(files, SortMode::SizeDescending, &mtimes, &sizes);
+  QCOMPARE(files, (QStringList{alpha, charlie, bravo}));
 }
 
 QTEST_GUILESS_MAIN(TestQueryManagerSortFiles)
