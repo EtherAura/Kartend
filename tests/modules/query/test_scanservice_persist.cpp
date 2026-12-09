@@ -198,6 +198,8 @@ private slots:
   void scanThenSave_persistsMatchingFiles();
   void recursiveScanAndSeed_ignoreDotDirectories();
   void mediaSeed_prunesDotSubtreesAndBoundsInspections();
+  void recursiveWalk_neverOpensDotSubtreesWhenExposed();
+  void recursiveWalk_scansButDoesNotDescendSymlinkedDirectories();
   void artworkSeed_preservesNativeDirectoryPolicy();
   void scanThenSave_matchesExtensionCaseInsensitively();
   void deleteThenRescan_prunesMissingFile();
@@ -346,6 +348,136 @@ void TestScanServicePersist::mediaSeed_prunesDotSubtreesAndBoundsInspections() {
               .isEmpty());
   QVERIFY(missing.opened.isEmpty());
   QVERIFY(missing.visited.isEmpty());
+}
+
+// Kartend-hnczr: the parallel walk must prune a dot directory before listing
+// it, independently of Qt's native hidden filter (which already hides dot
+// names on Linux and macOS but not on Windows). The probe adds QDir::Hidden so
+// .cache is listed here as it is on Windows, and records every directory the
+// walk opens.
+void TestScanServicePersist::recursiveWalk_neverOpensDotSubtreesWhenExposed() {
+  PersistFixture fx;
+  QVERIFY(fx.opened());
+
+  QTemporaryDir media;
+  QVERIFY(media.isValid());
+  // A dot-named root is the user's choice and is still scanned.
+  const QDir root(QDir(media.path()).filePath(QStringLiteral(".selected-root")));
+  QVERIFY(root.mkpath(QStringLiteral("eligible/deep.v2")));
+  QVERIFY(root.mkpath(QStringLiteral("eligible/.cache/inner")));
+  QVERIFY(root.mkpath(QStringLiteral(".cache/a/b")));
+  QVERIFY(writeFile(root.filePath(QStringLiteral("root.bin")), "root"));
+  QVERIFY(writeFile(root.filePath(QStringLiteral("eligible/eligible.bin")), "eligible"));
+  QVERIFY(writeFile(root.filePath(QStringLiteral("eligible/deep.v2/deep.bin")), "deep"));
+  QVERIFY(writeFile(root.filePath(QStringLiteral("eligible/.cache/inner/inner.bin")), "inner"));
+  QVERIFY(writeFile(root.filePath(QStringLiteral(".cache/cache.bin")), "cache"));
+  QVERIFY(writeFile(root.filePath(QStringLiteral(".cache/a/a.bin")), "a"));
+  QVERIFY(writeFile(root.filePath(QStringLiteral(".cache/a/b/b.bin")), "b"));
+
+  // The seam really exposes the dot folder to a listing on this platform.
+  QStringList exposed;
+  QDirIterator listing(root.absolutePath(), QDir::Dirs | QDir::NoDotAndDotDot | QDir::Hidden);
+  while (listing.hasNext()) {
+    exposed.append(QFileInfo(listing.next()).fileName());
+  }
+  QVERIFY(exposed.contains(QStringLiteral(".cache")));
+
+  QStringList opened;
+  ScanService::DirectoryWalkProbe probe;
+  probe.exposeHidden = true;
+  probe.directoryOpened = [&opened, &root](const QString &path) {
+    opened.append(root.relativeFilePath(path));
+  };
+  fx.service()->setDirectoryWalkProbeForTest(probe);
+
+  CollectionConfig cfg = makeConfig(root.absolutePath());
+  cfg.folderBrowsing.includeContentSubfolders = true;
+  QHash<QString, QDateTime> timestamps;
+  QString signature;
+  bool completed = false;
+  QStringList found = fx.service()->scanMediaDirectory(cfg, timestamps, &signature, &completed);
+  QVERIFY(completed);
+  found.sort();
+  QCOMPARE(found,
+           (QStringList{QStringLiteral("eligible/deep.v2/deep.bin"),
+                        QStringLiteral("eligible/eligible.bin"), QStringLiteral("root.bin")}));
+  QCOMPARE(samplePaths(signature), (QStringList{QString(), QStringLiteral("eligible"),
+                                                QStringLiteral("eligible/deep.v2")}));
+  // (a) + (b): one listing per eligible directory, none at or under a dot one.
+  const QStringList expectedOpened{QStringLiteral("."), QStringLiteral("eligible"),
+                                   QStringLiteral("eligible/deep.v2")};
+  QStringList firstWalk = opened;
+  firstWalk.sort();
+  QCOMPARE(firstWalk, expectedOpened);
+
+  // The streaming (staging) walk of a real rescan shares the same pruning.
+  opened.clear();
+  QVERIFY(fx.service()->ensureCollectionScanned(0, cfg));
+  QStringList secondWalk = opened;
+  secondWalk.sort();
+  QCOMPARE(secondWalk, expectedOpened);
+
+  // (c) nothing from .cache reaches the database.
+  QCOMPARE(itemCount(fx.db()), 3);
+  QCOMPARE(itemBaseNames(fx.db()),
+           (QSet<QString>{QStringLiteral("root.bin"), QStringLiteral("eligible.bin"),
+                          QStringLiteral("deep.bin")}));
+  QSqlQuery paths(fx.db());
+  QVERIFY(paths.exec(QStringLiteral("SELECT path FROM items")));
+  while (paths.next()) {
+    const QString rel = root.relativeFilePath(paths.value(0).toString());
+    QVERIFY2(!rel.startsWith(QLatin1Char('.')) && !rel.contains(QStringLiteral("/.")),
+             qPrintable(rel));
+  }
+  QSqlQuery collections(fx.db());
+  QVERIFY(collections.exec(QStringLiteral("SELECT COUNT(*) FROM collections")));
+  QVERIFY(collections.next());
+  QCOMPARE(collections.value(0).toInt(), 1);
+}
+
+// The explicit-stack walk keeps QDirIterator::Subdirectories' symlink policy:
+// a linked directory is scanned itself but never descended into, and a
+// dot-named link is pruned like any dot directory.
+void TestScanServicePersist::recursiveWalk_scansButDoesNotDescendSymlinkedDirectories() {
+#ifdef Q_OS_WIN
+  QSKIP("QFile::link creates .lnk shortcuts on Windows, not directory links");
+#else
+  PersistFixture fx;
+  QVERIFY(fx.opened());
+
+  QTemporaryDir media;
+  QVERIFY(media.isValid());
+  const QDir root(media.path());
+  QVERIFY(root.mkpath(QStringLiteral("real/sub")));
+  QVERIFY(writeFile(root.filePath(QStringLiteral("real/real.bin")), "real"));
+  QVERIFY(writeFile(root.filePath(QStringLiteral("real/sub/sub.bin")), "sub"));
+  QVERIFY(
+      QFile::link(root.filePath(QStringLiteral("real")), root.filePath(QStringLiteral("link"))));
+  QVERIFY(QFile::link(root.filePath(QStringLiteral("real")),
+                      root.filePath(QStringLiteral(".dotlink"))));
+
+  QStringList opened;
+  ScanService::DirectoryWalkProbe probe;
+  probe.exposeHidden = true;
+  probe.directoryOpened = [&opened, &root](const QString &path) {
+    opened.append(root.relativeFilePath(path));
+  };
+  fx.service()->setDirectoryWalkProbeForTest(probe);
+
+  CollectionConfig cfg = makeConfig(root.absolutePath());
+  cfg.folderBrowsing.includeContentSubfolders = true;
+  QHash<QString, QDateTime> timestamps;
+  QString signature;
+  bool completed = false;
+  QStringList found = fx.service()->scanMediaDirectory(cfg, timestamps, &signature, &completed);
+  QVERIFY(completed);
+  found.sort();
+  QCOMPARE(found, (QStringList{QStringLiteral("link/real.bin"), QStringLiteral("real/real.bin"),
+                               QStringLiteral("real/sub/sub.bin")}));
+  opened.sort();
+  QCOMPARE(opened,
+           (QStringList{QStringLiteral("."), QStringLiteral("real"), QStringLiteral("real/sub")}));
+#endif
 }
 
 void TestScanServicePersist::artworkSeed_preservesNativeDirectoryPolicy() {
