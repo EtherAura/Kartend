@@ -128,6 +128,18 @@ public:
   void ensureScannedForContext(const CollectionContext &context,
                                const QList<CollectionConfig> &allCollections);
 
+  /// Test-only seam for the recursive directory walk (walkDirectoriesParallel).
+  /// Defaults off and changes no production behaviour. @p exposeHidden adds
+  /// QDir::Hidden to the walk's per-directory listings, so a test on Linux or
+  /// macOS sees dot folders the way Windows does (Kartend-hnczr).
+  /// @p directoryOpened is called with every directory the walk lists, on the
+  /// thread that runs the scan (never on a pool worker).
+  struct DirectoryWalkProbe {
+    bool exposeHidden = false;
+    std::function<void(const QString &)> directoryOpened;
+  };
+  void setDirectoryWalkProbeForTest(DirectoryWalkProbe probe) { m_walkProbe = std::move(probe); }
+
 private:
   // Builds the QDir name-filter list ("*.ext") from a collection's extension
   // set. Empty extensions yield an empty filter list (i.e. match everything),
@@ -276,6 +288,10 @@ private:
   // scanned_items TEMP-table staging — borrows m_db by reference (see
   // scanneditemstable.h).
   ScannedItemsTable m_scannedItems{m_db};
+
+  // See setDirectoryWalkProbeForTest. Read only by walkDirectoriesParallel on
+  // the scanning thread.
+  DirectoryWalkProbe m_walkProbe;
 };
 
 #endif // SCANSERVICE_H

@@ -52,6 +52,7 @@
 #include <QVector>
 #include <QWaitCondition>
 #include <stdexcept>
+#include <vector>
 
 #include "collection/collectioncontext.h"
 #include "collection/hierarchyhelpers.h"
@@ -383,15 +384,37 @@ bool ScanService::walkDirectoriesParallel(
   // Always scan root.
   enqueue(rootPath);
 
-  QDirIterator dirIterator(rootPath, QDir::Dirs | QDir::NoDotAndDotDot,
-                           QDirIterator::Subdirectories);
+  // Depth-first walk over an explicit stack of non-recursive listings, so a
+  // dot directory is pruned before it is ever opened (Kartend-hnczr). Qt
+  // hides dot names natively only on Linux and macOS; on Windows a .cache
+  // folder without the Hidden attribute would otherwise be enumerated in full.
+  // The stack, the listings and the probe callback live on this (the calling)
+  // thread only; DirectoryScanTask workers see nothing but their own path.
+  QDir::Filters dirFilters = QDir::Dirs | QDir::NoDotAndDotDot;
+  if (m_walkProbe.exposeHidden) {
+    dirFilters |= QDir::Hidden;
+  }
+  std::vector<std::unique_ptr<QDirIterator>> dirStack;
+  auto openDirectory = [&](const QString &dirPath) {
+    dirStack.push_back(
+        std::make_unique<QDirIterator>(dirPath, dirFilters, QDirIterator::NoIteratorFlags));
+    if (m_walkProbe.directoryOpened) {
+      m_walkProbe.directoryOpened(dirPath);
+    }
+  };
+  openDirectory(rootPath);
 
   int directoriesEnqueued = 1; // root
   int directoryResultsConsumed = 0;
 
   while (!cancelFlag.load(std::memory_order_acquire)) {
     // Fill in-flight queue.
-    while (dirIterator.hasNext() && !cancelFlag.load(std::memory_order_acquire)) {
+    while (!dirStack.empty() && !cancelFlag.load(std::memory_order_acquire)) {
+      QDirIterator &listing = *dirStack.back();
+      if (!listing.hasNext()) {
+        dirStack.pop_back();
+        continue;
+      }
       int inFlight = 0;
       {
         QMutexLocker locker(&queue.mutex);
@@ -400,19 +423,23 @@ bool ScanService::walkDirectoriesParallel(
       if (inFlight >= maxInFlight) {
         break;
       }
-      dirIterator.next();
-      const QString dirPath = dirIterator.filePath();
-      const QString relPath = rootDir.relativeFilePath(dirPath);
-      // Qt's native hidden filter can expose dot directories on Windows.
-      // Check ancestors too, since the recursive iterator can enter them.
-      if (PathUtils::hasDotDirectoryComponent(relPath)) {
+      listing.next();
+      const QFileInfo info = listing.fileInfo();
+      if (PathUtils::hasDotDirectoryComponent(info.fileName())) {
         continue;
       }
+      const QString dirPath = listing.filePath();
+      const QString relPath = rootDir.relativeFilePath(dirPath);
       enqueue(dirPath);
-      const qint64 mtimeSec = dirIterator.fileInfo().lastModified().toSecsSinceEpoch();
+      const qint64 mtimeSec = info.lastModified().toSecsSinceEpoch();
       addDirSignatureSample(signatureSamples, DirSignatureSample{relPath, mtimeSec},
                             UIConstants::Database::DIR_SIGNATURE_SAMPLE_COUNT);
       ++directoriesEnqueued;
+      // Like QDirIterator::Subdirectories without FollowSymlinks: a linked
+      // directory is scanned itself but not descended into.
+      if (!info.isSymLink()) {
+        openDirectory(dirPath);
+      }
     }
 
     DirectoryScanResult result;
@@ -435,7 +462,7 @@ bool ScanService::walkDirectoriesParallel(
         (void)queue.handoffSeq.load(std::memory_order_acquire);
         queue.hasSpace.wakeOne();
         gotResult = true;
-      } else if (queue.inFlight == 0 && !dirIterator.hasNext()) {
+      } else if (queue.inFlight == 0 && dirStack.empty()) {
         done = true;
       }
     }
