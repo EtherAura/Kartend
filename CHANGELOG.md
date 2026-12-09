@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.27] - 2026-12-09
+
 ### Fixed
 
 - The Artwork column header keeps its icon when sorting by another column and shows the sort
@@ -313,7 +315,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Releases 0.0.1 through 0.0.20 are archived in
 [docs/changelogs/v0.0.x.md](docs/changelogs/v0.0.x.md).
 
-[Unreleased]: https://github.com/EtherAura/Kartend/compare/v0.0.26...HEAD
+[Unreleased]: https://github.com/EtherAura/Kartend/compare/v0.0.27...HEAD
+[0.0.27]: https://github.com/EtherAura/Kartend/compare/v0.0.26...v0.0.27
 [0.0.26]: https://github.com/EtherAura/Kartend/compare/v0.0.25...v0.0.26
 [0.0.25]: https://github.com/EtherAura/Kartend/compare/v0.0.24...v0.0.25
 [0.0.24]: https://github.com/EtherAura/Kartend/compare/v0.0.23...v0.0.24
