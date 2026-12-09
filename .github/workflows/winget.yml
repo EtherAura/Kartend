@@ -35,7 +35,13 @@ name: Winget Submission
 #      the fork-sync step below fast-forwards the fork across upstream's
 #      .github/workflows changes, which the API refuses for a token
 #      without the workflow scope).
-#   3. Add the PAT as a repository secret named `WINGET_PAT`.
+#   3. Add the PAT as a secret named `WINGET_PAT` of the `release`
+#      environment (Settings → Environments → release), not of the
+#      repository. The job below names that environment, and the
+#      environment's deployment rule admits only `main` (where a
+#      workflow_run event runs this workflow) and `v*` tags, so the token
+#      reaches this job alone: never a pull request's checks or any other
+#      branch's workflow, whatever they are changed to.
 #
 # Until WINGET_PAT is set, this workflow is a no-op — the gating step
 # emits a warning and exits 0. So the workflow can land in main before
@@ -76,6 +82,8 @@ permissions:
 jobs:
   publish-winget:
     runs-on: windows-latest
+    # WINGET_PAT is a secret of this environment only (setup step 3 above).
+    environment: release
     # For the release path, two gates: Release must have actually succeeded,
     # and the triggering run must have been on a tag (head_branch is the tag
     # name for tag-pushed runs, e.g. "v0.0.10"). main-branch pushes also
