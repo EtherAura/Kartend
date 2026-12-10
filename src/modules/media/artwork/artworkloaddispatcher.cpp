@@ -107,7 +107,7 @@ namespace {
 // (a window nudge, a sidebar toggle) recomposes from the cached image instead
 // of forcing a re-decode of the whole viewport.
 constexpr qreal kDecodeHeadroom = 1.25;
-// Never decode below this: a pathological layout reporting a few logical
+// Minimum when the scaled box allows it: a layout reporting a few logical
 // pixels shouldn't poison the path-keyed cache with a thumbnail-sized entry.
 constexpr int kMinDecodePx = 128;
 // Slack before an oversized cache hit is worth rescaling. Entries written by
@@ -133,7 +133,7 @@ auto artworkDecodePx(const QSize &targetLabelSize, qreal dpr) -> int {
   }
   const int longestEdge = std::max(targetLabelSize.width(), targetLabelSize.height());
   const int wanted = qRound(longestEdge * dpr * kDecodeHeadroom);
-  return std::clamp(wanted, kMinDecodePx, boxPx);
+  return std::clamp(wanted, std::min(kMinDecodePx, boxPx), boxPx);
 }
 
 // Decode-at-target-size: avoids loading full-resolution artwork unnecessarily,
