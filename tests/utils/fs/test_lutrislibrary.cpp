@@ -1,5 +1,7 @@
 // LutrisLibrary reads against a real on-disk SQLite pga.db staged per test
 // (no DB mocking, per CONTRIBUTING) plus banner/coverart file lookups.
+#include <algorithm>
+
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -21,8 +23,20 @@ private slots:
   void artworkPrefersCoverart();
   void traversingSlugYieldsNoArtwork();
   void readsLutris0522Profile();
+  void readsGamesFromNewLutrisSources();
 
 private:
+  /// The games table of a fresh Lutris 0.5.22 profile (no `hidden` column).
+  static QString lutris0522GamesSchema() {
+    return QStringLiteral(
+        "CREATE TABLE games (id INTEGER PRIMARY KEY, name TEXT, sortname TEXT, slug TEXT, "
+        "installer_slug TEXT, parent_slug TEXT, platform TEXT, runner TEXT, executable TEXT, "
+        "directory TEXT, updated DATETIME, lastplayed INTEGER, installed INTEGER, "
+        "installed_at INTEGER, year INTEGER, configpath TEXT, has_custom_banner INTEGER, "
+        "has_custom_icon INTEGER, has_custom_coverart_big INTEGER, playtime REAL, "
+        "service TEXT, service_id TEXT, discord_id TEXT)");
+  }
+
   QTemporaryDir m_dir;
   int m_dbCounter = 0;
 
@@ -184,13 +198,7 @@ void TestLutrisLibrary::readsLutris0522Profile() {
     ok = db.open();
     if (ok) {
       QSqlQuery query(db);
-      ok = query.exec(QStringLiteral(
-          "CREATE TABLE games (id INTEGER PRIMARY KEY, name TEXT, sortname TEXT, slug TEXT, "
-          "installer_slug TEXT, parent_slug TEXT, platform TEXT, runner TEXT, executable TEXT, "
-          "directory TEXT, updated DATETIME, lastplayed INTEGER, installed INTEGER, "
-          "installed_at INTEGER, year INTEGER, configpath TEXT, has_custom_banner INTEGER, "
-          "has_custom_icon INTEGER, has_custom_coverart_big INTEGER, playtime REAL, "
-          "service TEXT, service_id TEXT, discord_id TEXT)"));
+      ok = query.exec(lutris0522GamesSchema());
       const auto insert = [&query, &ok](const QString &name, const QString &slug,
                                         const QString &runner, int installed, int customBanner,
                                         int customCover) {
@@ -279,6 +287,119 @@ void TestLutrisLibrary::readsLutris0522Profile() {
       QFileInfo(dataDir + QStringLiteral("/banners/custom-cover-game.png")).canonicalFilePath());
   QVERIFY(!custom.cover.isEmpty());
   QVERIFY(!custom.banner.isEmpty());
+}
+
+// Kartend-8n6id follow-up: a newer Lutris may add game sources (GameJolt,
+// DLsite, Playtron) and GOG depot installs with DLC, so pga.db rows can carry
+// service and runner values Kartend has never seen. This pins Kartend's
+// behaviour on the 0.5.22 schema with such rows: the service column must not
+// matter, the runner string is passed through verbatim, and media is still
+// found by slug. Nothing here is a claim about a specific Lutris release.
+void TestLutrisLibrary::readsGamesFromNewLutrisSources() {
+  const QString dataDir = m_dir.filePath(QStringLiteral("lutris-new-sources"));
+  QVERIFY(QDir().mkpath(dataDir + QStringLiteral("/coverart")));
+  QVERIFY(QDir().mkpath(dataDir + QStringLiteral("/banners")));
+
+  struct Row {
+    QString name;
+    QString slug;
+    QString runner;
+    QString service;
+    QString serviceId;
+    int installed;
+    int customMedia;
+  };
+  const QList<Row> rows = {
+      {QStringLiteral("GameJolt Platformer"), QStringLiteral("gamejolt-platformer"),
+       QStringLiteral("linux"), QStringLiteral("gamejolt"), QStringLiteral("123456"), 1, 0},
+      // Custom cover and banner saved as PNG.
+      {QStringLiteral("DLsite Visual Novel"), QStringLiteral("dlsite-visual-novel"),
+       QStringLiteral("wine"), QStringLiteral("dlsite"), QStringLiteral("RJ01234567"), 1, 1},
+      // A runner string Kartend has never seen.
+      {QStringLiteral("Playtron Racer"), QStringLiteral("playtron-racer"),
+       QStringLiteral("ge-proton (umu) 10-25"), QStringLiteral("playtron"),
+       QStringLiteral("pt-7f3c"), 1, 0},
+      // Stands for a GOG depot install with DLC.
+      {QStringLiteral("GOG Depot Game"), QStringLiteral("gog-depot-game"), QStringLiteral("wine"),
+       QStringLiteral("gog"), QStringLiteral("1207658924"), 1, 0},
+      // Uninstalled row from a new source, with media on disk, whose slug
+      // contains an installed game's slug: must be omitted.
+      {QStringLiteral("GameJolt Platformer Demo"), QStringLiteral("gamejolt-platformer-demo"),
+       QStringLiteral("linux"), QStringLiteral("gamejolt"), QStringLiteral("654321"), 0, 0},
+  };
+
+  const QString connection = QStringLiteral("test_pga_new_sources");
+  bool ok = true;
+  {
+    QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);
+    db.setDatabaseName(dataDir + QStringLiteral("/pga.db"));
+    ok = db.open();
+    if (ok) {
+      QSqlQuery query(db);
+      ok = query.exec(lutris0522GamesSchema());
+      for (const Row &row : rows) {
+        query.prepare(QStringLiteral(
+            "INSERT INTO games (name, sortname, slug, installer_slug, platform, runner, "
+            "directory, updated, lastplayed, installed, installed_at, year, configpath, "
+            "has_custom_banner, has_custom_icon, has_custom_coverart_big, playtime, service, "
+            "service_id) VALUES (?, '', ?, ?, 'Linux', ?, ?, '2026-12-01 00:00:00', 0, ?, "
+            "1764547200, 2024, ?, ?, 0, ?, 2.0, ?, ?)"));
+        query.addBindValue(row.name);
+        query.addBindValue(row.slug);
+        query.addBindValue(row.slug + QStringLiteral("-") + row.service);
+        query.addBindValue(row.runner);
+        query.addBindValue(QStringLiteral("/games/") + row.slug);
+        query.addBindValue(row.installed);
+        query.addBindValue(row.slug + QStringLiteral("-1764547200"));
+        query.addBindValue(row.customMedia);
+        query.addBindValue(row.customMedia);
+        query.addBindValue(row.service);
+        query.addBindValue(row.serviceId);
+        ok = ok && query.exec();
+      }
+      db.close();
+    }
+  }
+  QSqlDatabase::removeDatabase(connection);
+  QVERIFY(ok);
+
+  const auto touch = [](const QString &path) {
+    QFile f(path);
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write("img");
+  };
+  for (const Row &row : rows) {
+    const QString ext = row.customMedia == 1 ? QStringLiteral(".png") : QStringLiteral(".jpg");
+    touch(dataDir + QStringLiteral("/coverart/") + row.slug + ext);
+    touch(dataDir + QStringLiteral("/banners/") + row.slug + ext);
+  }
+
+  const auto result = LutrisLibrary::installedGames(dataDir);
+  QVERIFY(!result.isError());
+  const QList<LutrisLibrary::Game> games = result.value();
+  QCOMPARE(games.size(), 4);
+
+  for (const Row &row : rows) {
+    const auto found = std::find_if(games.cbegin(), games.cend(),
+                                    [&row](const auto &game) { return game.slug == row.slug; });
+    if (row.installed != 1) {
+      QVERIFY2(found == games.cend(), qPrintable(row.slug));
+      continue;
+    }
+    QVERIFY2(found != games.cend(), qPrintable(row.slug));
+    QCOMPARE(found->name, row.name);
+    QCOMPARE(found->runner, row.runner);
+
+    const QString ext = row.customMedia == 1 ? QStringLiteral(".png") : QStringLiteral(".jpg");
+    const LutrisLibrary::Artwork art = LutrisLibrary::artworkFor(dataDir, found->slug);
+    QVERIFY2(!art.cover.isEmpty(), qPrintable(row.slug));
+    QVERIFY2(!art.banner.isEmpty(), qPrintable(row.slug));
+    QCOMPARE(
+        QFileInfo(art.cover).canonicalFilePath(),
+        QFileInfo(dataDir + QStringLiteral("/coverart/") + row.slug + ext).canonicalFilePath());
+    QCOMPARE(QFileInfo(art.banner).canonicalFilePath(),
+             QFileInfo(dataDir + QStringLiteral("/banners/") + row.slug + ext).canonicalFilePath());
+  }
 }
 
 QTEST_MAIN(TestLutrisLibrary)
