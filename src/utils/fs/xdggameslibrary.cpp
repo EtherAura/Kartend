@@ -22,7 +22,8 @@ bool tryExecResolves(const QString &tryExec) {
     return true; // no claim made
   }
   if (tryExec.contains(QLatin1Char('/'))) {
-    return QFileInfo(tryExec).isExecutable();
+    const QFileInfo target(tryExec);
+    return target.isFile() && target.isExecutable();
   }
   return !QStandardPaths::findExecutable(tryExec).isEmpty();
 }

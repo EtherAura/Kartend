@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Desktop shortcuts that point to a folder instead of a program no longer appear in the installed games list.
+
 ## [0.0.28] - 2026-12-10
 
 ### Changed
