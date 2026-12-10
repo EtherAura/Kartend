@@ -183,11 +183,15 @@ void BatchScrapeRunner::onMediaWriteFinished(const std::shared_ptr<ItemState> &s
 
   // Queued cross-thread invocation. The worker handles the load → merge → save
   // against its own connection and queues writeCompleted back to the (main)
-  // thread.
+  // thread. On a successful save it also drops this provider's not-found
+  // stamp for the item on the same connection (Kartend-bb8df): the provider id
+  // is the same value finishNotFound passes to recordNoEntry.
+  const QString providerId = m_provider ? m_provider->id() : QString();
   QMetaObject::invokeMethod(m_writeWorker, "performWrite", Qt::QueuedConnection,
                             Q_ARG(quint64, requestId), Q_ARG(QString, m_collectionUuid),
                             Q_ARG(QString, state->path), Q_ARG(Scraper::ScrapedItem, effective),
-                            Q_ARG(Scraper::NonStandardArtworkList, writeRes.nonStandardArtwork));
+                            Q_ARG(Scraper::NonStandardArtworkList, writeRes.nonStandardArtwork),
+                            Q_ARG(QString, providerId));
 }
 
 void BatchScrapeRunner::finishNotFound(const QString &itemPath,
