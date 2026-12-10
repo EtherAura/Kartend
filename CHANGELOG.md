@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Heroic games from stores Kartend does not support yet, such as Steam or itch.io in newer
+  Heroic versions, are now skipped instead of imported with a launch link that may not work.
+
 ## [0.0.27] - 2026-12-09
 
 ### Fixed
