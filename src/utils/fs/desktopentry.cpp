@@ -18,6 +18,40 @@ namespace {
 /// whole thing in one QString. A real entry is a couple of KB; the freedesktop
 /// spec sets no limit, so pick one far above any genuine file.
 constexpr qint64 kMaxDesktopEntryBytes = 1LL * 1024 * 1024;
+
+auto decodeName(const QString &value) -> QString {
+  QString name;
+  name.reserve(value.size());
+  for (qsizetype i = 0; i < value.size(); ++i) {
+    const QChar character = value.at(i);
+    if (character != QLatin1Char('\\') || i + 1 == value.size()) {
+      name.append(character);
+      continue;
+    }
+    switch (value.at(i + 1).unicode()) {
+    case 's':
+      name.append(QLatin1Char(' '));
+      break;
+    case 'n':
+      name.append(QLatin1Char('\n'));
+      break;
+    case 't':
+      name.append(QLatin1Char('\t'));
+      break;
+    case 'r':
+      name.append(QLatin1Char('\r'));
+      break;
+    case '\\':
+      name.append(character);
+      break;
+    default:
+      name.append(character);
+      continue;
+    }
+    ++i;
+  }
+  return name;
+}
 } // namespace
 
 auto parse(const QString &filePath) -> Entry {
@@ -50,7 +84,7 @@ auto parse(const QString &filePath) -> Entry {
     const QString key = line.left(eq).trimmed();
     const QString value = line.mid(eq + 1).trimmed();
     if (key == QLatin1String("Name")) {
-      entry.name = value;
+      entry.name = decodeName(value);
     } else if (key == QLatin1String("Icon")) {
       entry.icon = value;
     } else if (key == QLatin1String("Exec")) {
