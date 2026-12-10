@@ -53,6 +53,7 @@
 #include "settingsmanager.h"
 #include "settingsutils.h"
 #include "timerutils.h"
+#include "uiconstants/gamepad.h"
 #include "uiconstants/timing.h"
 #include <QAbstractButton>
 #include <QAbstractScrollArea>
@@ -798,15 +799,20 @@ bool InteractionManager::routeSectionInput(int dx, int dy) {
     // A focused tree keeps its own list on the vertical axis.
     sendKeyToFocusedWidget(dy < 0 ? Qt::Key_Up : Qt::Key_Down);
     // …and highlighting IS choosing (user request 2026-08-18): the
-    // collection switches on its own shortly after the highlight settles,
+    // collection switches on its own once the highlight has rested,
     // instead of making the user leave the chord and press confirm. The
-    // debounce is what makes that affordable — skimming ten rows loads one
-    // collection, not ten. Return goes through the tree's own activation
-    // path, the same one a mouse click uses.
+    // highlight itself moves immediately (the key above); only the view
+    // waits. start() on the running single-shot timer restarts the
+    // cooldown, so moving from A across B and C to D views D only
+    // (Kartend-edaes; the value and the stick timing it rests on are
+    // explained at kTreeActivateCooldownMs). Return goes through the
+    // tree's own activation path, the same one a mouse click uses.
+    static_assert(kTreeActivateCooldownMs > UIConstants::Gamepad::RIGHT_STICK_STEP_GAP_MS,
+                  "the tree cooldown must outlast the gap between deliberate stick steps");
     if (!m_treeActivateTimer) {
       m_treeActivateTimer = new QTimer(this);
       m_treeActivateTimer->setSingleShot(true);
-      m_treeActivateTimer->setInterval(260);
+      m_treeActivateTimer->setInterval(kTreeActivateCooldownMs);
       connect(m_treeActivateTimer, &QTimer::timeout, this, [this]() {
         if (currentFocusSection().kind != FocusSection::Tree) {
           return;
@@ -901,6 +907,12 @@ bool InteractionManager::activateFocusedSection() {
   case FocusSection::Grid:
     return false; // the grid keeps its launch behaviour
   case FocusSection::Tree:
+    // Confirm opens the highlighted row now; a stick cooldown still
+    // pending for that same row would open it a second time when it ran
+    // out (Kartend-edaes), so it is spent here.
+    if (m_treeActivateTimer) {
+      m_treeActivateTimer->stop();
+    }
     sendKeyToFocusedWidget(Qt::Key_Return);
     return true;
   case FocusSection::Toolbar:

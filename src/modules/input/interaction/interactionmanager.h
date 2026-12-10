@@ -182,6 +182,20 @@ public:
   /// request 2026-08-24), unless the pane ring is mid-walk. Returns
   /// true when the input was consumed by a section. Public for the tests.
   bool routeSectionInput(int dx, int dy);
+  /// Cooldown before a right-stick move in the collection tree switches the
+  /// viewed collection (Kartend-edaes). Every move restarts it, so the
+  /// collection commits only once the highlight has rested this long.
+  /// The right stick does not auto-repeat into the tree: it sends one move
+  /// per deflection, read at the 16 ms gamepad poll, so the pace is the
+  /// user's own flick-and-recentre cycle. Quick deliberate steps arrive up
+  /// to UIConstants::Gamepad::RIGHT_STICK_STEP_GAP_MS (450 ms) apart; the
+  /// old 260 ms debounce sat inside that gap and viewed every collection
+  /// passed through. 700 ms clears it by 250 ms, and a single move followed
+  /// by a rest still switches on its own, under a second later.
+  static constexpr int kTreeActivateCooldownMs = 700;
+  /// The cooldown timer itself, or null before the first tree move. Public
+  /// for the tests, which check its interval and fire it deterministically.
+  [[nodiscard]] QTimer *treeActivateTimer() const { return m_treeActivateTimer; }
   /// The fullscreen artwork overlay, when one is up (either the grid's or
   /// the details pane's — both live under the window). Expand mode owns
   /// the gamepad while visible: Back dismisses it, directions cycle
@@ -511,10 +525,11 @@ private:
   /// Cleared the moment the d-pad/left stick pulls focus back to the grid,
   /// so A never opens artwork when the user is browsing the library.
   bool m_paneSelectionActive = false;
-  /// Debounce for tree-row auto-activation (user request 2026-08-18:
+  /// Cooldown for tree-row auto-activation (user request 2026-08-18:
   /// highlighting a collection with the stick should switch to it, with no
-  /// second button press). Short enough to feel immediate, long enough
-  /// that skimming past ten rows does not load ten collections.
+  /// second button press). Single-shot, kTreeActivateCooldownMs, restarted
+  /// by every stick move, so stepping across rows views only the one the
+  /// highlight rests on.
   QTimer *m_treeActivateTimer = nullptr;
 
   /// The pane's drivable targets, ordered as they appear: individual
