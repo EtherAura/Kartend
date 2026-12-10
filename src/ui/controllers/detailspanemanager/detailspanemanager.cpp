@@ -421,8 +421,25 @@ DetailsPane::CollectionSummary DetailsPaneManager::buildCollectionSummary(int co
                     {EntityMetadataStore::kFieldPredecessor, tr("Predecessor"), false},
                     {EntityMetadataStore::kFieldSuccessor, tr("Successor"), false}};
       }
+      // Kartend-5b5r1: a CPU-only Wikidata scrape saves to the collection's
+      // own row, which loadForCollection passes over for a richer platform
+      // row. When the chosen row is not collection-typed, read the spec
+      // fields it lacks from the collection row (read-only; nothing copied).
+      QHash<QString, QString> collectionRowSpecs;
+      if (!registry.isEmpty() &&
+          entity.entityType != QLatin1String(EntityMetadataStore::kTypeCollection)) {
+        const EntityMetadataStore::EntityMetadata collectionRow =
+            db->loadCollectionEntityMetadata(uuid);
+        if (collectionRow.entityType == QLatin1String(EntityMetadataStore::kTypeCollection)) {
+          for (const auto &pair :
+               ItemMetadataStore::parseCustomFields(collectionRow.customFields)) {
+            collectionRowSpecs[pair.first] = pair.second;
+          }
+        }
+      }
       for (const SpecField &field : registry) {
         QString value = byKey.value(QLatin1String(field.key));
+        if (value.isEmpty()) value = collectionRowSpecs.value(QLatin1String(field.key));
         if (value.isEmpty()) continue;
         if (field.number) {
           bool ok = false;

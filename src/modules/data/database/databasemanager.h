@@ -130,6 +130,8 @@ public:
                      const QString &collectionUuid) const override;
   [[nodiscard]] EntityMetadataStore::EntityMetadata
   loadEntityMetadataForCollection(const QString &collectionUuid) const override;
+  [[nodiscard]] EntityMetadataStore::EntityMetadata
+  loadCollectionEntityMetadata(const QString &collectionUuid) const override;
 
   /// Loads every artwork row stored for (collectionUuid, path) using the
   /// main-thread connection. Returns an empty list when the

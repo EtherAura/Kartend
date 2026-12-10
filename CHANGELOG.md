@@ -12,6 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Heroic games from stores Kartend does not support yet, such as Steam or itch.io in newer
   Heroic versions, are now skipped instead of imported with a launch link that may not work.
 
+### Fixed
+
+- A collection's summary now shows the CPU found by a Wikidata scrape even when the
+  console's description and other details come from a different scrape.
+
 ## [0.0.27] - 2026-12-09
 
 ### Fixed
