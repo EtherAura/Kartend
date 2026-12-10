@@ -546,3 +546,16 @@ if (Python3_Interpreter_FOUND)
             ${CMAKE_CURRENT_SOURCE_DIR}/../.scripts/tests/test_check_appimage_libarchive.py
   )
 endif()
+
+# Qt Multimedia WAV API source guard (Kartend-z5nq2): fails when QSoundEffect,
+# QAudioDecoder, QSpatialSound or QAmbientSound (or their QML types) appears in
+# a C++, .ui or QML file under src/. A cmake -P script, so it needs no tool
+# beyond CMake and is never left out. It first proves its detector on
+# disposable fixture trees in the build directory, then scans src/.
+add_test(NAME QtWavApiSourceGuard
+  COMMAND ${CMAKE_COMMAND}
+          -DSELF_TEST=ON
+          -DFIXTURE_DIR=${CMAKE_CURRENT_BINARY_DIR}/QtWavApiSourceGuard-fixtures
+          -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/../src
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/scripts/qt_wav_api_source_guard.cmake
+)
