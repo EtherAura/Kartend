@@ -44,7 +44,7 @@ source=("${pkgname}-${pkgver}.tar.gz::${url}/releases/download/v${pkgver}/Karten
 # page asset (releases/download/vX.Y.Z/Kartend-X.Y.Z.tar.gz) published by
 # .github/workflows/release.yml, at which point sha256sums can be filled in
 # from the deterministic `git archive` output (see workflow's post-publish step).
-sha256sums=('48cb876057275031fb2212a5e5d81837ee10159625f80c1ce6acc0c70de1d277')
+sha256sums=('1a78bfffe671e8b1b3306a88b55eb3a8a4ceff61913e89720947d9c8998455b0')
 
 build() {
   cmake -S "Kartend-${pkgver}" -B build -G Ninja \
