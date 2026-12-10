@@ -188,8 +188,9 @@ auto defaultShareRoots() -> QStringList {
   const QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
   QStringList candidates;
   const QString dataHome = env.value(QStringLiteral("XDG_DATA_HOME"));
-  candidates.append(dataHome.isEmpty() ? QDir::homePath() + QStringLiteral("/.local/share")
-                                       : dataHome);
+  candidates.append(dataHome.startsWith(QLatin1Char('/'))
+                        ? dataHome
+                        : QDir::homePath() + QStringLiteral("/.local/share"));
   const QString dataDirs = env.value(QStringLiteral("XDG_DATA_DIRS"));
   if (dataDirs.isEmpty()) {
     candidates.append(QStringLiteral("/usr/local/share"));
@@ -200,8 +201,11 @@ auto defaultShareRoots() -> QStringList {
 
   QStringList roots;
   for (const QString &raw : candidates) {
+    if (!raw.startsWith(QLatin1Char('/'))) {
+      continue;
+    }
     const QString root = QDir::cleanPath(raw);
-    if (root.isEmpty() || roots.contains(root) || !QDir(root).exists()) {
+    if (roots.contains(root) || !QDir(root).exists()) {
       continue;
     }
     roots.append(root);

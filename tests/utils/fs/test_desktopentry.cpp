@@ -5,6 +5,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QObject>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -20,6 +21,7 @@ private slots:
   void execProgramHandlesQuotingAndFieldCodes();
   void iconLookupPrefersLargestRaster();
   void shareRootsFollowXdgEnvironment();
+  void shareRootsIgnoreRelativeXdgPaths();
   void refusesImplausiblyLargeFile();
 
 private:
@@ -160,6 +162,69 @@ void TestDesktopEntry::shareRootsFollowXdgEnvironment() {
 
   qputenv("XDG_DATA_HOME", previousHome);
   qputenv("XDG_DATA_DIRS", previousDirs);
+#endif
+}
+
+void TestDesktopEntry::shareRootsIgnoreRelativeXdgPaths() {
+#ifdef Q_OS_WIN
+  QSKIP("XDG data roots are a Unix concept; defaultShareRoots() returns {} on Windows");
+#else
+  const QTemporaryDir temp;
+  QVERIFY(temp.isValid());
+  const QString homeShare = temp.filePath(QStringLiteral(".local/share"));
+  const QString first = temp.filePath(QStringLiteral("first\nshare"));
+  const QString second = temp.filePath(QStringLiteral("second-share"));
+  const QString file = temp.filePath(QStringLiteral("regular-file"));
+  const QString link = temp.filePath(QStringLiteral("linked-share"));
+  QVERIFY(QDir().mkpath(homeShare));
+  QVERIFY(QDir().mkpath(first));
+  QVERIFY(QDir().mkpath(second));
+  writeFile(file, QByteArrayLiteral("file"));
+  QVERIFY(QFile::link(second, link));
+
+  const auto saveEnvironment = [](const char *name) {
+    const bool wasSet = qEnvironmentVariableIsSet(name);
+    const QByteArray value = qgetenv(name);
+    return qScopeGuard([name, wasSet, value] {
+      if (wasSet) {
+        qputenv(name, value);
+      } else {
+        qunsetenv(name);
+      }
+    });
+  };
+  const auto restoreHome = saveEnvironment("HOME");
+  const auto restoreDataHome = saveEnvironment("XDG_DATA_HOME");
+  const auto restoreDataDirs = saveEnvironment("XDG_DATA_DIRS");
+  QVERIFY(qputenv("HOME", temp.path().toUtf8()));
+  QVERIFY(qputenv("XDG_DATA_HOME", "."));
+  const QStringList dataDirs{QStringLiteral("."),
+                             QString{},
+                             first + QStringLiteral("/."),
+                             file,
+                             second,
+                             first,
+                             link,
+                             QString{}};
+  QVERIFY(qputenv("XDG_DATA_DIRS", dataDirs.join(QLatin1Char(':')).toUtf8()));
+  const QStringList expected{homeShare, first, second, link};
+  QCOMPARE(DesktopEntryFile::defaultShareRoots(), expected);
+
+  QVERIFY(qputenv("XDG_DATA_HOME", ""));
+  QCOMPARE(DesktopEntryFile::defaultShareRoots(), expected);
+  QVERIFY(qunsetenv("XDG_DATA_HOME"));
+  QCOMPARE(DesktopEntryFile::defaultShareRoots(), expected);
+
+  QStringList defaults{homeShare};
+  for (const QString &path : {QStringLiteral("/usr/local/share"), QStringLiteral("/usr/share")}) {
+    if (QDir(path).exists()) {
+      defaults.append(path);
+    }
+  }
+  QVERIFY(qputenv("XDG_DATA_DIRS", ""));
+  QCOMPARE(DesktopEntryFile::defaultShareRoots(), defaults);
+  QVERIFY(qunsetenv("XDG_DATA_DIRS"));
+  QCOMPARE(DesktopEntryFile::defaultShareRoots(), defaults);
 #endif
 }
 
