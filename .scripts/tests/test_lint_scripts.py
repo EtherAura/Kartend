@@ -24,6 +24,7 @@ SCRIPTS = pathlib.Path(__file__).resolve().parent.parent
 REPO = SCRIPTS.parent
 TEST_MAPPING = SCRIPTS / "check-test-mapping.py"
 LAYERING = SCRIPTS / "check-layering.py"
+RUNNER_LABELS = SCRIPTS / "check-runner-labels.py"
 
 
 def run_script(script: pathlib.Path, root: pathlib.Path) -> subprocess.CompletedProcess:
@@ -229,6 +230,148 @@ class TestCheckLayering(unittest.TestCase):
             r = run_script(LAYERING, base)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertIn("every ManagerRefs slot is nulled", r.stdout)
+
+
+class TestCheckRunnerLabels(unittest.TestCase):
+    """check-runner-labels.py rejects the floating ubuntu-latest runner label."""
+
+    PINNED_WORKFLOW = "jobs:\n  build:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: true\n"
+
+    def _run(self, files: dict[str, str]) -> subprocess.CompletedProcess:
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d)
+            make_tree(base, [], files)
+            return run_script(RUNNER_LABELS, base)
+
+    def _assert_rejected(self, files: dict[str, str], where: str) -> None:
+        r = self._run(files)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(where, r.stdout)
+        self.assertNotIn("OK", r.stdout)
+
+    def test_real_repo_passes(self) -> None:
+        # This is what runs the lint in CI: script-lint runs this file, so a
+        # floating label added to a workflow or action later turns it red.
+        r = run_script(RUNNER_LABELS, REPO)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("OK", r.stdout)
+
+    def test_root_argument_overrides_environment(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d)
+            make_tree(base, [], {".github/workflows/x.yml": "runs-on: ubuntu-latest\n"})
+            # KARTEND_REPO names the clean real repo; the argument must win.
+            env = dict(os.environ, KARTEND_REPO=str(REPO))
+            r = subprocess.run(
+                [sys.executable, str(RUNNER_LABELS), str(base)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+
+    def test_injected_runs_on_in_workflow_fails(self) -> None:
+        bad = self.PINNED_WORKFLOW.replace("ubuntu-24.04", "ubuntu-latest")
+        self._assert_rejected({".github/workflows/x.yml": bad}, ".github/workflows/x.yml:3")
+
+    def test_injected_runs_on_in_action_fails(self) -> None:
+        self._assert_rejected(
+            {
+                ".github/workflows/ok.yml": self.PINNED_WORKFLOW,
+                ".github/actions/y/action.yml": "runs:\n  using: composite\nruns-on: ubuntu-latest\n",
+            },
+            ".github/actions/y/action.yml:3",
+        )
+
+    def test_yaml_suffix_and_quoted_label_fail(self) -> None:
+        self._assert_rejected(
+            {".github/workflows/x.yaml": "jobs:\n  a:\n    runs-on: \"ubuntu-latest\"  # pinned?\n"},
+            ".github/workflows/x.yaml:3",
+        )
+
+    def test_inline_list_fails(self) -> None:
+        self._assert_rejected(
+            {".github/workflows/x.yml": "jobs:\n  a:\n    runs-on: [self-hosted, ubuntu-latest]\n"},
+            ".github/workflows/x.yml:3",
+        )
+
+    def test_block_list_fails(self) -> None:
+        self._assert_rejected(
+            {
+                ".github/workflows/x.yml": (
+                    "jobs:\n  a:\n    runs-on:\n      - self-hosted\n      - ubuntu-latest\n"
+                )
+            },
+            ".github/workflows/x.yml:5",
+        )
+
+    def test_matrix_os_fails(self) -> None:
+        self._assert_rejected(
+            {
+                ".github/workflows/x.yml": (
+                    "jobs:\n  a:\n    strategy:\n      matrix:\n"
+                    "        os: [ubuntu-24.04, ubuntu-latest]\n"
+                    "    runs-on: ${{ matrix.os }}\n"
+                )
+            },
+            ".github/workflows/x.yml:5",
+        )
+
+    def test_other_case_fails(self) -> None:
+        # GitHub matches runner labels case-insensitively.
+        self._assert_rejected(
+            {".github/workflows/x.yml": "runs-on: Ubuntu-Latest\n"}, ".github/workflows/x.yml:1"
+        )
+
+    def test_pinned_label_and_comments_pass(self) -> None:
+        r = self._run(
+            {
+                ".github/workflows/x.yml": (
+                    "# Never use ubuntu-latest here.\n"
+                    "jobs:\n  a:\n"
+                    "    # runs-on: ubuntu-latest\n"
+                    "    runs-on: ubuntu-24.04  # not ubuntu-latest\n"
+                ),
+                ".github/actions/y/action.yml": "runs:\n  using: composite\n",
+            }
+        )
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("OK", r.stdout)
+
+    def test_longer_label_containing_the_name_passes(self) -> None:
+        r = self._run({".github/workflows/x.yml": "runs-on: [self-hosted, my-ubuntu-latest-pool]\n"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_tree_without_workflow_files_is_an_error(self) -> None:
+        # Nothing checked must not read as OK: an empty tree, a wrong root, or
+        # a directory merely named like a workflow file.
+        for files in ({}, {".github/workflows/notes.txt": "ubuntu-latest\n"}):
+            with self.subTest(files=files):
+                r = self._run(files)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertNotIn("OK", r.stdout)
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d)
+            (base / ".github/workflows/dir.yml").mkdir(parents=True)
+            r = run_script(RUNNER_LABELS, base)
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+
+    def test_root_that_is_a_file_is_an_error(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            f = pathlib.Path(d) / "repo"
+            f.write_text("runs-on: ubuntu-latest\n", encoding="utf-8")
+            r = run_script(RUNNER_LABELS, f)
+            self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+
+    def test_symlinked_workflows_dir_is_scanned(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d)
+            make_tree(base, [], {"real/x.yml": "runs-on: ubuntu-latest\n"})
+            (base / ".github").mkdir()
+            (base / ".github/workflows").symlink_to(base / "real", target_is_directory=True)
+            r = run_script(RUNNER_LABELS, base)
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
 
 
 if __name__ == "__main__":
