@@ -18,10 +18,12 @@
 #include "interactionstateholder.h"
 #include "itemwidget.h"
 
+#include <algorithm>
 #include <atomic>
 #include <memory>
 #include <QApplication>
 #include <QDateTime>
+#include <QImage>
 #include <QPalette>
 #include <QPixmap>
 #include <QPointer>
@@ -66,6 +68,9 @@ private slots:
   void testCancelAllArtworkLoading_clearsPending();
   void testDestruct_withInFlightDispatch_doesNotCrash();
   void testSubcollectionArtwork_survivesNameThatDiffersFromFile();
+
+  void testDispatcher_decodeSize_data();
+  void testDispatcher_decodeSize();
 
   // ArtworkLoadDispatcher generation-counter regression coverage (Kartend-7rpq)
   void testDispatcher_dispatchAfterCancelAllStillCompletes();
@@ -406,6 +411,53 @@ void TestArtworkManager::testSubcollectionArtwork_survivesNameThatDiffersFromFil
 
   // The decode is off-thread; spin until it lands rather than sleeping.
   QTRY_VERIFY_WITH_TIMEOUT(manager.hasArtworkForWidget(&widget), 5000);
+}
+
+// ─── ArtworkLoadDispatcher decode size ─────────────────────────────────────
+
+void TestArtworkManager::testDispatcher_decodeSize_data() {
+  QTest::addColumn<qreal>("dpr");
+  QTest::addColumn<QSize>("labelSize");
+  QTest::addColumn<int>("expectedEdge");
+
+  QTest::newRow("low-dpr-ceiling") << qreal{0.25} << QSize(8, 12) << 100;
+  QTest::newRow("minimum-equals-ceiling") << qreal{0.32} << QSize(8, 12) << 128;
+  QTest::newRow("normal-dpr-minimum") << qreal{1.0} << QSize(8, 12) << 128;
+  QTest::newRow("invalid-label-fallback") << qreal{1.0} << QSize() << 400;
+  QTest::newRow("empty-label-fallback") << qreal{1.0} << QSize(0, 12) << 400;
+}
+
+void TestArtworkManager::testDispatcher_decodeSize() {
+  QFETCH(qreal, dpr);
+  QFETCH(QSize, labelSize);
+  QFETCH(int, expectedEdge);
+
+  const QString artPath = m_tempDir.filePath("dispatcher_decode_size.png");
+  QImage onDisk(640, 480, QImage::Format_RGB32);
+  onDisk.fill(Qt::cyan);
+  QVERIFY(onDisk.save(artPath, "PNG"));
+
+  ItemWidget widget;
+  QList<ArtworkInfo::Result> results;
+  bool handlerCalled = false;
+  ArtworkLoadDispatcher dispatcher(nullptr);
+  QList<ArtworkInfo> batch;
+  batch.append(ArtworkInfo{.mediaItem = QPointer<ItemWidget>(&widget),
+                           .artworkPath = artPath,
+                           .targetLabelSize = labelSize,
+                           .dpr = dpr});
+  dispatcher.dispatchBatch(
+      std::move(batch), /*highPriority=*/true,
+      [&results, &handlerCalled](const QList<ArtworkInfo::Result> &decoded, int, qint64, bool) {
+        results = decoded;
+        handlerCalled = true;
+      });
+
+  QTRY_VERIFY_WITH_TIMEOUT(handlerCalled, 5000);
+  QCOMPARE(results.size(), 1);
+  const QImage &image = results.constFirst().image;
+  QVERIFY(!image.isNull());
+  QCOMPARE(std::max(image.width(), image.height()), expectedEdge);
 }
 
 // ─── ArtworkLoadDispatcher generation-counter coverage (Kartend-7rpq) ───────
