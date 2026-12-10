@@ -124,7 +124,7 @@ QFuture<void> ArtworkPathCatalog::buildFromCollection(const QList<CollectionConf
   // cost off the GUI thread and avoids the nested-pool exhaustion a parallel
   // map dispatched from a pool task could hit; allDirs is captured by value so
   // it outlives this call. Appends are generation-guarded so a superseded
-  // build (a newer collection switch, or teardown) drops its stale results
+  // build (a collection switch, catalog clear, or teardown) drops its stale results
   // instead of polluting the list the newer build cleared. The lambda co-owns
   // the state (shared_ptr by value), so it stays safe even when the dtor's
   // bounded drain abandons it mid-scan (Kartend-52b4j.3).
@@ -148,7 +148,7 @@ QFuture<void> ArtworkPathCatalog::buildFromCollection(const QList<CollectionConf
       }
       QMutexLocker locker(&state->mutex);
       if (generation != state->buildGeneration) {
-        return; // a newer build (or the dtor) superseded this one
+        return;
       }
       state->allPaths.append(fullPaths);
     }
@@ -228,6 +228,7 @@ void ArtworkPathCatalog::clearSilentPendingOnly() {
 
 void ArtworkPathCatalog::clearPathsAndPending() {
   QMutexLocker locker(&m_state->mutex);
+  ++m_state->buildGeneration;
   m_state->allPaths.clear();
   m_state->index = 0;
   m_state->silentPending.clear();
@@ -235,6 +236,7 @@ void ArtworkPathCatalog::clearPathsAndPending() {
 
 void ArtworkPathCatalog::clearAll() {
   QMutexLocker locker(&m_state->mutex);
+  ++m_state->buildGeneration;
   m_state->allPaths.clear();
   m_state->index = 0;
   m_state->silentlyCached.clear();
