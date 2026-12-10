@@ -10,6 +10,7 @@ Windows and FreeBSD 15 amd64 downloads, plus the Arch and Gentoo recipes.
 | Arch Linux | `PKGBUILD` | Drop in a clean dir, `makepkg -si` |
 | Gentoo | `kartend-<version>.ebuild` | Place under your local overlay's category dir; `emerge kartend` |
 | FreeBSD 15 amd64 | `kartend-<version>-freebsd15-amd64.pkg` | As root, run `pkg install ./kartend-<version>-freebsd15-amd64.pkg` |
+| Windows (winget) | — | `winget install EtherAura.Kartend`; update with `winget upgrade EtherAura.Kartend` |
 | Windows (installer) | `Kartend-<version>-windows-x64-setup.exe` | Run the installer; Apps & Features-managed uninstall |
 | Windows (portable) | `Kartend-<version>-windows-x64.zip` | Unzip anywhere, run `kartend.exe` |
 
