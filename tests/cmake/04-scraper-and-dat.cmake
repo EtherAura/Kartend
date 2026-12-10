@@ -105,6 +105,15 @@ kartend_add_test(NAME ScrapeNotFoundPersistence
   LINK kartend_data kartend_api kartend_utils
 )
 
+# Pure decision whether a stored not-found stamp suppresses a provider lookup
+# (Scraper::shouldSuppressNotFoundLookup): mode, run scope, retry window
+# boundaries, lookup key and timestamp edge cases. No DB, no network
+# (Kartend-bb8df)
+kartend_add_test(NAME ScrapeNotFoundSkip
+  SOURCES modules/scraper/test_scrapenotfoundskip.cpp
+  LINK kartend_data kartend_api kartend_utils
+)
+
 # Scrape persistence tests
 # Compiles the SUT plus itemartwork.cpp (for isStandardType) and the
 # inline MockDatabaseManager from tests/integration/mocks. No DB / no
