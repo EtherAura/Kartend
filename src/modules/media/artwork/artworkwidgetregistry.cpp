@@ -17,15 +17,12 @@ void ArtworkWidgetRegistry::track(ItemWidget *widget) {
     return;
   }
   widget->setProperty(PropertyKeys::TrackedByArtwork, true);
-  connect(widget, &QObject::destroyed, this, [this](QObject *obj) {
+  connect(widget, &QObject::destroyed, this, [this, widget] {
     if (QApplication::closingDown()) {
       return;
     }
-    auto *widgetPtr = qobject_cast<ItemWidget *>(obj);
-    if (!widgetPtr) {
-      return;
-    }
-    removeAllEntriesFor(widgetPtr);
+    // The ItemWidget subobject is already gone. Use its address only as a key.
+    removeAllEntriesFor(widget);
   });
 }
 
@@ -132,14 +129,15 @@ void ArtworkWidgetRegistry::removeAllEntriesFor(ItemWidget *widget) {
     return;
   }
   QMutexLocker locker(&m_mutex);
-  m_loaded.removeAll(widget);
+  // Teardown may already have cleared the guarded pointers.
+  m_loaded.removeIf([widget](const QPointer<ItemWidget> &loaded) {
+    return loaded.isNull() || loaded.data() == widget;
+  });
   m_loadedSet.remove(widget);
   m_widgetToPath.remove(widget);
-  for (int i = m_pending.size() - 1; i >= 0; --i) {
-    if (m_pending[i].mediaItem == widget) {
-      m_pending.removeAt(i);
-    }
-  }
+  m_pending.removeIf([widget](const ArtworkInfo &info) {
+    return info.mediaItem.isNull() || info.mediaItem.data() == widget;
+  });
 }
 
 void ArtworkWidgetRegistry::clearAll() {
