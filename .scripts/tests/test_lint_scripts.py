@@ -25,6 +25,7 @@ REPO = SCRIPTS.parent
 TEST_MAPPING = SCRIPTS / "check-test-mapping.py"
 LAYERING = SCRIPTS / "check-layering.py"
 RUNNER_LABELS = SCRIPTS / "check-runner-labels.py"
+INSTALL_DOCS = SCRIPTS / "check-install-docs.py"
 
 
 def run_script(script: pathlib.Path, root: pathlib.Path) -> subprocess.CompletedProcess:
@@ -372,6 +373,144 @@ class TestCheckRunnerLabels(unittest.TestCase):
             (base / ".github/workflows").symlink_to(base / "real", target_is_directory=True)
             r = run_script(RUNNER_LABELS, base)
             self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+
+
+class TestCheckInstallDocs(unittest.TestCase):
+    """check-install-docs.py keeps the winget one-liner in both install docs."""
+
+    README = "## Install\n\nOn Windows, run `winget install EtherAura.Kartend`.\n"
+    GUIDE = "| Windows (winget) | — | `winget install EtherAura.Kartend` |\n"
+
+    def _files(self, readme: str | None = None, guide: str | None = None) -> dict[str, str]:
+        return {
+            "readme.md": self.README if readme is None else readme,
+            "docs/user/Installation.md": self.GUIDE if guide is None else guide,
+        }
+
+    def _run(self, files: dict[str, str]) -> subprocess.CompletedProcess:
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d)
+            make_tree(base, [], files)
+            return run_script(INSTALL_DOCS, base)
+
+    def _assert_rejected(self, files: dict[str, str], missing: list[str]) -> None:
+        r = self._run(files)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertNotIn("OK", r.stdout)
+        for rel in missing:
+            self.assertIn(rel, r.stdout)
+
+    def test_real_repo_passes(self) -> None:
+        # script-lint runs this file in CI, so dropping the command from
+        # readme.md or docs/user/Installation.md turns it red.
+        r = run_script(INSTALL_DOCS, REPO)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("OK", r.stdout)
+
+    def test_fixture_with_both_passes(self) -> None:
+        r = self._run(self._files())
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("OK", r.stdout)
+
+    def test_removed_from_readme_fails(self) -> None:
+        r = self._run(self._files(readme="## Install\n\nPick a download.\n"))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("readme.md", r.stdout)
+        self.assertNotIn("Installation.md", r.stdout.split("missing from:")[1].split("Fix:")[0])
+
+    def test_removed_from_guide_fails(self) -> None:
+        r = self._run(self._files(guide="| Windows (installer) | setup.exe | Run it |\n"))
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("docs/user/Installation.md", r.stdout)
+        self.assertNotIn("  readme.md", r.stdout)
+
+    def test_removed_from_both_lists_both(self) -> None:
+        self._assert_rejected(
+            self._files(readme="none\n", guide="none\n"), ["readme.md", "docs/user/Installation.md"]
+        )
+
+    def test_missing_file_fails(self) -> None:
+        for rel in ("readme.md", "docs/user/Installation.md"):
+            with self.subTest(rel=rel):
+                files = self._files()
+                del files[rel]
+                self._assert_rejected(files, [rel])
+        # A directory where the file is expected is not the file.
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d)
+            make_tree(base, ["readme.md"], {"docs/user/Installation.md": self.GUIDE})
+            r = run_script(INSTALL_DOCS, base)
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertNotIn("OK", r.stdout)
+
+    def test_empty_file_fails(self) -> None:
+        self._assert_rejected(self._files(readme=""), ["readme.md"])
+
+    def test_longer_package_id_does_not_count(self) -> None:
+        for longer in (
+            "winget install EtherAura.KartendBeta",
+            "winget install EtherAura.Kartend.Preview",
+            "winget install EtherAura.Kartend-nightly",
+        ):
+            with self.subTest(longer=longer):
+                self._assert_rejected(self._files(readme=f"`{longer}`\n"), ["readme.md"])
+
+    def test_command_split_or_altered_does_not_count(self) -> None:
+        for text in (
+            "winget install\nEtherAura.Kartend\n",
+            "winget  install EtherAura.Kartend\n",
+            "winget upgrade EtherAura.Kartend\n",
+        ):
+            with self.subTest(text=text):
+                self._assert_rejected(self._files(guide=text), ["docs/user/Installation.md"])
+
+    def test_command_only_in_html_comment_does_not_count(self) -> None:
+        self._assert_rejected(
+            self._files(readme="<!--\nwinget install EtherAura.Kartend\n-->\n"), ["readme.md"]
+        )
+
+    def test_symlinked_file_is_read(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d)
+            make_tree(base, [], {"real.md": self.README, "docs/user/Installation.md": self.GUIDE})
+            (base / "readme.md").symlink_to(base / "real.md")
+            r = run_script(INSTALL_DOCS, base)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_root_argument_overrides_environment(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d)
+            make_tree(base, [], self._files(readme="none\n"))
+            # KARTEND_REPO names the passing real repo; the argument must win.
+            env = dict(os.environ, KARTEND_REPO=str(REPO))
+            r = subprocess.run(
+                [sys.executable, str(INSTALL_DOCS), str(base)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+
+    def test_root_that_is_a_file_or_missing_is_an_error(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            f = pathlib.Path(d) / "repo"
+            f.write_text("winget install EtherAura.Kartend\n", encoding="utf-8")
+            for root in (f, pathlib.Path(d) / "absent"):
+                with self.subTest(root=root):
+                    r = run_script(INSTALL_DOCS, root)
+                    self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                    self.assertNotIn("OK", r.stdout)
+
+    def test_extra_arguments_are_a_usage_error(self) -> None:
+        r = subprocess.run(
+            [sys.executable, str(INSTALL_DOCS), str(REPO), str(REPO)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertNotIn("OK", r.stdout)
 
 
 if __name__ == "__main__":
