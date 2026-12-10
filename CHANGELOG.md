@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.28] - 2026-12-10
+
 ### Changed
 
 - Heroic games from stores Kartend does not support yet, such as Steam or itch.io in newer
@@ -320,7 +322,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Releases 0.0.1 through 0.0.20 are archived in
 [docs/changelogs/v0.0.x.md](docs/changelogs/v0.0.x.md).
 
-[Unreleased]: https://github.com/EtherAura/Kartend/compare/v0.0.27...HEAD
+[Unreleased]: https://github.com/EtherAura/Kartend/compare/v0.0.28...HEAD
+[0.0.28]: https://github.com/EtherAura/Kartend/compare/v0.0.27...v0.0.28
 [0.0.27]: https://github.com/EtherAura/Kartend/compare/v0.0.26...v0.0.27
 [0.0.26]: https://github.com/EtherAura/Kartend/compare/v0.0.25...v0.0.26
 [0.0.25]: https://github.com/EtherAura/Kartend/compare/v0.0.24...v0.0.25
