@@ -162,7 +162,21 @@ void TestXdgGamesLibrary::skipsEntriesWhoseTryExecIsGone() {
 #else
   const QString present = m_dir.filePath(QStringLiteral("bin/realgame"));
   writeFile(present, "#!/bin/sh\n");
-  QFile::setPermissions(present, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+  QVERIFY(QFile::setPermissions(present, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+
+  const QString directory = m_dir.filePath(QStringLiteral("bin/game-directory"));
+  QVERIFY(QDir().mkpath(directory));
+  QVERIFY(QFile::setPermissions(directory, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+  QVERIFY(QFileInfo(directory).isExecutable());
+  const QString directoryLink = m_dir.filePath(QStringLiteral("bin/directory-link"));
+  QVERIFY(QFile::link(directory, directoryLink));
+  QVERIFY(QFileInfo(directoryLink).isExecutable());
+
+  const QString nonExecutable = m_dir.filePath(QStringLiteral("bin/non-executable"));
+  writeFile(nonExecutable, "#!/bin/sh\n");
+  QVERIFY(QFile::setPermissions(nonExecutable, QFile::ReadOwner | QFile::WriteOwner));
+  const QString scriptLink = m_dir.filePath(QStringLiteral("bin/script-link"));
+  QVERIFY(QFile::link(present, scriptLink));
 
   writeDesktop(systemRoot(), QStringLiteral("stale.desktop"),
                entry("Uninstalled Game", "stalegame", "Game;",
@@ -171,9 +185,23 @@ void TestXdgGamesLibrary::skipsEntriesWhoseTryExecIsGone() {
                entry("Real Game", "realgame", "Game;",
                      (QStringLiteral("TryExec=") + present + QStringLiteral("\n")).toUtf8()));
 
+  writeDesktop(systemRoot(), QStringLiteral("directory.desktop"),
+               entry("Directory", "game-directory", "Game;",
+                     (QStringLiteral("TryExec=") + directory + QStringLiteral("\n")).toUtf8()));
+  writeDesktop(systemRoot(), QStringLiteral("directory-link.desktop"),
+               entry("Directory Link", "directory-link", "Game;",
+                     (QStringLiteral("TryExec=") + directoryLink + QStringLiteral("\n")).toUtf8()));
+  writeDesktop(systemRoot(), QStringLiteral("non-executable.desktop"),
+               entry("Non-executable Game", "non-executable", "Game;",
+                     (QStringLiteral("TryExec=") + nonExecutable + QStringLiteral("\n")).toUtf8()));
+  writeDesktop(systemRoot(), QStringLiteral("script-link.desktop"),
+               entry("Script Link", "script-link", "Game;",
+                     (QStringLiteral("TryExec=") + scriptLink + QStringLiteral("\n")).toUtf8()));
+
   const QList<XdgGamesLibrary::Game> games = XdgGamesLibrary::installedGames({systemRoot()});
-  QCOMPARE(games.size(), 1);
+  QCOMPARE(games.size(), 2);
   QCOMPARE(games.at(0).name, QStringLiteral("Real Game"));
+  QCOMPARE(games.at(1).name, QStringLiteral("Script Link"));
 #endif
 }
 
