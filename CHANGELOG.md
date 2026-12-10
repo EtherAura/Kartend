@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Desktop game discovery ignores relative XDG data paths and uses the default home data
+  folder when `XDG_DATA_HOME` is relative.
 - Desktop shortcuts that point to a folder instead of a program no longer appear in the installed games list.
 
 ## [0.0.28] - 2026-12-10
