@@ -9,11 +9,14 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLoggingCategory>
 #include <QUrl>
 
 namespace HeroicLibrary {
 
 namespace {
+
+Q_LOGGING_CATEGORY(lcHeroicLibrary, "kartend.heroiclibrary", QtInfoMsg)
 
 /// One library cache file and the top-level key its game array hangs off.
 /// Heroic writes these through two different store helpers, which is why the
@@ -32,6 +35,17 @@ const QList<CacheFile> &cacheFiles() {
       {"sideload_apps/library.json", "games", "sideload"},
   };
   return kFiles;
+}
+
+/// The runners installedGames hands on, exactly as Heroic writes them
+/// (case-sensitive). Every other value is skipped on purpose.
+bool isKnownRunner(const QString &runner) {
+  for (const CacheFile &cache : cacheFiles()) {
+    if (runner == QLatin1String(cache.defaultRunner)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 QJsonArray readGameArray(const QString &filePath, const char *arrayKey) {
@@ -195,7 +209,19 @@ auto installedGames(const QString &configDir) -> QList<Game> {
       if (game.runner.isEmpty()) {
         game.runner = QLatin1String(cache.defaultRunner);
       }
-      if (game.appName.isEmpty() || seenAppNames.contains(game.appName)) {
+      if (game.appName.isEmpty()) {
+        continue;
+      }
+      // Kartend-hbghw: a runner Kartend does not know (Heroic 3.0's Steam and
+      // itch.io stores, or anything newer) would otherwise go straight into a
+      // heroic:// launch link nobody checked. Skip it before it reserves its
+      // appName, so a known-runner entry with the same id still comes in.
+      if (!isKnownRunner(game.runner)) {
+        qCInfo(lcHeroicLibrary).nospace() << "Skipping installed Heroic game " << game.appName
+                                          << " with unsupported runner " << game.runner;
+        continue;
+      }
+      if (seenAppNames.contains(game.appName)) {
         continue;
       }
       if (game.title.isEmpty()) {

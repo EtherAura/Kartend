@@ -33,6 +33,7 @@ private slots:
   void customCoverHostBoundary();
   void blankAndWrongTypeEditsAreIgnored();
   void malformedOverridesStoreHidesNothing();
+  void unknownRunnersAreSkippedAndLogged();
 
 private:
   QTemporaryDir m_dir;
@@ -467,6 +468,75 @@ void TestHeroicLibrary::malformedOverridesStoreHidesNothing() {
   QVERIFY(QFile::remove(configDir + QStringLiteral("/store/game-overrides.json")));
   QVERIFY(QDir().mkpath(configDir + QStringLiteral("/store/game-overrides.json")));
   QCOMPARE(describe(HeroicLibrary::installedGames(configDir)), baseline);
+}
+
+// Kartend-hbghw: Heroic 3.0 reportedly adds Steam and itch.io stores, so its
+// caches can carry runners Kartend has no launch path for. Those entries are
+// skipped on purpose and logged, never silently and never as a launch link
+// nobody checked; known runners come in exactly as before.
+void TestHeroicLibrary::unknownRunnersAreSkippedAndLogged() {
+  const QString configDir = newConfigDir();
+  const QByteArray epic =
+      R"({"library":[)"
+      R"({"app_name":"Quail","title":"Kena","runner":"legendary","is_installed":true},)"
+      R"({"app_name":"620","title":"Portal 2","runner":"steam","is_installed":true},)"
+      R"({"app_name":"itch-77","title":"An Itch Game","runner":"itch","is_installed":true},)"
+      R"({"app_name":"odd","title":"Odd Store","runner":"some-future-store","is_installed":true},)"
+      // Case-sensitive, as Heroic writes them; a longer name holding a known one
+      // is not that runner; a newline inside the value is not trimmed away.
+      R"({"app_name":"caps","title":"Caps","runner":"Legendary","is_installed":true},)"
+      R"({"app_name":"longer","title":"Longer","runner":"legendary-steam","is_installed":true},)"
+      R"({"app_name":"nl","title":"Newline","runner":"gog\n","is_installed":true},)"
+      // Unknown and not installed: dropped by the installed filter, not logged.
+      R"({"app_name":"730","title":"Not Installed","runner":"steam","is_installed":false},)"
+      // The same id a GOG entry below carries, under an unknown runner.
+      R"({"app_name":"Shared","title":"Shared on Steam","runner":"steam","is_installed":true})"
+      R"(]})";
+  writeFile(configDir + QStringLiteral("/store_cache/legendary_library.json"), epic);
+  const QByteArray gog =
+      R"({"games":[)"
+      R"({"app_name":"42","title":"A GOG Game","runner":"gog","is_installed":true},)"
+      R"({"app_name":"Shared","title":"Shared on GOG","runner":"gog","is_installed":true})"
+      R"(]})";
+  writeFile(configDir + QStringLiteral("/store_cache/gog_library.json"), gog);
+  // No runner field, an empty one, and a non-string one all take the file's
+  // default runner, as before.
+  const QByteArray nile =
+      R"({"library":[)"
+      R"({"app_name":"amzn1","title":"An Amazon Game","is_installed":true},)"
+      R"({"app_name":"amzn2","title":"Another Amazon Game","runner":"","is_installed":true},)"
+      R"({"app_name":"amzn3","title":"Third Amazon Game","runner":7,"is_installed":true})"
+      R"(]})";
+  writeFile(configDir + QStringLiteral("/store_cache/nile_library.json"), nile);
+
+  // One line per skipped entry, naming the appName and the runner.
+  for (const char *line : {
+           R"(Skipping installed Heroic game "620" with unsupported runner "steam")",
+           R"(Skipping installed Heroic game "itch-77" with unsupported runner "itch")",
+           R"(Skipping installed Heroic game "odd" with unsupported runner "some-future-store")",
+           R"(Skipping installed Heroic game "caps" with unsupported runner "Legendary")",
+           R"(Skipping installed Heroic game "longer" with unsupported runner "legendary-steam")",
+           R"(Skipping installed Heroic game "nl" with unsupported runner "gog\n")",
+           R"(Skipping installed Heroic game "Shared" with unsupported runner "steam")",
+       }) {
+    QTest::ignoreMessage(QtInfoMsg, line);
+  }
+  const QList<HeroicLibrary::Game> games = HeroicLibrary::installedGames(configDir);
+
+  QStringList rows;
+  for (const HeroicLibrary::Game &game : games) {
+    rows.append(game.appName + QLatin1Char('|') + game.runner + QLatin1Char('|') + game.title);
+  }
+  QCOMPARE(rows, (QStringList{
+                     QStringLiteral("42|gog|A GOG Game"),
+                     QStringLiteral("amzn1|nile|An Amazon Game"),
+                     QStringLiteral("amzn2|nile|Another Amazon Game"),
+                     QStringLiteral("Quail|legendary|Kena"),
+                     QStringLiteral("Shared|gog|Shared on GOG"),
+                     QStringLiteral("amzn3|nile|Third Amazon Game"),
+                 }));
+  QCOMPARE(HeroicLibrary::launchUri(games.at(4)),
+           QStringLiteral("heroic://launch?appName=Shared&runner=gog"));
 }
 
 QTEST_MAIN(TestHeroicLibrary)
