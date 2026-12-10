@@ -16,6 +16,8 @@ class TestDesktopEntry : public QObject {
 
 private slots:
   void parsesKnownKeysOnly();
+  void decodesNameEscapes_data();
+  void decodesNameEscapes();
   void ignoresOtherSectionsAndLocalisedNames();
   void gameCategoryExcludesTools();
   void execProgramHandlesQuotingAndFieldCodes();
@@ -55,6 +57,45 @@ void TestDesktopEntry::parsesKnownKeysOnly() {
   QCOMPARE(entry.categories.size(), 2);
   QVERIFY(!entry.hidden);
   QVERIFY(!entry.noDisplay);
+}
+
+void TestDesktopEntry::decodesNameEscapes_data() {
+  QTest::addColumn<QByteArray>("nameLine");
+  QTest::addColumn<QString>("expectedName");
+
+  QTest::newRow("space") << QByteArrayLiteral("Name=Space\\sQuest\n")
+                         << QStringLiteral("Space Quest");
+  QTest::newRow("edge-spaces") << QByteArrayLiteral("Name=  \\sSpace Quest\\s  \n")
+                               << QStringLiteral(" Space Quest ");
+  QTest::newRow("escaped-backslash")
+      << QByteArrayLiteral("Name=Space\\\\sQuest\n") << QStringLiteral("Space\\sQuest");
+  QTest::newRow("newline") << QByteArrayLiteral("Name=Space\\nQuest\n")
+                           << QStringLiteral("Space\nQuest");
+  QTest::newRow("tab-and-carriage-return")
+      << QByteArrayLiteral("Name=Space\\tQuest\\rII\n") << QStringLiteral("Space\tQuest\rII");
+  QTest::newRow("utf8") << QByteArrayLiteral("Name=Étoile 星\n") << QStringLiteral("Étoile 星");
+  QTest::newRow("unknown-escape") << QByteArrayLiteral("Name=Space\\qQuest\n")
+                                  << QStringLiteral("Space\\qQuest");
+  QTest::newRow("trailing-backslash")
+      << QByteArrayLiteral("Name=Space Quest\\\n") << QStringLiteral("Space Quest\\");
+  QTest::newRow("empty-name") << QByteArrayLiteral("Name=\n") << QString{};
+  QTest::newRow("missing-name") << QByteArrayLiteral("DisplayName=Space\\sQuest\n") << QString{};
+}
+
+void TestDesktopEntry::decodesNameEscapes() {
+  QFETCH(QByteArray, nameLine);
+  QFETCH(QString, expectedName);
+  QVERIFY(m_dir.isValid());
+  const QString path = m_dir.filePath(QStringLiteral("escapes.desktop"));
+  writeFile(path, QByteArrayLiteral("[Desktop Entry]\n") + nameLine +
+                      QByteArrayLiteral("Exec=\"/opt/Space\\sQuest/run\" %U\n"
+                                        "TryExec=/opt/Space\\sQuest/run\n"
+                                        "Icon=space\\squest\n"));
+  const DesktopEntryFile::Entry entry = DesktopEntryFile::parse(path);
+  QCOMPARE(entry.name, expectedName);
+  QCOMPARE(entry.exec, QStringLiteral("\"/opt/Space\\sQuest/run\" %U"));
+  QCOMPARE(entry.tryExec, QStringLiteral("/opt/Space\\sQuest/run"));
+  QCOMPARE(entry.icon, QStringLiteral("space\\squest"));
 }
 
 void TestDesktopEntry::ignoresOtherSectionsAndLocalisedNames() {
