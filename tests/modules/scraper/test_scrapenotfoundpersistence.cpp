@@ -123,6 +123,9 @@ private slots:
   void malformedRepliesRecordNothing();
   void cancellationRecordsNothing_data();
   void cancellationRecordsNothing();
+  void successfulSaveRemovesOnlyThatProvidersStamp();
+  void failedSaveKeepsStamp();
+  void noEntryAfterSeedStillRecordsStamp();
 
 private:
   struct Run {
@@ -221,6 +224,10 @@ void TestScrapeNotFoundPersistence::init() {
 
 void TestScrapeNotFoundPersistence::cleanup() {
   ProviderBase::setFetchFunctionForTesting({});
+  // failedSaveKeepsStamp installs these on the on-disk DB; never leak them.
+  QSqlQuery q(m_reader);
+  QVERIFY(q.exec(QStringLiteral("DROP TRIGGER IF EXISTS test_fail_metadata_insert")));
+  QVERIFY(q.exec(QStringLiteral("DROP TRIGGER IF EXISTS test_fail_metadata_update")));
   m_roms.reset();
 }
 
@@ -688,6 +695,112 @@ void TestScrapeNotFoundPersistence::cancellationRecordsNothing() {
   // The discarded key does not linger in the provider.
   QVERIFY(!provider->takeNoEntryLookupKey(path).has_value());
   verifyNoSidecar(1);
+}
+
+namespace {
+
+/// A valid ScreenScraper game answer for the SNES collection (system 4).
+Reply gameReply(const QUrl &) {
+  return Reply(QByteArray(R"({"response":{"jeu":{"id":"42",)"
+                          R"("noms":[{"region":"wor","text":"Synthetic"}],)"
+                          R"("systeme":{"id":4},"rom":{}}}})"));
+}
+
+} // namespace
+
+void TestScrapeNotFoundPersistence::successfulSaveRemovesOnlyThatProvidersStamp() {
+  const QString path = writeRom(QStringLiteral("Recognised Later.sfc"), "recognised contents");
+  // Another item, not part of the batch, with its own ScreenScraper stamp.
+  const QString otherItem = writeRom(QStringLiteral("Still Unknown.sfc"), "unknown contents");
+  QVERIFY(!path.isEmpty() && !otherItem.isEmpty());
+  seedStamp(path, kSs, kSeedKey, seededAt());
+  seedStamp(path, kOtherProvider, kSeedKey, seededAt());
+  seedStamp(otherItem, kSs, kSeedKey, seededAt());
+  QVERIFY(stampFor(path).has_value());
+  const qint64 otherProviderRow = stampRowId(path, kOtherProvider);
+  const QPair<QString, QString> otherProviderRaw = rawStamp(path, kOtherProvider);
+  const qint64 otherItemRow = stampRowId(otherItem, kSs);
+  const QPair<QString, QString> otherItemRaw = rawStamp(otherItem, kSs);
+  QVERIFY(otherProviderRow > 0 && otherItemRow > 0);
+  QCOMPARE(stampCount(), 3);
+
+  const Run run = runBatch({path}, gameReply);
+  QVERIFY(run.finished);
+  QCOMPARE(run.urls.size(), 1);
+  QCOMPARE(run.summary.errors, 0);
+  QCOMPARE(run.summary.notFound, 0);
+  QCOMPARE(run.summary.scraped, 1);
+
+  // The metadata was saved and this provider's stamp is gone, read back
+  // both through the store and straight from SQL.
+  QCOMPARE(metadataRows(path), 1);
+  {
+    auto loaded = ScrapeNotFoundStore::load(m_reader, kUuid, path, kSs);
+    QVERIFY(loaded.isOk());
+    QVERIFY(!loaded.value().has_value());
+  }
+  QCOMPARE(stampRowId(path, kSs), qint64(-1));
+  QCOMPARE(stampCount(), 2);
+
+  // The other provider's stamp for the same item: same row, key and instant.
+  QCOMPARE(stampRowId(path, kOtherProvider), otherProviderRow);
+  QCOMPARE(rawStamp(path, kOtherProvider), otherProviderRaw);
+  const auto otherProvider = stampFor(path, kOtherProvider);
+  QVERIFY(otherProvider.has_value());
+  QCOMPARE(otherProvider->lookupKey, kSeedKey);
+  QCOMPARE(otherProvider->missedAt.toMSecsSinceEpoch(), seededAt().toMSecsSinceEpoch());
+  QCOMPARE(otherProvider->missedAt.timeSpec(), Qt::UTC);
+
+  // The other item's ScreenScraper stamp is untouched too.
+  verifySeedUntouched(otherItem, otherItemRow, otherItemRaw);
+}
+
+void TestScrapeNotFoundPersistence::failedSaveKeepsStamp() {
+  const QString path = writeRom(QStringLiteral("Save Fails.sfc"), "save fails contents");
+  QVERIFY(!path.isEmpty());
+  seedStamp(path, kSs, kSeedKey, seededAt());
+  const qint64 rowId = stampRowId(path, kSs);
+  const QPair<QString, QString> raw = rawStamp(path, kSs);
+  QVERIFY(rowId > 0);
+  // Make the worker's metadata save fail for real on the on-disk database.
+  QSqlQuery q(m_reader);
+  QVERIFY(q.exec(QStringLiteral("CREATE TRIGGER test_fail_metadata_insert BEFORE INSERT ON "
+                                "item_metadata BEGIN SELECT RAISE(ABORT, 'test failure'); END")));
+  QVERIFY(q.exec(QStringLiteral("CREATE TRIGGER test_fail_metadata_update BEFORE UPDATE ON "
+                                "item_metadata BEGIN SELECT RAISE(ABORT, 'test failure'); END")));
+
+  const Run run = runBatch({path}, gameReply);
+  QVERIFY(run.finished);
+  QCOMPARE(run.urls.size(), 1);
+  QCOMPARE(run.summary.scraped, 0);
+  QCOMPARE(run.summary.errors, 1);
+  QCOMPARE(run.summary.notFound, 0);
+
+  verifySeedUntouched(path, rowId, raw);
+  QCOMPARE(stampCount(), 1);
+}
+
+void TestScrapeNotFoundPersistence::noEntryAfterSeedStillRecordsStamp() {
+  const QString path = writeRom(QStringLiteral("Still Missing.sfc"), "still missing");
+  QVERIFY(!path.isEmpty());
+  seedStamp(path, kSs, kSeedKey, seededAt());
+  const qint64 rowId = stampRowId(path, kSs);
+  QVERIFY(rowId > 0);
+
+  const Run run = runBatch({path}, [](const QUrl &) { return httpError(404); });
+  QVERIFY(run.finished);
+  QCOMPARE(run.summary.notFound, 1);
+  QCOMPARE(run.summary.scraped, 0);
+  QCOMPARE(run.summary.errors, 0);
+
+  // Still one stamp in the same row, refreshed with the key actually sent.
+  QCOMPARE(stampCount(), 1);
+  QCOMPARE(stampRowId(path, kSs), rowId);
+  const auto stamp = stampFor(path);
+  QVERIFY(stamp.has_value());
+  QCOMPARE(stamp->lookupKey, ScreenScraperUrls::jeuInfosLookupKey(run.urls.first()));
+  QVERIFY(stamp->missedAt > seededAt());
+  QCOMPARE(metadataRows(path), 0);
 }
 
 QTEST_GUILESS_MAIN(TestScrapeNotFoundPersistence)

@@ -27,8 +27,11 @@ namespace Scraper {
 ///   - First main-thread caller queues `openConnection` (queued
 ///     connection) so the QSqlDatabase is created on the worker thread —
 ///     Qt's SQL module pins a connection to the thread that opened it.
-///   - `performWrite` runs on the worker thread; the runner posts to it
-///     via QMetaObject::invokeMethod with Qt::QueuedConnection.
+///   - `performWrite` and `recordNoEntry` run on the worker thread; the
+///     runner posts to them via QMetaObject::invokeMethod with
+///     Qt::QueuedConnection. All their DB work (the metadata save, the
+///     not-found stamp record, and its removal after a successful save)
+///     uses the worker's own connection.
 ///   - `writeCompleted` is emitted on the worker thread; the runner
 ///     receives it on the main thread via Qt::AutoConnection (queued
 ///     across thread boundaries).
@@ -65,9 +68,19 @@ public slots:
   /// opaque token chosen by the runner so it can correlate the reply
   /// back to the right pending item (with itemConcurrency > 1 several
   /// requests are in flight).
+  ///
+  /// When the save succeeds and @p provider is non-empty, also removes
+  /// @p provider's not-found stamp for (collectionUuid, sourcePath) via
+  /// ScrapeNotFoundStore::remove on the same worker connection
+  /// (Kartend-bb8df): the provider recognised the item, so it is no longer a
+  /// known miss. Stamps of other providers and other items are untouched; a
+  /// failed save removes nothing. A remove error is logged at warning and
+  /// does not change `ok`. An empty @p provider (the default) skips the
+  /// removal.
   void performWrite(quint64 requestId, const QString &collectionUuid, const QString &sourcePath,
                     const Scraper::ScrapedItem &scraped,
-                    const Scraper::NonStandardArtworkList &nonStandardArtwork);
+                    const Scraper::NonStandardArtworkList &nonStandardArtwork,
+                    const QString &provider = QString());
 
   /// Record (insert or refresh) @p provider's not-found stamp for
   /// (collectionUuid, sourcePath) via ScrapeNotFoundStore::record on the

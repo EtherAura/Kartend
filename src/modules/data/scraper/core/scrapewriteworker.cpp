@@ -93,7 +93,8 @@ void ScrapeWriteWorker::closeConnection() {
 
 void ScrapeWriteWorker::performWrite(quint64 requestId, const QString &collectionUuid,
                                      const QString &sourcePath, const Scraper::ScrapedItem &scraped,
-                                     const Scraper::NonStandardArtworkList &nonStandardArtwork) {
+                                     const Scraper::NonStandardArtworkList &nonStandardArtwork,
+                                     const QString &provider) {
   // Lazy open guard — covers the case where the runner posts the first
   // write before the queued openConnection slot has run (the Qt event
   // loop on the worker thread should always run openConnection first
@@ -103,6 +104,18 @@ void ScrapeWriteWorker::performWrite(quint64 requestId, const QString &collectio
   }
   const bool ok = Scraper::saveScrapedMetadataDirect(m_db, collectionUuid, sourcePath, scraped,
                                                      nonStandardArtwork);
+  // A successful save means @p provider now recognises this item: drop its
+  // not-found stamp so later runs do not treat it as a known miss
+  // (Kartend-bb8df). Only this provider's stamp for this item; a failed save
+  // removes nothing. A remove error is logged and does not turn the
+  // successful save into a failure.
+  if (ok && !provider.isEmpty()) {
+    const auto removed = ScrapeNotFoundStore::remove(m_db, collectionUuid, sourcePath, provider);
+    if (removed.isError()) {
+      qCWarning(lcScrapeWriteWorker) << "removing not-found stamp failed for provider" << provider
+                                     << ":" << removed.error().message;
+    }
+  }
   emit writeCompleted(requestId, ok);
 }
 
