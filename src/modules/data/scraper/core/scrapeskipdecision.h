@@ -8,7 +8,10 @@
 #include <QString>
 #include <QStringList>
 
+#include <optional>
+
 #include "itemmetadata.h"
+#include "scrapenotfound.h"
 #include "scrapepersistence.h"
 #include "scrapertypes.h"
 
@@ -36,6 +39,42 @@ struct SkipDecisionInputs {
 /// filesystem context (Kartend audit 2w4wz). Returns true when the item is
 /// already covered and should be dropped from the queue.
 [[nodiscard]] bool decideScrapeSkip(const SkipDecisionInputs &in);
+
+/// Resolved inputs to the pure "provider did not recognise this item" decision.
+struct NotFoundSuppressInputs {
+  Scraper::RescrapeMode mode = Scraper::RescrapeMode::Overwrite;
+  /// True for a run over the whole collection; false when the user started the
+  /// scrape on specific items.
+  bool wholeCollectionRun = false;
+  /// How many days a not-found stamp holds off a new lookup. 0 (or negative)
+  /// means retry on every run.
+  int retryDays = 0;
+  /// The stored not-found stamp for (collection, path, provider), if any.
+  std::optional<ScrapeNotFoundStore::Stamp> stamp;
+  /// The lookup key this run would send for the item.
+  QString currentLookupKey;
+  /// The run's clock; compared with stamp->missedAt as an instant (UTC).
+  QDateTime now;
+};
+
+/// True when a stored not-found stamp should drop the item's provider lookup
+/// from this run, so a lookup the provider already answered with "no such
+/// game" does not burn its failed-lookup quota again. Suppresses only when ALL
+/// of these hold; any other case returns false (do the lookup):
+///  - the mode is FillMissing or Skip (Overwrite and UpdateChanged always look
+///    up);
+///  - the run is a whole-collection run (a scrape started on specific items
+///    always retries);
+///  - retryDays > 0 (0 or negative: retry on every run);
+///  - a stamp exists, its missedAt and @p in.now are valid;
+///  - currentLookupKey is non-empty and equal (exact, case-sensitive) to the
+///    stamp's lookupKey — a changed hash, name or system pin retries at once;
+///  - the stamp's age, now minus missedAt measured between UTC instants in
+///    milliseconds, is >= 0 and strictly less than retryDays * 24 h. A stamp
+///    exactly retryDays old retries; a stamp dated after @p in.now retries
+///    (so a clock change cannot suppress forever).
+/// Days are fixed 24 h spans, independent of time zones and DST.
+[[nodiscard]] bool shouldSuppressNotFoundLookup(const NotFoundSuppressInputs &in);
 
 /// True when every CORE scraped metadata field is populated: title, description,
 /// genre, developer, publisher, releaseDate. This is the FillMissing "metadata

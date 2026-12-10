@@ -84,6 +84,29 @@ bool decideScrapeSkip(const SkipDecisionInputs &in) {
   return fullyCovered;
 }
 
+bool shouldSuppressNotFoundLookup(const NotFoundSuppressInputs &in) {
+  // Only the modes that keep what is already there honour a not-found stamp;
+  // Overwrite and UpdateChanged exist to ask the provider again.
+  if (in.mode != Scraper::RescrapeMode::FillMissing && in.mode != Scraper::RescrapeMode::Skip) {
+    return false;
+  }
+  // A scrape the user started on specific items always retries.
+  if (!in.wholeCollectionRun) return false;
+  if (in.retryDays <= 0) return false; // 0 / negative: retry on every run
+  if (!in.stamp.has_value()) return false;
+  const ScrapeNotFoundStore::Stamp &stamp = *in.stamp;
+  if (!stamp.missedAt.isValid() || !in.now.isValid()) return false;
+  // A different key (new hash, DAT name, system pin) is a different question.
+  if (in.currentLookupKey.isEmpty() || stamp.lookupKey != in.currentLookupKey) return false;
+  // msecsTo compares instants, so offsets and time specs of either side do
+  // not matter. A future-dated stamp (negative age) retries rather than
+  // suppressing until the clock catches up; exactly retryDays old retries.
+  constexpr qint64 kMsPerDay = 24LL * 60 * 60 * 1000;
+  const qint64 ageMs = stamp.missedAt.msecsTo(in.now);
+  if (ageMs < 0) return false;
+  return ageMs < static_cast<qint64>(in.retryDays) * kMsPerDay;
+}
+
 MediaCoverageIndex buildMediaCoverageIndex(const QString &artworkDir,
                                            const QSet<QString> &wantedTypes,
                                            bool sidecarCheckPossible) {
