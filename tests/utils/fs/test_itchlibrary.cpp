@@ -15,6 +15,8 @@ class TestItchLibrary : public QObject {
 
 private slots:
   void missingDatabaseIsAnError();
+  void cavesSchema_data();
+  void cavesSchema();
   void readsInstalledCavesWithTitles();
   void toleratesMissingGamesTable();
   void launchUriUsesCaveId();
@@ -25,63 +27,68 @@ private:
   QTemporaryDir m_dir;
   int m_dbCounter = 0;
 
-  /// Creates `<configDir>/db/butler.db` with butler's caves/games shape and
-  /// returns the config dir, or an empty string when staging failed.
-  /// `withGames` omits the games table entirely, which is what a freshly
-  /// migrated or partially-populated database looks like.
-  QString stageDatabase(bool withGames) {
+  /// Creates `<configDir>/db/butler.db` and returns the config dir on success.
+  template <typename Populate> QString createDatabase(Populate populate) {
     const QString configDir = m_dir.filePath(QStringLiteral("itch%1").arg(m_dbCounter++));
-    QDir().mkpath(configDir + QStringLiteral("/db"));
+    if (!m_dir.isValid() || !QDir().mkpath(configDir + QStringLiteral("/db"))) {
+      return {};
+    }
     const QString connection = QStringLiteral("test_butler_%1").arg(m_dbCounter);
-    bool ok = true;
+    bool ok = false;
     {
       QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);
       db.setDatabaseName(configDir + QStringLiteral("/db/butler.db"));
-      ok = db.open();
-      if (ok) {
+      if (db.open()) {
         QSqlQuery query(db);
-        ok = query.exec(QStringLiteral(
-            "CREATE TABLE caves (id TEXT PRIMARY KEY, game_id INTEGER, upload_id INTEGER, "
-            "install_folder_name TEXT, installed_size INTEGER, verdict TEXT)"));
-        const auto cave = [&query, &ok](const QString &id, int gameId, const QString &folder) {
-          query.prepare(QStringLiteral(
-              "INSERT INTO caves (id, game_id, install_folder_name) VALUES (?, ?, ?)"));
-          query.addBindValue(id);
-          query.addBindValue(gameId);
-          query.addBindValue(folder);
-          ok = ok && query.exec();
-        };
-        cave(QStringLiteral("cave-celeste"), 1, QStringLiteral("celeste"));
-        cave(QStringLiteral("cave-tool"), 2, QStringLiteral("some-tool"));
-        cave(QStringLiteral("cave-orphan"), 3, QStringLiteral("orphaned-folder"));
-        if (withGames) {
-          ok = ok && query.exec(QStringLiteral(
-                         "CREATE TABLE games (id INTEGER PRIMARY KEY, title TEXT, url TEXT, "
-                         "classification TEXT, cover_url TEXT, still_cover_url TEXT)"));
-          const auto game = [&query,
-                             &ok](int id, const QString &title, const QString &classification,
-                                  const QString &coverUrl = {}, const QString &stillUrl = {}) {
-            query.prepare(QStringLiteral("INSERT INTO games (id, title, classification, "
-                                         "cover_url, still_cover_url) VALUES (?, ?, ?, ?, ?)"));
-            query.addBindValue(id);
-            query.addBindValue(title);
-            query.addBindValue(classification);
-            query.addBindValue(coverUrl);
-            query.addBindValue(stillUrl);
-            ok = ok && query.exec();
-          };
-          // An animated cover carries BOTH; the still is the one to use.
-          game(1, QStringLiteral("A Free Game"), QStringLiteral("game"),
-               QStringLiteral("https://img.itch.zone/1/animated.gif"),
-               QStringLiteral("https://img.itch.zone/1/still.png"));
-          // Installed, but not a game — itch hosts tools and asset packs too.
-          game(2, QStringLiteral("A Pixel Art Tool"), QStringLiteral("tool"));
-        }
-        db.close();
+        ok = populate(query);
       }
     }
     QSqlDatabase::removeDatabase(connection);
     return ok ? configDir : QString();
+  }
+
+  /// `withGames` controls whether the optional games table is present.
+  QString stageDatabase(bool withGames) {
+    return createDatabase([withGames](QSqlQuery &query) {
+      bool ok = query.exec(QStringLiteral(
+          "CREATE TABLE caves (id TEXT PRIMARY KEY, game_id INTEGER, upload_id INTEGER, "
+          "install_folder_name TEXT, installed_size INTEGER, verdict TEXT)"));
+      const auto cave = [&query, &ok](const QString &id, int gameId, const QString &folder) {
+        query.prepare(QStringLiteral(
+            "INSERT INTO caves (id, game_id, install_folder_name) VALUES (?, ?, ?)"));
+        query.addBindValue(id);
+        query.addBindValue(gameId);
+        query.addBindValue(folder);
+        ok = ok && query.exec();
+      };
+      cave(QStringLiteral("cave-celeste"), 1, QStringLiteral("celeste"));
+      cave(QStringLiteral("cave-tool"), 2, QStringLiteral("some-tool"));
+      cave(QStringLiteral("cave-orphan"), 3, QStringLiteral("orphaned-folder"));
+      if (withGames) {
+        ok = ok && query.exec(QStringLiteral(
+                       "CREATE TABLE games (id INTEGER PRIMARY KEY, title TEXT, url TEXT, "
+                       "classification TEXT, cover_url TEXT, still_cover_url TEXT)"));
+        const auto game = [&query, &ok](int id, const QString &title, const QString &classification,
+                                        const QString &coverUrl = {},
+                                        const QString &stillUrl = {}) {
+          query.prepare(QStringLiteral("INSERT INTO games (id, title, classification, "
+                                       "cover_url, still_cover_url) VALUES (?, ?, ?, ?, ?)"));
+          query.addBindValue(id);
+          query.addBindValue(title);
+          query.addBindValue(classification);
+          query.addBindValue(coverUrl);
+          query.addBindValue(stillUrl);
+          ok = ok && query.exec();
+        };
+        // An animated cover carries BOTH; the still is the one to use.
+        game(1, QStringLiteral("A Free Game"), QStringLiteral("game"),
+             QStringLiteral("https://img.itch.zone/1/animated.gif"),
+             QStringLiteral("https://img.itch.zone/1/still.png"));
+        // Installed, but not a game — itch hosts tools and asset packs too.
+        game(2, QStringLiteral("A Pixel Art Tool"), QStringLiteral("tool"));
+      }
+      return ok;
+    });
   }
 };
 
@@ -89,6 +96,38 @@ void TestItchLibrary::missingDatabaseIsAnError() {
   const auto result = ItchLibrary::installedGames(m_dir.filePath(QStringLiteral("nowhere")));
   QVERIFY(result.isError());
   QCOMPARE(result.error().code, ErrorUtils::ErrorCode::FileNotFound);
+}
+
+void TestItchLibrary::cavesSchema_data() {
+  using ErrorUtils::ErrorCode;
+  QTest::addColumn<QString>("schema");
+  QTest::addColumn<ErrorCode>("expectedCode");
+
+  QTest::newRow("missing caves table")
+      << QStringLiteral("CREATE TABLE games (id INTEGER PRIMARY KEY)")
+      << ErrorCode::DatabaseQueryFailed;
+  QTest::newRow("caves without id column")
+      << QStringLiteral("CREATE TABLE caves (game_id INTEGER)") << ErrorCode::DatabaseQueryFailed;
+  QTest::newRow("empty caves with id column")
+      << QStringLiteral("CREATE TABLE caves (id TEXT PRIMARY KEY)") << ErrorCode::Success;
+}
+
+void TestItchLibrary::cavesSchema() {
+  using ErrorUtils::ErrorCode;
+  QFETCH(QString, schema);
+  QFETCH(ErrorCode, expectedCode);
+
+  const QString configDir =
+      createDatabase([&schema](QSqlQuery &query) { return query.exec(schema); });
+  QVERIFY(!configDir.isEmpty());
+  const auto result = ItchLibrary::installedGames(configDir);
+  if (expectedCode == ErrorCode::Success) {
+    QVERIFY(!result.isError());
+    QVERIFY(result.value().isEmpty());
+  } else {
+    QVERIFY(result.isError());
+    QCOMPARE(result.error().code, expectedCode);
+  }
 }
 
 void TestItchLibrary::readsInstalledCavesWithTitles() {
