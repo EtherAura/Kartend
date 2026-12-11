@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed an issue that could leave artwork missing from a newly created game tile after another tile was removed.
+
 ## [0.0.29] - 2026-12-11
 
 ### Fixed
