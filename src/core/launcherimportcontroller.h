@@ -49,15 +49,9 @@ struct LauncherImportControllerContext {
   /// at the old tier and undo it (Kartend-el5st).
   std::function<void()> persistCollections;
 
-  /// NavigationManager::safeReloadCollection — refresh the grid after a sync
-  /// changed a collection's stub folder. Deliberately NOT
-  /// forceRescanCollection: that path clears the collection's item rows
-  /// wholesale (losing play counts / ratings), where a reload lets
-  /// ensureCollectionScanned's upsert + prune pick up the changed folder
-  /// (the sync bumped its mtime) with per-item stats preserved. The helper
-  /// itself redirects to the currently-viewed collection, which is exactly
-  /// the only case needing an immediate visual refresh — every other
-  /// collection re-scans on its next navigation.
+  /// Refresh the visible collection when it includes the imported items.
+  /// A regular reload lets the scanner pick up stub changes while retaining
+  /// per-item stats. Off-screen collections are checked on next navigation.
   std::function<void(int collectionIndex)> refreshCollection;
 
   /// Non-modal outcome surfacing (status bar).
@@ -89,7 +83,7 @@ public slots:
   void runImportDialog();
 
   /// Deferred startup pass: re-sync every importSource collection on the
-  /// global pool, then force-rescan the ones whose stub folders changed.
+  /// global pool, then refresh the visible items if their stub folder changed.
   /// Silent when everything is already up to date.
   void startupSync();
 

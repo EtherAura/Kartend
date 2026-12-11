@@ -553,11 +553,11 @@ void LauncherImportController::startNextEnrichment() {
             if (summary.mediaWritten > 0) {
               ArtworkUtils::clearDirectoryCache();
             }
-            // Refresh by name: the collection list may have been reordered
-            // while the batch ran, so a snapshotted index could be stale.
+            // Refresh after a successful save. Resolve by name because the
+            // collection list may have been reordered while the batch ran.
             QList<CollectionConfig> *collections =
                 m_ctx.getCollections ? m_ctx.getCollections() : nullptr;
-            if (collections != nullptr && m_ctx.refreshCollection) {
+            if (summary.scraped > 0 && collections != nullptr && m_ctx.refreshCollection) {
               for (int i = 0; i < collections->size(); ++i) {
                 if (collections->at(i).name == name) {
                   m_ctx.refreshCollection(i);
