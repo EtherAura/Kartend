@@ -62,6 +62,13 @@ private slots:
   // back to the window, or the stick stops driving the tree mid-traversal.
   void treeTraversal_keepsTreeFocusedAcrossCollectionSwitch();
 
+  // Kartend-edaes: the highlight moves on every right-stick step, but the
+  // collection is viewed only once the highlight has rested for the
+  // cooldown. Steps at a deliberate stepping pace commit only the last row,
+  // a single step followed by a rest commits on its own, and every step
+  // restarts the cooldown.
+  void rightStickTree_cooldownCommitsOnlyTheRestingRow();
+
   // 2026-08-18: expand mode owns the gamepad — Back dismisses the artwork
   // instead of leaving the collection behind it.
   void expandedArtwork_backDismissesInsteadOfLeavingCollection();

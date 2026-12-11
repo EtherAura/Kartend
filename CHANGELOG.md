@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Heroic games from stores Kartend does not support yet, such as Steam or itch.io in newer
   Heroic versions, are now skipped instead of imported with a launch link that may not work.
+- Moving through the navigation bar with the controller's right stick no longer opens every
+  collection on the way. The highlight still moves at once, and the collection opens when
+  the highlight has rested for a moment, so stepping across several rows opens only the one
+  you stop on. Clicking a row or confirming it still opens it straight away.
 
 ## [0.0.27] - 2026-12-09
 

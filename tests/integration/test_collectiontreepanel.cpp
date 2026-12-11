@@ -17,6 +17,7 @@
 #include "settingskeys.h"
 #include "settingsmanager.h"
 #include "settingsutils.h"
+#include "uiconstants/gamepad.h"
 
 #include <QAction>
 #include <QApplication>
@@ -710,14 +711,178 @@ void TestCollectionTreePanel::treeTraversal_keepsTreeFocusedAcrossCollectionSwit
   QVERIFY2(tree->hasFocus(), "chord-left must focus the tree");
   tree->setCurrentItem(tree->topLevelItem(0));
 
-  // Walk a few rows, letting the auto-activation debounce fire between
-  // steps — the switch must not pull focus out from under the stick.
+  // Walk a few rows, letting the auto-activation cooldown fire between
+  // steps — the switch must not pull focus out from under the stick. The
+  // wait follows the cooldown (Kartend-edaes lengthened it past 320 ms) so
+  // each step still really switches the collection.
   for (int step = 0; step < 3; ++step) {
     im->routeSectionInput(0, 1);
-    QTest::qWait(320);
+    QTest::qWait(InteractionManager::kTreeActivateCooldownMs + 120);
     QVERIFY2(tree->hasFocus(),
              qPrintable(QStringLiteral("tree lost focus after traversal step %1").arg(step)));
   }
+}
+
+void TestCollectionTreePanel::rightStickTree_cooldownCommitsOnlyTheRestingRow() {
+  // Four rows: A (Shell) and its children B, C, D.
+  CollectionConfig shell;
+  shell.name = QStringLiteral("Shell");
+  CollectionConfig childB;
+  childB.name = QStringLiteral("Bravo");
+  childB.parentCollectionIndex = 0;
+  CollectionConfig childC;
+  childC.name = QStringLiteral("Charlie");
+  childC.parentCollectionIndex = 0;
+  CollectionConfig childD;
+  childD.name = QStringLiteral("Delta");
+  childD.parentCollectionIndex = 0;
+  KartendTest::MockedMainWindowFixture fixture({shell, childB, childC, childD});
+  MainWindow *win = fixture.window();
+  QVERIFY(win);
+  win->show();
+  QVERIFY(QTest::qWaitForWindowExposed(win));
+  QApplication::setActiveWindow(win);
+
+  auto *im = win->getApplicationManager()->getInteractionManager();
+  QVERIFY(im);
+  auto *tree = win->findChild<QTreeWidget *>(QStringLiteral("collectionTreeWidget"));
+  QVERIFY(tree);
+
+  im->moveFocusSection(-1, 0);
+  QVERIFY2(tree->hasFocus(), "chord-left must focus the tree");
+  tree->setCurrentItem(tree->topLevelItem(0));
+  QVERIFY(tree->currentItem());
+
+  // Every activation the tree sees, by row name: this is the path that
+  // views a collection (CollectionTreeController::onItemActivated).
+  QStringList activated;
+  const QMetaObject::Connection conn =
+      connect(tree, &QTreeWidget::itemActivated, tree, [&activated](QTreeWidgetItem *item, int) {
+        activated << (item ? item->text(0) : QString());
+      });
+  const auto disconnectSpy = qScopeGuard([conn]() { QObject::disconnect(conn); });
+
+  const int stepGap = UIConstants::Gamepad::RIGHT_STICK_STEP_GAP_MS;
+  const int cooldown = InteractionManager::kTreeActivateCooldownMs;
+
+  // Put the tree back into a known state between phases. A collection switch
+  // fans out into queued rebuilds that may move focus or reset the current
+  // row, and how long that takes differs per platform (macOS CI saw no
+  // activation at all with the earlier fixed 400 ms waits). So instead of
+  // sleeping for a guessed time, wait for the queue to drain, give the tree
+  // focus again, and start the next phase from a named row.
+  const auto settleOn = [&](int row) {
+    QCoreApplication::processEvents();
+    QTest::qWait(300); // lets the 250 ms delayed focus re-assert finish
+    QCoreApplication::processEvents();
+    if (!tree->hasFocus()) {
+      im->moveFocusSection(-1, 0);
+    }
+    QTRY_VERIFY_WITH_TIMEOUT(tree->hasFocus(), 10000);
+    // Row 0 is where the test started (A); rows below it are reached by
+    // walking the visible rows, whatever the tree's heading layout is.
+    QTreeWidgetItem *target = tree->topLevelItem(0);
+    for (int i = 0; target && i < row; ++i) {
+      target = tree->itemBelow(target);
+    }
+    QVERIFY(target);
+    tree->setCurrentItem(target);
+    QCOMPARE(tree->currentItem(), target);
+    QVERIFY(im->treeActivateTimer());
+    im->treeActivateTimer()->stop();
+    activated.clear();
+  };
+
+  // A -> B -> C -> D at the stick's deliberate stepping pace. The timer is
+  // driven by hand, not by wall-clock waits: between two steps stepGap ms
+  // pass, so a cooldown no longer than that would have run out and fired —
+  // the test fires it then, exactly as the real timer would.
+  QStringList highlighted;
+  for (int step = 0; step < 3; ++step) {
+    QVERIFY(im->routeSectionInput(0, 1));
+    QTreeWidgetItem *current = tree->currentItem();
+    QVERIFY(current);
+    QVERIFY(!current->text(0).isEmpty());
+    highlighted << current->text(0);
+    QVERIFY2(highlighted.size() < 2 || highlighted.at(step) != highlighted.at(step - 1),
+             "every move must advance the highlight at once");
+    QTimer *timer = im->treeActivateTimer();
+    QVERIFY(timer);
+    QVERIFY(timer->isSingleShot());
+    QVERIFY2(timer->isActive(), "every move must (re)start the cooldown");
+    QCOMPARE(timer->interval(), cooldown);
+    QVERIFY2(activated.isEmpty(), "moving the highlight must not view a collection by itself");
+    if (step < 2 && timer->interval() <= stepGap) {
+      timer->stop();
+      QVERIFY(QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection));
+    }
+    QVERIFY2(activated.isEmpty(),
+             qPrintable(QStringLiteral("stepping on at stick pace viewed %1 in passing")
+                            .arg(activated.join(QStringLiteral(", ")))));
+  }
+
+  // The highlight rests on D: the cooldown runs out once, for D only.
+  QTimer *timer = im->treeActivateTimer();
+  QVERIFY(timer);
+  QVERIFY(timer->isActive());
+  timer->stop();
+  QVERIFY(QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection));
+  QCOMPARE(activated, QStringList{highlighted.last()});
+  // The switch keeps the stick on the tree (focus re-assert after it).
+  QTRY_VERIFY(tree->hasFocus());
+
+  // The cooldown restarts on each move: a second move partway through the
+  // first one's cooldown puts the full cooldown back. No wall-clock wait is
+  // needed to show it: the first move's remaining time is read at once, a
+  // short pause passes, and the second move must push it back above that.
+  settleOn(2); // C
+  QVERIFY(!QTest::currentTestFailed());
+  QVERIFY(im->routeSectionInput(0, -1)); // C -> B
+  QVERIFY(timer->isActive());
+  // QTimer is a coarse timer: its deadline may be nudged by up to 5 % of the
+  // interval, so the pause must be well above that (35 ms) and well below the
+  // cooldown (700 ms); 150 ms is both, with room either way.
+  QTest::qWait(150);
+  const int remainingBefore = timer->remainingTime();
+  QVERIFY2(remainingBefore >= 0, "the cooldown ran out within the pause");
+  QVERIFY(im->routeSectionInput(0, -1)); // B -> A
+  QVERIFY(timer->isActive());
+  QVERIFY2(timer->remainingTime() > remainingBefore, "a new move must restart the cooldown");
+  QVERIFY(activated.isEmpty());
+  const QString restedOn = tree->currentItem()->text(0);
+  // Left alone, the timer commits the resting row exactly once. Its timeout
+  // is fired by hand: the real expiry only matters for the interval, which
+  // is checked above, and a hand-fired timeout cannot race a slow machine.
+  QCOMPARE(timer->interval(), cooldown);
+  timer->stop();
+  QVERIFY(QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection));
+  QCOMPARE(activated, QStringList{restedOn});
+
+  // A single move followed by a rest switches on its own, once. This phase
+  // lets the real timer run, with a generous margin.
+  settleOn(1); // B
+  QVERIFY(!QTest::currentTestFailed());
+  QVERIFY(im->routeSectionInput(0, -1)); // B -> A
+  QVERIFY(timer->isActive());
+  QVERIFY(activated.isEmpty());
+  const QString single = tree->currentItem()->text(0);
+  QTRY_COMPARE_WITH_TIMEOUT(activated.size(), 1, 10000);
+  QCOMPARE(activated.first(), single);
+  QTest::qWait(cooldown + 200);
+  QCOMPARE(activated.size(), 1);
+
+  // An explicit confirm during the cooldown opens the highlighted row at
+  // once, and the cooldown it cut short does not open it a second time.
+  settleOn(0); // A
+  QVERIFY(!QTest::currentTestFailed());
+  QVERIFY(im->routeSectionInput(0, 1)); // A -> B
+  QVERIFY(timer->isActive());
+  const QString confirmed = tree->currentItem()->text(0);
+  QVERIFY(im->activateFocusedSection());
+  QCOMPARE(activated, QStringList{confirmed});
+  QVERIFY2(!timer->isActive(), "confirm must spend the pending cooldown");
+  QTest::qWait(cooldown + 200);
+  QCOMPARE(activated, QStringList{confirmed});
 }
 
 void TestCollectionTreePanel::expandedArtwork_backDismissesInsteadOfLeavingCollection() {
