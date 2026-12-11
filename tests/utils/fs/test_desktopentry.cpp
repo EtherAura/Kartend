@@ -19,6 +19,7 @@ private slots:
   void decodesNameEscapes_data();
   void decodesNameEscapes();
   void ignoresOtherSectionsAndLocalisedNames();
+  void parsesGroupBoundariesAndCrlf();
   void gameCategoryExcludesTools();
   void execProgramHandlesQuotingAndFieldCodes();
   void iconLookupPrefersLargestRaster();
@@ -113,6 +114,44 @@ void TestDesktopEntry::ignoresOtherSectionsAndLocalisedNames() {
   // NoDisplay is compared case-insensitively, as the spec's booleans are
   // written both ways in the wild.
   QVERIFY(entry.noDisplay);
+}
+
+void TestDesktopEntry::parsesGroupBoundariesAndCrlf() {
+  QVERIFY(m_dir.isValid());
+  const QString preamblePath = m_dir.filePath(QStringLiteral("preamble.desktop"));
+  writeFile(preamblePath, QByteArrayLiteral("Name=Outside\n"
+                                            "Exec=outside\n"
+                                            "[Desktop Entry]\n"
+                                            "Name=Inside\n"));
+  const DesktopEntryFile::Entry preamble = DesktopEntryFile::parse(preamblePath);
+  QCOMPARE(preamble.name, QStringLiteral("Inside"));
+  QVERIFY(preamble.exec.isEmpty());
+
+  const QString otherGroupPath = m_dir.filePath(QStringLiteral("other-group.desktop"));
+  writeFile(otherGroupPath, QByteArrayLiteral("[Other Group]\n"
+                                              "Name=Other\n"
+                                              "Exec=other\n"
+                                              "Categories=Game;\n"));
+  const DesktopEntryFile::Entry otherGroup = DesktopEntryFile::parse(otherGroupPath);
+  QVERIFY(otherGroup.name.isEmpty());
+  QVERIFY(otherGroup.exec.isEmpty());
+  QVERIFY(otherGroup.categories.isEmpty());
+
+  const QString crlfPath = m_dir.filePath(QStringLiteral("crlf.desktop"));
+  writeFile(crlfPath, QByteArrayLiteral("[Desktop Entry]\r\n"
+                                        "Name=Crlf Game\r\n"
+                                        "Categories=Game;Arcade;\r\n"
+                                        "NoDisplay=true\r\n"));
+  const DesktopEntryFile::Entry crlf = DesktopEntryFile::parse(crlfPath);
+  QCOMPARE(crlf.name, QStringLiteral("Crlf Game"));
+  const QStringList expectedCategories{QStringLiteral("Game"), QStringLiteral("Arcade")};
+  QCOMPARE(crlf.categories, expectedCategories);
+  QVERIFY(crlf.noDisplay);
+
+  // Qt can normalize CRLF before parsing, but the header's tab still needs trimming.
+  const QString tabPath = m_dir.filePath(QStringLiteral("tabbed-header.desktop"));
+  writeFile(tabPath, QByteArrayLiteral("[Desktop Entry]\t\nName=Tabbed Game\n"));
+  QCOMPARE(DesktopEntryFile::parse(tabPath).name, QStringLiteral("Tabbed Game"));
 }
 
 void TestDesktopEntry::gameCategoryExcludesTools() {
