@@ -6,6 +6,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QProcessEnvironment>
+#include <QStringView>
 #include <QTextStream>
 
 namespace BottlesLibrary {
@@ -27,6 +28,40 @@ int indentOf(const QString &line, bool &sawTab) {
     ++indent;
   }
   return indent;
+}
+
+bool appendDoubleQuotedEscape(const QString &value, qsizetype &index, QString &out) {
+  const QChar escape = value.at(index);
+  constexpr QStringView simpleEscapes(u"0abtnvfre \"/\\N_LP");
+  constexpr char16_t replacements[] = u"\0\a\b\t\n\v\f\r\x1B \"/\\\u0085\u00A0\u2028\u2029";
+  const qsizetype simpleIndex = simpleEscapes.indexOf(escape);
+  if (simpleIndex >= 0) {
+    out.append(QChar(replacements[simpleIndex]));
+    return true;
+  }
+
+  constexpr QStringView hexEscapes(u"xuU");
+  constexpr int digitCounts[] = {2, 4, 8};
+  const qsizetype hexIndex = hexEscapes.indexOf(escape);
+  if (hexIndex < 0 || value.size() - index - 1 < digitCounts[hexIndex]) {
+    return false;
+  }
+
+  constexpr QStringView hexDigits(u"0123456789abcdef");
+  char32_t codePoint = 0;
+  for (int i = 0; i < digitCounts[hexIndex]; ++i) {
+    const QChar c = value.at(++index);
+    const qsizetype digit = hexDigits.indexOf(c.toLower());
+    if (digit < 0) {
+      return false;
+    }
+    codePoint = (codePoint << 4) | static_cast<char32_t>(digit);
+  }
+  if (codePoint > 0x10FFFF || QChar::isSurrogate(codePoint)) {
+    return false;
+  }
+  out.append(QString::fromUcs4(&codePoint, 1));
+  return true;
 }
 
 /// Scalar value as written by PyYAML: plain, single-quoted ('' escapes a
@@ -71,8 +106,9 @@ bool scalarValue(const QString &raw, QString &out) {
     for (qsizetype i = 1; i < value.size(); ++i) {
       const QChar c = value.at(i);
       if (c == QLatin1Char('\\') && i + 1 < value.size()) {
-        const QChar escaped = value.at(++i);
-        unquoted.append(escaped == QLatin1Char('n') ? QLatin1Char('\n') : escaped);
+        if (!appendDoubleQuotedEscape(value, ++i, unquoted)) {
+          return false;
+        }
         continue;
       }
       if (c == QLatin1Char('"')) {

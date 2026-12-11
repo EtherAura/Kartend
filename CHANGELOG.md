@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Desktop game discovery ignores relative XDG data paths and uses the default home data
   folder when `XDG_DATA_HOME` is relative.
 - Desktop shortcuts that point to a folder instead of a program no longer appear in the installed games list.
+- Bottles programs with accents, non-Latin characters, or emoji in their program or bottle names now launch correctly.
 
 ## [0.0.28] - 2026-12-10
 
