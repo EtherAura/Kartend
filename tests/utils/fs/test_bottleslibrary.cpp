@@ -17,6 +17,10 @@ class TestBottlesLibrary : public QObject {
 private slots:
   void parsesProgramsFromDumpedConfig();
   void handlesQuotedValuesAndEmptyProgramMap();
+  void decodesUnicodeLaunchNames();
+  void decodesSimpleEscapes();
+  void rejectsMalformedEscapes_data();
+  void rejectsMalformedEscapes();
   void refusesShapesItDoesNotUnderstand();
   void listsProgramsAcrossBottles();
   void launchArgumentsMirrorBottlesOwnInvocation();
@@ -113,6 +117,71 @@ void TestBottlesLibrary::handlesQuotedValuesAndEmptyProgramMap() {
       BottlesLibrary::parseConfig(emptyDir + QStringLiteral("/bottles/Empty/bottle.yml"));
   QCOMPARE(empty.name, QStringLiteral("Empty"));
   QVERIFY(empty.programs.isEmpty());
+}
+
+void TestBottlesLibrary::decodesUnicodeLaunchNames() {
+  const QByteArray yaml = QByteArrayLiteral(R"(External_Programs:
+    0a1b2c3d-0000-4000-8000-000000000001:
+        executable: Game.exe
+        name: "Caf\xE9 \u96EA \U0001F3AE"
+Name: "Bottle \xE9 \u96EA \U0001F3AE"
+)");
+  const QString dataDir = stageBottle(newDataDir(), QStringLiteral("Unicode"), yaml);
+  const QString bottleName = QStringLiteral("Bottle \u00E9 \u96EA \U0001F3AE");
+  const auto bottles = BottlesLibrary::bottles(dataDir);
+  QCOMPARE(bottles.size(), 1);
+  QCOMPARE(bottles.first().name, bottleName);
+  const auto programs = BottlesLibrary::installedPrograms(dataDir);
+  QCOMPARE(programs.size(), 1);
+  QCOMPARE(programs.first().name, QStringLiteral("Caf\u00E9 \u96EA \U0001F3AE"));
+  QCOMPARE(programs.first().bottle, bottleName);
+  const QStringList arguments = {QStringLiteral("-b"), bottleName, QStringLiteral("--")};
+  QCOMPARE(BottlesLibrary::stubLaunchArguments(programs.first()), arguments);
+}
+
+void TestBottlesLibrary::decodesSimpleEscapes() {
+  const QByteArray yaml = QByteArrayLiteral(R"(External_Programs:
+    id-1:
+        name: "Game\0\a\b\t\n\v\f\r\e\ \"\/\\\N\_\L\P"
+Name: Gaming
+)");
+  const QString dataDir = stageBottle(newDataDir(), QStringLiteral("Gaming"), yaml);
+  const auto programs = BottlesLibrary::installedPrograms(dataDir);
+  QCOMPARE(programs.size(), 1);
+  QCOMPARE(programs.first().name,
+           QStringLiteral("Game\0\a\b\t\n\v\f\r\x1B \"/\\\u0085\u00A0\u2028\u2029"));
+}
+
+void TestBottlesLibrary::rejectsMalformedEscapes_data() {
+  QTest::addColumn<QByteArray>("escape");
+  QTest::newRow("short-byte") << QByteArrayLiteral(R"(\xE)");
+  QTest::newRow("non-hex") << QByteArrayLiteral(R"(\u96G0)");
+  QTest::newRow("signed-hex") << QByteArrayLiteral(R"(\x+1)");
+  QTest::newRow("above-unicode-range") << QByteArrayLiteral(R"(\U00110000)");
+  QTest::newRow("high-surrogate") << QByteArrayLiteral(R"(\uD800)");
+  QTest::newRow("low-surrogate") << QByteArrayLiteral(R"(\U0000DFFF)");
+  QTest::newRow("unknown-escape") << QByteArrayLiteral(R"(\q)");
+}
+
+void TestBottlesLibrary::rejectsMalformedEscapes() {
+  QFETCH(QByteArray, escape);
+  const QByteArray yaml = QByteArrayLiteral("External_Programs:\n"
+                                            "    id-1:\n"
+                                            "        name: \"Broken ") +
+                          escape +
+                          QByteArrayLiteral("\"\n"
+                                            "    id-2:\n"
+                                            "        name: \"Valid \\xe9 sibling\"\n");
+  const QString dataDir = stageBottle(newDataDir(), QStringLiteral("Gaming"),
+                                      yaml + QByteArrayLiteral("Name: Gaming\n"));
+  const auto programs = BottlesLibrary::installedPrograms(dataDir);
+  QCOMPARE(programs.size(), 1);
+  QCOMPARE(programs.first().name, QStringLiteral("Valid \u00E9 sibling"));
+
+  const QString badBottleDir =
+      stageBottle(newDataDir(), QStringLiteral("Bad"),
+                  yaml + QByteArrayLiteral("Name: \"Broken ") + escape + QByteArrayLiteral("\"\n"));
+  QVERIFY(BottlesLibrary::bottles(badBottleDir).isEmpty());
 }
 
 void TestBottlesLibrary::refusesShapesItDoesNotUnderstand() {
