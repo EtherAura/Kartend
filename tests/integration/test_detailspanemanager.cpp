@@ -11,9 +11,21 @@
 // (never on persisted rows/INI), so it runs against the mocked fixture —
 // no SQLite/QSettings setup per slot.
 #include "mocks/mockedmainwindowfixture.h"
+// The collection-row CPU test below reads entity_metadata, so it runs on the
+// real sandboxed on-disk SQLite database instead.
+#include "applicationcontext.h"
+#include "collection/typehelpers.h"
+#include "entitymetadata.h"
+#include "idatabasemanager.h"
+#include "mainwindowfixture.h"
+#include "pathutils.h"
+#include "settingsmanager.h"
 
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QSignalSpy>
 #include <QStringList>
+#include <QTemporaryDir>
 #include <QTest>
 
 void TestDetailsPaneManager::testConstructionInitialDefaults() {
@@ -178,4 +190,110 @@ void TestDetailsPaneManager::testCollectionSummaryUsesLaunchTimeLauncherVerdict(
   QCOMPARE(issues.size(), 1);
   QVERIFY2(issues.first().contains(QStringLiteral("/nonexistent/preset/player")),
            "the issue line must name the preset's stored path (what would actually run)");
+}
+
+namespace {
+QString customFieldsJson(const QList<QPair<QString, QString>> &fields) {
+  QJsonObject obj;
+  for (const auto &pair : fields) obj[pair.first] = pair.second;
+  return QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+}
+
+QString specValue(const DetailsPane::CollectionSummary &summary, const QString &label) {
+  for (const auto &row : summary.scrapedSpecs) {
+    if (row.first == label) return row.second;
+  }
+  return {};
+}
+} // namespace
+
+void TestDetailsPaneManager::testCollectionSummaryShowsCollectionRowCpu() {
+  // Kartend-5b5r1: a CPU-only Wikidata scrape saves the CPU to the
+  // collection's own entity_metadata row; loadForCollection passes over that
+  // row for the richer platform row. The summary must still show the CPU
+  // from the collection row, and everything else from the platform row.
+  QTemporaryDir mediaDir;
+  QVERIFY(mediaDir.isValid());
+  CollectionConfig cfg;
+  cfg.name = QStringLiteral("Mega Drive");
+  cfg.type = QStringLiteral("games");
+  cfg.mediaDirectory = mediaDir.path();
+  cfg.extensions = QStringList{QStringLiteral("md")};
+
+  KartendTest::MainWindowFixture fixture([&cfg]() {
+    ApplicationContext seedCtx; // saveCollections never reads ctx
+    SettingsManager seedSettings(&seedCtx);
+    if (seedSettings.saveCollections({cfg}).isError()) {
+      qFatal("failed to seed the sandbox collection INI");
+    }
+  });
+  MainWindow *win = fixture.window();
+  auto *appMgr = win->getApplicationManager();
+  IDatabaseManager *db = appMgr->getDatabaseManager();
+  QVERIFY(db);
+  auto *details = appMgr->getDetailsPaneManager();
+  QVERIFY(details);
+  auto *pane = dynamic_cast<DetailsPane *>(details->sidebarWidget());
+  QVERIFY2(pane, "the live fixture must wire a real DetailsPane");
+  win->m_collections = {cfg};
+
+  const QString uuid = CollectionUtils::computeCollectionUuid(
+      cfg.name, PathUtils::validateAndExpandPath(cfg.mediaDirectory, cfg.name));
+  const QString manufacturerKey = QLatin1String(EntityMetadataStore::kFieldManufacturer);
+  const QString generationKey = QLatin1String(EntityMetadataStore::kFieldGeneration);
+  const QString cpuKey = QLatin1String(EntityMetadataStore::kFieldCpu);
+
+  EntityMetadataStore::EntityMetadata platform;
+  platform.entityType = QLatin1String(EntityMetadataStore::kTypePlatform);
+  platform.entityIdentity = QStringLiteral("1");
+  platform.collectionUuid = uuid;
+  platform.title = QStringLiteral("Mega Drive");
+  platform.description = QStringLiteral("A 16-bit home console.");
+  platform.customFields = customFieldsJson(
+      {{manufacturerKey, QStringLiteral("Sega")}, {generationKey, QStringLiteral("Fourth")}});
+  platform.source = QStringLiteral("screenscraper");
+  QVERIFY(db->saveEntityMetadata(platform));
+
+  EntityMetadataStore::EntityMetadata collectionRow;
+  collectionRow.entityType = QLatin1String(EntityMetadataStore::kTypeCollection);
+  collectionRow.entityIdentity = uuid;
+  collectionRow.collectionUuid = uuid;
+  collectionRow.customFields = customFieldsJson({{cpuKey, QStringLiteral("Motorola 68000")}});
+  collectionRow.source = QStringLiteral("wikidata");
+  QVERIFY(db->saveEntityMetadata(collectionRow));
+  // The platform row still supplies the summary (unchanged selection).
+  QCOMPARE(db->loadEntityMetadataForCollection(uuid).entityType,
+           QLatin1String(EntityMetadataStore::kTypePlatform));
+
+  details->applySidebarStateForCollection(0);
+  {
+    const DetailsPane::CollectionSummary &summary = pane->collectionSummaryForTesting();
+    QCOMPARE(specValue(summary, QStringLiteral("CPU")), QStringLiteral("Motorola 68000"));
+    QCOMPARE(summary.scrapedDescription, QStringLiteral("A 16-bit home console."));
+    QCOMPARE(summary.scrapedManufacturer, QStringLiteral("Sega"));
+    QCOMPARE(specValue(summary, QStringLiteral("Generation")), QStringLiteral("Fourth"));
+    // CPU keeps its registry place: before Generation.
+    QCOMPARE(summary.scrapedSpecs.size(), 2);
+    QCOMPARE(summary.scrapedSpecs.at(0).first, QStringLiteral("CPU"));
+  }
+
+  // When the platform row has a CPU of its own, that CPU is shown.
+  platform.customFields = customFieldsJson({{manufacturerKey, QStringLiteral("Sega")},
+                                            {generationKey, QStringLiteral("Fourth")},
+                                            {cpuKey, QStringLiteral("Platform CPU")}});
+  QVERIFY(db->saveEntityMetadata(platform));
+  details->refreshCollectionSummary();
+  {
+    const DetailsPane::CollectionSummary &summary = pane->collectionSummaryForTesting();
+    QCOMPARE(specValue(summary, QStringLiteral("CPU")), QStringLiteral("Platform CPU"));
+    QCOMPARE(summary.scrapedDescription, QStringLiteral("A 16-bit home console."));
+    QCOMPARE(summary.scrapedManufacturer, QStringLiteral("Sega"));
+    QCOMPARE(specValue(summary, QStringLiteral("Generation")), QStringLiteral("Fourth"));
+  }
+
+  // Both rows are untouched by the summary path (nothing copied or written).
+  const auto storedCollection =
+      db->loadEntityMetadata(collectionRow.entityType, collectionRow.entityIdentity, uuid);
+  QVERIFY(storedCollection.isOk());
+  QCOMPARE(storedCollection.value().customFields, collectionRow.customFields);
 }

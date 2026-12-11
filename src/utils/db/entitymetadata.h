@@ -90,6 +90,14 @@ struct EntityMetadata {
 [[nodiscard]] ErrorUtils::Result<EntityMetadata> loadForCollection(QSqlDatabase &db,
                                                                    const QString &collectionUuid);
 
+/// The newest collection-typed row for @p collectionUuid, whatever it holds
+/// (a CPU-only row included). Lets the collection summary show a CPU-only
+/// collection row's spec when loadForCollection chose a richer platform row
+/// (Kartend-5b5r1). Returns an empty EntityMetadata (with collectionUuid
+/// populated) when there is no collection-typed row.
+[[nodiscard]] ErrorUtils::Result<EntityMetadata>
+loadCollectionTypedForCollection(QSqlDatabase &db, const QString &collectionUuid);
+
 /// Inserts or updates the row for the metadata's key triple. Always
 /// refreshes `updated_at` to the current UTC ISO timestamp.
 [[nodiscard]] ErrorUtils::Result<bool> save(QSqlDatabase &db, const EntityMetadata &metadata);

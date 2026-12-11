@@ -147,6 +147,37 @@ ErrorUtils::Result<EntityMetadata> loadForCollection(QSqlDatabase &db,
   return first;
 }
 
+ErrorUtils::Result<EntityMetadata> loadCollectionTypedForCollection(QSqlDatabase &db,
+                                                                    const QString &collectionUuid) {
+  if (!db.isOpen()) {
+    return ErrorContext::warning(ErrorCode::DatabaseNotOpen, "Database not open",
+                                 "EntityMetadataStore::loadCollectionTypedForCollection");
+  }
+  QSqlQuery q(db);
+  if (!q.prepare(QStringLiteral("SELECT") + QLatin1String(SELECT_COLUMNS) +
+                 QStringLiteral("FROM entity_metadata WHERE collection_uuid = ? AND "
+                                "entity_type = ? ORDER BY updated_at DESC LIMIT 1"))) {
+    return ErrorContext::error(ErrorCode::DatabaseQueryFailed,
+                               "Failed to prepare entity_metadata collection-row select",
+                               "EntityMetadataStore::loadCollectionTypedForCollection")
+        .withDetails(q.lastError().text());
+  }
+  q.addBindValue(collectionUuid);
+  q.addBindValue(QLatin1String(kTypeCollection));
+  if (!q.exec()) {
+    return ErrorContext::error(ErrorCode::DatabaseQueryFailed,
+                               "entity_metadata collection-row select failed",
+                               "EntityMetadataStore::loadCollectionTypedForCollection")
+        .withDetails(q.lastError().text());
+  }
+  if (!q.next()) {
+    EntityMetadata empty;
+    empty.collectionUuid = collectionUuid;
+    return empty;
+  }
+  return fromQuery(q);
+}
+
 ErrorUtils::Result<bool> save(QSqlDatabase &db, const EntityMetadata &metadata) {
   if (!db.isOpen()) {
     return ErrorContext::warning(ErrorCode::DatabaseNotOpen, "Database not open",

@@ -483,6 +483,13 @@ if (TARGET kartend_core)
            COMMAND test_integration TestNavigationManager
                    testStartupLoadSchedulesSavedSelectionRestore)
   set_tests_properties(startup_selection_restore_session PROPERTIES TIMEOUT 900)
+  # Collection summary on the real sandboxed SQLite database (Kartend-5b5r1):
+  # the CPU stored on a CPU-only collection row shows as the CPU spec row
+  # while the platform row supplies everything else.
+  add_test(NAME collection_summary_collection_cpu
+           COMMAND test_integration TestDetailsPaneManager
+                   testCollectionSummaryShowsCollectionRowCpu)
+  set_tests_properties(collection_summary_collection_cpu PROPERTIES TIMEOUT 900)
   # The same start-up on the real sandboxed SQLite database (MainWindowFixture),
   # checked after the worker's count reply and the finished restore.
   add_test(NAME startup_selection_restore_after_count

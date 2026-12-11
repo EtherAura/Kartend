@@ -166,6 +166,19 @@ DatabaseManager::loadEntityMetadataForCollection(const QString &collectionUuid) 
   return result.value();
 }
 
+EntityMetadataStore::EntityMetadata
+DatabaseManager::loadCollectionEntityMetadata(const QString &collectionUuid) const {
+  auto result = EntityMetadataStore::loadCollectionTypedForCollection(
+      const_cast<QSqlDatabase &>(m_db), collectionUuid);
+  if (result.isError()) {
+    ErrorUtils::logError(result.error());
+    EntityMetadataStore::EntityMetadata empty;
+    empty.collectionUuid = collectionUuid;
+    return empty;
+  }
+  return result.value();
+}
+
 // ─── ItemArtworkStore facades ─────────────────────────────────────────────────
 
 QList<ItemArtworkStore::ItemArtwork> DatabaseManager::loadItemArtwork(const QString &collectionUuid,
