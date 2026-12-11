@@ -119,6 +119,16 @@ public:
     empty.collectionUuid = collectionUuid;
     return empty;
   }
+  /// Newest collection-typed entity row for @p collectionUuid (a CPU-only row
+  /// included) — an empty-but-keyed value when none exists. The collection
+  /// summary reads spec fields the chosen row lacks from it (Kartend-5b5r1).
+  /// Defaulted like the ones above so unrelated test doubles keep compiling.
+  [[nodiscard]] virtual EntityMetadataStore::EntityMetadata
+  loadCollectionEntityMetadata(const QString &collectionUuid) const {
+    EntityMetadataStore::EntityMetadata empty;
+    empty.collectionUuid = collectionUuid;
+    return empty;
+  }
   /// Batch counterpart to loadItemMetadata. Returns a (path -> metadata)
   /// hash covering exactly @p paths. Paths without a row in item_metadata
   /// map to an empty-but-keyed ItemMetadata (mirrors single-load behaviour).
