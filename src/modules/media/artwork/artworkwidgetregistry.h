@@ -67,11 +67,9 @@ public:
   /// most likely already off-screen during a long scroll.
   static constexpr int kMaxPending = 300;
 
-  /// Snapshot the pending queue and clear it atomically — caller may then
-  /// partition / process / write back. setPending() restores whatever
-  /// remains.
+  /// Drain the pending queue atomically. Use enqueuePending() to requeue
+  /// entries so deduplication and the FIFO cap apply.
   [[nodiscard]] QList<ArtworkInfo> takePending();
-  void setPending(QList<ArtworkInfo> list);
 
   /// Drop every entry referencing @p widget across loaded / path / pending.
   /// Used by destroyed handlers, pool recycling, and addPendingArtwork's
