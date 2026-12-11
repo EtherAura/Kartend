@@ -3,10 +3,8 @@
  * @brief Unit tests for ArtworkManager static helpers, lifecycle safety,
  *        cancellation, pending-queue dedup, and QPointer-based widget tracking.
  *
- * These tests focus on the surfaces that can be exercised without driving the
- * full QtConcurrent worker pipeline: static image processing, cancellation
- * idempotence, addPendingArtwork dedup, clearPendingArtworkForWidget, and
- * the QPointer race during clearWidgetReferences after widget deletion.
+ * Covers static image processing, cancellation, dispatcher completion,
+ * pending artwork dedup, and widget tracking after deletion.
  */
 
 #include "applicationcontext.h"
@@ -23,6 +21,7 @@
 #include <memory>
 #include <QApplication>
 #include <QDateTime>
+#include <QFile>
 #include <QImage>
 #include <QPalette>
 #include <QPixmap>
@@ -31,6 +30,7 @@
 #include <QStackedWidget>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThread>
 #include <QWidget>
 
 class TestArtworkManager : public QObject {
@@ -71,6 +71,7 @@ private slots:
 
   void testDispatcher_decodeSize_data();
   void testDispatcher_decodeSize();
+  void testDispatcher_precacheMixedDecodeResults();
 
   // ArtworkLoadDispatcher generation-counter regression coverage (Kartend-7rpq)
   void testDispatcher_dispatchAfterCancelAllStillCompletes();
@@ -458,6 +459,63 @@ void TestArtworkManager::testDispatcher_decodeSize() {
   const QImage &image = results.constFirst().image;
   QVERIFY(!image.isNull());
   QCOMPARE(std::max(image.width(), image.height()), expectedEdge);
+}
+
+void TestArtworkManager::testDispatcher_precacheMixedDecodeResults() {
+  QTemporaryDir fixtures;
+  QVERIFY(fixtures.isValid());
+  const QString validPath = fixtures.filePath("valid.png");
+  const QString missingPath = fixtures.filePath("missing.png");
+  const QString corruptPath = fixtures.filePath("corrupt.png");
+
+  QImage image(64, 64, QImage::Format_RGB32);
+  image.fill(Qt::cyan);
+  QVERIFY(image.save(validPath, "PNG"));
+  QVERIFY(!QFile::exists(missingPath));
+  {
+    QFile corruptFile(corruptPath);
+    const QByteArray garbage("invalid PNG data");
+    QVERIFY(corruptFile.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    QCOMPARE(corruptFile.write(garbage), garbage.size());
+    QVERIFY(corruptFile.flush());
+  }
+
+  struct Completion {
+    std::atomic<int> invocations{0};
+    std::atomic<bool> wrongThread{false};
+    QStringList paths;
+    QList<ArtworkPrecacheResult> results;
+    int requestedCount = 0;
+  };
+  const auto completion = std::make_shared<Completion>();
+  QThread *const applicationThread = QCoreApplication::instance()->thread();
+  const QStringList paths{validPath, missingPath, corruptPath};
+  ArtworkLoadDispatcher dispatcher(nullptr);
+  dispatcher.dispatchPrecacheBatch(
+      paths, [completion, applicationThread](const QStringList &requestedPaths,
+                                             const QList<ArtworkPrecacheResult> &results,
+                                             int requestedCount, qint64 /*elapsedMs*/) {
+        // Only the application thread may write the payload the test reads.
+        if (QThread::currentThread() == applicationThread) {
+          completion->paths = requestedPaths;
+          completion->results = results;
+          completion->requestedCount = requestedCount;
+        } else {
+          completion->wrongThread = true;
+        }
+        ++completion->invocations;
+      });
+
+  QTRY_VERIFY_WITH_TIMEOUT(completion->invocations.load() > 0, 10000);
+  // Keep the dispatcher alive and process events so a duplicate can arrive.
+  QTest::qWait(100);
+  QCOMPARE(completion->invocations.load(), 1);
+  QVERIFY2(!completion->wrongThread.load(), "precache callback ran outside the application thread");
+  QCOMPARE(completion->paths, paths);
+  QCOMPARE(completion->requestedCount, 3);
+  QCOMPARE(completion->results.size(), 1);
+  QCOMPARE(completion->results.constFirst().artworkPath, validPath);
+  QVERIFY(!completion->results.constFirst().image.isNull());
 }
 
 // ─── ArtworkLoadDispatcher generation-counter coverage (Kartend-7rpq) ───────
