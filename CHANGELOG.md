@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.29] - 2026-12-11
+
 ### Fixed
 
 - Imported PC game names with escaped characters, such as spaces, now display correctly.
@@ -336,7 +338,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Releases 0.0.1 through 0.0.20 are archived in
 [docs/changelogs/v0.0.x.md](docs/changelogs/v0.0.x.md).
 
-[Unreleased]: https://github.com/EtherAura/Kartend/compare/v0.0.28...HEAD
+[Unreleased]: https://github.com/EtherAura/Kartend/compare/v0.0.29...HEAD
+[0.0.29]: https://github.com/EtherAura/Kartend/compare/v0.0.28...v0.0.29
 [0.0.28]: https://github.com/EtherAura/Kartend/compare/v0.0.27...v0.0.28
 [0.0.27]: https://github.com/EtherAura/Kartend/compare/v0.0.26...v0.0.27
 [0.0.26]: https://github.com/EtherAura/Kartend/compare/v0.0.25...v0.0.26
