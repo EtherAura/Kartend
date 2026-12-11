@@ -119,11 +119,6 @@ QList<ArtworkInfo> ArtworkWidgetRegistry::takePending() {
   return out;
 }
 
-void ArtworkWidgetRegistry::setPending(QList<ArtworkInfo> list) {
-  QMutexLocker locker(&m_mutex);
-  m_pending = std::move(list);
-}
-
 void ArtworkWidgetRegistry::removeAllEntriesFor(ItemWidget *widget) {
   if (!widget) {
     return;
