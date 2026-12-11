@@ -1,8 +1,10 @@
 #include "test_navigationmanager.h"
 
+#include "../support/inspectordb.h"
 #include "applicationcontext.h"
 #include "applicationmanager.h"
 #include "collection/collectionconfig.h"
+#include "collection/collectioncontext.h"
 #include "collection/hierarchyhelpers.h"
 #include "collection/typehelpers.h"
 #include "emptystatewidget.h"
@@ -10,6 +12,7 @@
 #include "idatabasemanager.h"
 #include "interactionmanager.h"
 #include "isettingsmanager.h"
+#include "launcherimportservice.h"
 #include "mainwindow.h"
 // Kartend-rxaru: the after-count start-up restore needs the real count reply,
 // so that one slot runs on the real on-disk SQLite fixture instead.
@@ -26,6 +29,8 @@
 #include "settingsmanager.h"
 #include "settingsutils.h"
 
+#include <algorithm>
+#include <QAction>
 #include <QCoreApplication>
 #include <QDir>
 #include <QEvent>
@@ -36,7 +41,10 @@
 #include <QList>
 #include <QObject>
 #include <QPointer>
+#include <QScopeGuard>
 #include <QSignalSpy>
+#include <QSqlQuery>
+#include <QStatusBar>
 #include <QString>
 #include <QStringList>
 #include <QTemporaryDir>
@@ -733,4 +741,113 @@ void TestNavigationManager::testStartupSelectionRestoredAfterCountReply() {
   QCOMPARE(scroll->filePathForVisualIndex(sel->currentSelectedIndex()), filePaths[kSavedIndex]);
   QVERIFY(sel->currentSelectedIndex() != 0);
   QVERIFY(sel->currentSelectedIndex() != kViewportStart);
+}
+
+void TestNavigationManager::testLauncherSyncKeepsImportedItemsInParentGrid() {
+#ifdef Q_OS_WIN
+  QSKIP("The Desktop Menu launcher source uses XDG directories.");
+#else
+  QTemporaryDir root;
+  QVERIFY(root.isValid());
+  const QString share = root.filePath(QStringLiteral("share"));
+  QVERIFY(QDir().mkpath(share + QStringLiteral("/applications")));
+
+  const QByteArray oldHome = qgetenv("XDG_DATA_HOME");
+  const QByteArray oldDirs = qgetenv("XDG_DATA_DIRS");
+  const auto restoreXdg = qScopeGuard([&]() {
+    oldHome.isNull() ? qunsetenv("XDG_DATA_HOME") : qputenv("XDG_DATA_HOME", oldHome);
+    oldDirs.isNull() ? qunsetenv("XDG_DATA_DIRS") : qputenv("XDG_DATA_DIRS", oldDirs);
+  });
+  QVERIFY(qputenv("XDG_DATA_HOME", share.toUtf8()));
+  QVERIFY(qputenv("XDG_DATA_DIRS", share.toUtf8()));
+
+  const auto writeDesktopEntry = [&](const QString &name) {
+    QFile file(QDir(share).filePath(QStringLiteral("applications/%1.desktop").arg(name)));
+    const QByteArray entry =
+        "[Desktop Entry]\nType=Application\nExec=example-game\nCategories=Game;\nName=" +
+        name.toUtf8() + '\n';
+    return file.open(QIODevice::WriteOnly) && file.write(entry) == entry.size();
+  };
+  QVERIFY(writeDesktopEntry(QStringLiteral("Alpha")));
+
+  auto parent = makeCollectionStub(QStringLiteral("Games"));
+  parent.showAllSubcollectionItems = true;
+  auto imported = makeCollectionStub(QStringLiteral("Desktop Menu"), 0);
+  imported.mediaDirectory = root.filePath(QStringLiteral("stubs"));
+  imported.extensions = {QStringLiteral("kartlink")};
+  imported.importSource = QString::fromLatin1(LauncherImportService::kSourceXdg);
+  const auto initialSync =
+      LauncherImportService::syncSource(imported.importSource, imported.mediaDirectory, {},
+                                        LauncherImportService::ImportScope::Installed);
+  QCOMPARE(initialSync.syncedStubs.size(), 1);
+  const QString existingPath = initialSync.syncedStubs.first().path;
+
+  KartendTest::MainWindowFixture fixture([&]() {
+    ApplicationContext seedCtx;
+    SettingsManager seedSettings(&seedCtx);
+    if (seedSettings.saveCollections({parent, imported}).isError()) {
+      qFatal("failed to seed launcher collections");
+    }
+  });
+  MainWindow *win = fixture.window();
+  auto *appMgr = win->getApplicationManager();
+  auto *scroll = appMgr->getScrollManager();
+  auto *db = appMgr->getDatabaseManager();
+  QTRY_COMPARE_WITH_TIMEOUT(win->m_currentCollectionIndex, 0, 10000);
+  QTRY_COMPARE_WITH_TIMEOUT(scroll->filePathForVisualIndex(1), existingPath, 10000);
+  QCOMPARE(scroll->getTotalItems(), 2); // the child collection tile plus its game
+
+  KartendTest::InspectorDb inspector(db->databaseFilePath(), QStringLiteral("launcher-sync"));
+  QVERIFY(inspector.isOpen());
+  {
+    QSqlQuery query(inspector.db());
+    QVERIFY(query.exec(QStringLiteral("PRAGMA busy_timeout=5000")));
+    QVERIFY(query.prepare(QStringLiteral("UPDATE items SET play_count=7 WHERE path=?")));
+    query.addBindValue(existingPath);
+    QVERIFY(query.exec());
+    QCOMPARE(query.numRowsAffected(), 1);
+  }
+
+  QVERIFY(writeDesktopEntry(QStringLiteral("Beta")));
+  QAction *syncAction = nullptr;
+  for (auto *action : win->actions()) {
+    if (action->text() == QStringLiteral("Sync Launcher Collections")) {
+      syncAction = action;
+      break;
+    }
+  }
+  QVERIFY(syncAction);
+  QSignalSpy invalidations(db, &IDatabaseManager::cacheInvalidated);
+  syncAction->trigger();
+
+  QTRY_VERIFY_WITH_TIMEOUT(
+      win->statusBar()->currentMessage().startsWith(QStringLiteral("Launcher sync:")), 10000);
+  // The controller has queued all its database work by the time it reports
+  // completion. Wait for a later query on the same worker before checking
+  // for an invalidation, even if a startup scan has already updated the grid.
+  constexpr int probeToken = -1;
+  QSignalSpy countReplies(db, &IDatabaseManager::itemCountLoadedWithToken);
+  CollectionContext probe;
+  probe.currentIndex = 0;
+  probe.config = parent;
+  db->fetchItemCount(probe, {parent, imported}, QStringLiteral("Alpha"), probeToken);
+  QTRY_VERIFY_WITH_TIMEOUT(
+      std::ranges::any_of(countReplies,
+                          [](const auto &reply) { return reply.at(1).toInt() == probeToken; }),
+      10000);
+  QVERIFY(invalidations.isEmpty());
+
+  QTRY_COMPARE_WITH_TIMEOUT(scroll->getTotalItems(), 3, 10000);
+  QCOMPARE(win->m_currentCollectionIndex, 0);
+  QTRY_COMPARE_WITH_TIMEOUT(scroll->filePathForVisualIndex(1), existingPath, 10000);
+  QTRY_VERIFY_WITH_TIMEOUT(QFileInfo(scroll->filePathForVisualIndex(2)).completeBaseName() ==
+                               QStringLiteral("Beta"),
+                           10000);
+
+  QSqlQuery query(inspector.db());
+  QVERIFY(query.prepare(QStringLiteral("SELECT play_count FROM items WHERE path=?")));
+  query.addBindValue(existingPath);
+  QVERIFY(query.exec() && query.next());
+  QCOMPARE(query.value(0).toInt(), 7);
+#endif
 }

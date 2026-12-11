@@ -550,24 +550,20 @@ void MainWindow::connectDatabaseManager() {
       }
     };
     lic.refreshCollection = [this](int collectionIndex) {
-      // Background enrichment targets a specific collection; if the user is
-      // viewing a different one, safeReloadCollection's fallback would rebuild
-      // the CURRENT view instead (scroll/artwork churn for a refresh of
-      // another collection — Kartend-xkdxn). Invalidate the target's cache so
-      // its next open sees the fresh metadata, and leave the view alone.
-      if (collectionIndex != m_currentCollectionIndex) {
-        if (auto *dbManager = m_appManager->getDatabaseManager();
-            dbManager && collectionIndex >= 0 && collectionIndex < m_collections.size()) {
-          const CollectionConfig &config = m_collections[collectionIndex];
-          const QString mediaDir =
-              SettingsUtils::expandConfigVariables(config.mediaDirectory, config.name);
-          dbManager->invalidateCollectionCache(
-              CollectionUtils::computeCollectionUuid(config.name, mediaDir));
-        }
+      if (m_currentCollectionIndex < 0 || m_currentCollectionIndex >= m_collections.size()) {
         return;
       }
-      if (auto *navManager = m_appManager->getNavigationManager()) {
-        navManager->safeReloadCollection(collectionIndex);
+      const auto &current = m_collections.at(m_currentCollectionIndex);
+      const bool showsImportedItems =
+          collectionIndex == m_currentCollectionIndex ||
+          (current.showAllSubcollectionItems &&
+           m_hierarchyCache.allDescendants(m_currentCollectionIndex).contains(collectionIndex));
+      // Opening an off-screen collection checks the stub directory for changes.
+      // Clearing its database rows here would remove play counts and ratings
+      // and leave views with counts based on the missing rows.
+      if (auto *navManager = m_appManager->getNavigationManager();
+          navManager && showsImportedItems) {
+        navManager->safeReloadCollection(m_currentCollectionIndex);
       }
     };
     lic.showStatusMessage = [this](const QString &message) {

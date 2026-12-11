@@ -65,6 +65,7 @@ private slots:
   // checked after the background count reply has landed and the restore has
   // finished. Registered on its own as startup_selection_restore_after_count.
   void testStartupSelectionRestoredAfterCountReply();
+  void testLauncherSyncKeepsImportedItemsInParentGrid();
 };
 
 #endif // KARTEND_TESTS_TEST_NAVIGATIONMANAGER_H
