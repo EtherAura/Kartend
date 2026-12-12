@@ -161,6 +161,8 @@ void TestDesktopEntry::gameCategoryExcludesTools() {
   // The ProtonUp-Qt shape: a gaming tool declares Game beside a tool category.
   QVERIFY(!DesktopEntryFile::isGame({QStringLiteral("Game"), QStringLiteral("Utility")}));
   QVERIFY(!DesktopEntryFile::isGame({QStringLiteral("Game"), QStringLiteral("Settings")}));
+  QVERIFY(!DesktopEntryFile::isGame({QStringLiteral("Game"), QStringLiteral("System")}));
+  QVERIFY(!DesktopEntryFile::isGame({QStringLiteral("Game"), QStringLiteral("Development")}));
   QVERIFY(!DesktopEntryFile::isGame({}));
   // Emulator frontends (RetroArch ships exactly "Game;Emulator;") DO count.
   // Launching another frontend from Kartend is a supported workflow, so this
