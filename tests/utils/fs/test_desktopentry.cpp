@@ -197,7 +197,7 @@ void TestDesktopEntry::iconLookupPrefersLargestRaster() {
   writeFile(root + QStringLiteral("/icons/hicolor/64x64/apps/thegame.png"), "x");
   writeFile(root + QStringLiteral("/icons/hicolor/256x256/apps/thegame.png"), "x");
   writeFile(root + QStringLiteral("/pixmaps/oldgame.png"), "x");
-  // SVG only: not usable as artwork, so it must not be reported.
+  // findIcon() reports the SVG-only icon only after checking every raster location.
   writeFile(root + QStringLiteral("/icons/hicolor/scalable/apps/vector.svg"), "x");
 
   QVERIFY(DesktopEntryFile::findIcon(QStringLiteral("thegame"), {root})
