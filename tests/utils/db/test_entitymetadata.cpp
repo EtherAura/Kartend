@@ -1,9 +1,10 @@
 // Tests for EntityMetadataStore::load / loadForCollection / save / remove
-// against an in-memory SQLite database with the full schema applied via
-// DbMigrations (the entity_metadata table lands in v27). Same harness as
-// test_itemmetadata.cpp — real database, no mocking (docs/dev/testing.md).
+// against SQLite databases with the full schema applied via DbMigrations
+// (the entity_metadata table lands in v27).
+#include <QScopeGuard>
 #include <QSqlDatabase>
 #include <QSqlQuery>
+#include <QTemporaryDir>
 #include <QTest>
 #include <QThread>
 
@@ -14,9 +15,9 @@ using EntityMetadataStore::EntityMetadata;
 
 namespace {
 
-QSqlDatabase openMemoryDb(const QString &conn) {
+QSqlDatabase openDb(const QString &conn, const QString &path = QStringLiteral(":memory:")) {
   QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", conn);
-  db.setDatabaseName(":memory:");
+  db.setDatabaseName(path);
   if (!db.open()) {
     return db;
   }
@@ -56,12 +57,14 @@ private slots:
   void saveUpsertsOnTheKeyTriple();
   void missingRowLoadsEmptyButKeyed();
   void loadForCollectionPrefersCollectionRowsOverNewerPlatformRows();
+  void loadForCollectionCpuMetadata_data();
+  void loadForCollectionCpuMetadata();
   void removeDeletesExactlyTheKeyedRow();
 };
 
 void TestEntityMetadata::saveRoundTripsThroughLoad() {
   const QString conn = QStringLiteral("entitymeta-roundtrip");
-  QSqlDatabase db = openMemoryDb(conn);
+  QSqlDatabase db = openDb(conn);
   QVERIFY(db.isOpen());
 
   const EntityMetadata saved = sampleCollectionRow();
@@ -82,7 +85,7 @@ void TestEntityMetadata::saveRoundTripsThroughLoad() {
 
 void TestEntityMetadata::saveUpsertsOnTheKeyTriple() {
   const QString conn = QStringLiteral("entitymeta-upsert");
-  QSqlDatabase db = openMemoryDb(conn);
+  QSqlDatabase db = openDb(conn);
   QVERIFY(db.isOpen());
 
   EntityMetadata row = sampleCollectionRow();
@@ -108,7 +111,7 @@ void TestEntityMetadata::saveUpsertsOnTheKeyTriple() {
 
 void TestEntityMetadata::missingRowLoadsEmptyButKeyed() {
   const QString conn = QStringLiteral("entitymeta-missing");
-  QSqlDatabase db = openMemoryDb(conn);
+  QSqlDatabase db = openDb(conn);
   QVERIFY(db.isOpen());
 
   auto loaded = EntityMetadataStore::load(db, EntityMetadataStore::kTypePlatform,
@@ -128,7 +131,7 @@ void TestEntityMetadata::missingRowLoadsEmptyButKeyed() {
 
 void TestEntityMetadata::loadForCollectionPrefersCollectionRowsOverNewerPlatformRows() {
   const QString conn = QStringLiteral("entitymeta-priority");
-  QSqlDatabase db = openMemoryDb(conn);
+  QSqlDatabase db = openDb(conn);
   QVERIFY(db.isOpen());
 
   // Collection row first, then a NEWER platform row for the same
@@ -158,9 +161,60 @@ void TestEntityMetadata::loadForCollectionPrefersCollectionRowsOverNewerPlatform
   closeAndRemove(db, conn);
 }
 
+void TestEntityMetadata::loadForCollectionCpuMetadata_data() {
+  QTest::addColumn<QString>("collectionTitle");
+  QTest::addColumn<bool>("hasPlatform");
+  QTest::addColumn<bool>("platformWins");
+
+  QTest::newRow("cpu-only-with-platform") << QString() << true << true;
+  QTest::newRow("cpu-only-without-platform") << QString() << false << false;
+  QTest::newRow("cpu-and-title-with-platform")
+      << QStringLiteral("Open Source Games") << true << false;
+}
+
+void TestEntityMetadata::loadForCollectionCpuMetadata() {
+  QFETCH(QString, collectionTitle);
+  QFETCH(bool, hasPlatform);
+  QFETCH(bool, platformWins);
+
+  QTemporaryDir tempDir;
+  QVERIFY(tempDir.isValid());
+  const QString conn = QStringLiteral("entitymeta-cpu");
+  QSqlDatabase db = openDb(conn, tempDir.filePath(QStringLiteral("metadata.sqlite")));
+  const auto cleanup = qScopeGuard([&] { closeAndRemove(db, conn); });
+  QVERIFY(db.isOpen());
+
+  EntityMetadata collection;
+  collection.entityType = EntityMetadataStore::kTypeCollection;
+  collection.entityIdentity = QStringLiteral("uuid-osg");
+  collection.collectionUuid = collection.entityIdentity;
+  collection.title = collectionTitle;
+  collection.customFields = QStringLiteral(R"({"cpu":"Motorola 68000"})");
+  QVERIFY(EntityMetadataStore::save(db, collection).isOk());
+
+  EntityMetadata platform;
+  platform.entityType = EntityMetadataStore::kTypePlatform;
+  platform.entityIdentity = QStringLiteral("75");
+  platform.collectionUuid = collection.collectionUuid;
+  platform.description = QStringLiteral("Console boilerplate.");
+  if (hasPlatform) {
+    QVERIFY(EntityMetadataStore::save(db, platform).isOk());
+  }
+
+  const auto best = EntityMetadataStore::loadForCollection(db, collection.collectionUuid);
+  QVERIFY(best.isOk());
+  const EntityMetadata &expected = platformWins ? platform : collection;
+  QCOMPARE(best.value().entityType, expected.entityType);
+  QCOMPARE(best.value().entityIdentity, expected.entityIdentity);
+  QCOMPARE(best.value().collectionUuid, expected.collectionUuid);
+  QCOMPARE(best.value().title, expected.title);
+  QCOMPARE(best.value().description, expected.description);
+  QCOMPARE(best.value().customFields, expected.customFields);
+}
+
 void TestEntityMetadata::removeDeletesExactlyTheKeyedRow() {
   const QString conn = QStringLiteral("entitymeta-remove");
-  QSqlDatabase db = openMemoryDb(conn);
+  QSqlDatabase db = openDb(conn);
   QVERIFY(db.isOpen());
 
   EntityMetadata a = sampleCollectionRow();
