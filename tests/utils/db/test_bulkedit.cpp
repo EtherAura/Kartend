@@ -18,6 +18,12 @@ private slots:
   void clearRating_skipsRowsAlreadyUnset();
   void changedFlagDrivesPersistencePath();
   void source_stampedOnChangedRowsOnly();
+  void setFlag_onlyChangesRowsThatNeedIt_data();
+  void setFlag_onlyChangesRowsThatNeedIt();
+  void blankTagParameter_leavesRowsUnchanged_data();
+  void blankTagParameter_leavesRowsUnchanged();
+  void actionRequiresParameter_data();
+  void actionRequiresParameter();
 };
 
 namespace {
@@ -115,6 +121,84 @@ void TestBulkEdit::source_stampedOnChangedRowsOnly() {
   const auto out2 = BulkEdit::applyAction(Action::ClearRating, QString(), rated);
   QVERIFY(!out2[0].changed);
   QCOMPARE(out2[0].metadata.source, QStringLiteral("screenscraper"));
+}
+
+void TestBulkEdit::setFlag_onlyChangesRowsThatNeedIt_data() {
+  QTest::addColumn<Action>("action");
+  QTest::addColumn<bool>("pinnedFlag");
+  QTest::addColumn<bool>("requestedValue");
+
+  QTest::newRow("MarkPinned") << Action::MarkPinned << true << true;
+  QTest::newRow("UnmarkPinned") << Action::UnmarkPinned << true << false;
+  QTest::newRow("MarkContinueLater") << Action::MarkContinueLater << false << true;
+  QTest::newRow("UnmarkContinueLater") << Action::UnmarkContinueLater << false << false;
+}
+
+void TestBulkEdit::setFlag_onlyChangesRowsThatNeedIt() {
+  QFETCH(Action, action);
+  QFETCH(bool, pinnedFlag);
+  QFETCH(bool, requestedValue);
+  const auto flag = pinnedFlag ? &ItemMetadata::isPinned : &ItemMetadata::continueLater;
+
+  ItemMetadata unset = makeItem("/unset");
+  unset.*flag = false;
+  unset.source = QStringLiteral("screenscraper");
+  ItemMetadata set = makeItem("/set");
+  set.*flag = true;
+  set.source = QStringLiteral("thegamesdb");
+
+  const auto out = BulkEdit::applyAction(action, QString(), {unset, set});
+  QCOMPARE(out.size(), 2);
+  QCOMPARE(out[0].metadata.*flag, requestedValue);
+  QCOMPARE(out[1].metadata.*flag, requestedValue);
+  QCOMPARE(out[0].changed, requestedValue);
+  QCOMPARE(out[1].changed, !requestedValue);
+  const int unchangedRow = requestedValue ? 1 : 0;
+  QCOMPARE(out[unchangedRow].metadata.source, requestedValue ? set.source : unset.source);
+}
+
+void TestBulkEdit::blankTagParameter_leavesRowsUnchanged_data() {
+  QTest::addColumn<Action>("action");
+  QTest::addColumn<QString>("parameter");
+
+  QTest::newRow("AddTag-empty") << Action::AddTag << QStringLiteral("");
+  QTest::newRow("AddTag-spaces") << Action::AddTag << QStringLiteral("   ");
+  QTest::newRow("RemoveTag-empty") << Action::RemoveTag << QStringLiteral("");
+  QTest::newRow("RemoveTag-spaces") << Action::RemoveTag << QStringLiteral("   ");
+}
+
+void TestBulkEdit::blankTagParameter_leavesRowsUnchanged() {
+  QFETCH(Action, action);
+  QFETCH(QString, parameter);
+  ItemMetadata original = makeItem("/a", ItemMetadataStore::serializeTags({"Live", "Jazz"}));
+  original.source = QStringLiteral("screenscraper");
+
+  const auto out = BulkEdit::applyAction(action, parameter, {original});
+  QCOMPARE(out.size(), 1);
+  QVERIFY(!out[0].changed);
+  QCOMPARE(out[0].metadata.tags, original.tags);
+  QCOMPARE(out[0].metadata.source, original.source);
+}
+
+void TestBulkEdit::actionRequiresParameter_data() {
+  QTest::addColumn<Action>("action");
+  QTest::addColumn<bool>("requiresParameter");
+
+  QTest::newRow("AddTag") << Action::AddTag << true;
+  QTest::newRow("RemoveTag") << Action::RemoveTag << true;
+  QTest::newRow("MarkPinned") << Action::MarkPinned << false;
+  QTest::newRow("UnmarkPinned") << Action::UnmarkPinned << false;
+  QTest::newRow("MarkHidden") << Action::MarkHidden << false;
+  QTest::newRow("UnmarkHidden") << Action::UnmarkHidden << false;
+  QTest::newRow("MarkContinueLater") << Action::MarkContinueLater << false;
+  QTest::newRow("UnmarkContinueLater") << Action::UnmarkContinueLater << false;
+  QTest::newRow("ClearRating") << Action::ClearRating << false;
+}
+
+void TestBulkEdit::actionRequiresParameter() {
+  QFETCH(Action, action);
+  QFETCH(bool, requiresParameter);
+  QCOMPARE(BulkEdit::actionRequiresParameter(action), requiresParameter);
 }
 
 QTEST_MAIN(TestBulkEdit)
