@@ -81,12 +81,11 @@ struct EntityMetadata {
                                                       const QString &entityIdentity,
                                                       const QString &collectionUuid);
 
-/// The newest row for a collection regardless of entity type — what the
-/// details pane's collection summary asks for ("tell me about this
-/// collection, whichever scrape produced it"). Collection-typed rows win
-/// over platform-typed rows of the same age so a franchise description
-/// outranks console boilerplate. Returns an empty EntityMetadata (with
-/// collectionUuid populated) when the collection has no rows.
+/// Ranks collection-typed rows ahead of platform-typed rows regardless of age,
+/// with rows of each type ordered newest first. Returns the first ranked row
+/// that is not a CPU-only collection row. If every row is skipped, returns the
+/// first ranked row. Returns an empty EntityMetadata (with collectionUuid
+/// populated) when the collection has no rows.
 [[nodiscard]] ErrorUtils::Result<EntityMetadata> loadForCollection(QSqlDatabase &db,
                                                                    const QString &collectionUuid);
 
