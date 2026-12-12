@@ -22,6 +22,7 @@ private slots:
   void parsesGroupBoundariesAndCrlf();
   void gameCategoryExcludesTools();
   void execProgramHandlesQuotingAndFieldCodes();
+  void execProgramHandlesQuotedEscapes();
   void iconLookupPrefersLargestRaster();
   void shareRootsFollowXdgEnvironment();
   void shareRootsIgnoreRelativeXdgPaths();
@@ -180,6 +181,15 @@ void TestDesktopEntry::execProgramHandlesQuotingAndFieldCodes() {
            QStringLiteral("/opt/My Game/run"));
   QVERIFY(DesktopEntryFile::execProgram(QString()).isEmpty());
   QVERIFY(DesktopEntryFile::execProgram(QStringLiteral("%U")).isEmpty());
+}
+
+void TestDesktopEntry::execProgramHandlesQuotedEscapes() {
+  QCOMPARE(DesktopEntryFile::execProgram(QStringLiteral("\"/opt/A \\\"B\\\"/run\" %f")),
+           QStringLiteral("/opt/A \"B\"/run"));
+  QCOMPARE(DesktopEntryFile::execProgram(QStringLiteral("\"/opt/back\\\\slash/run\"")),
+           QStringLiteral("/opt/back\\slash/run"));
+  QCOMPARE(DesktopEntryFile::execProgram(QStringLiteral("\"/opt/game")),
+           QStringLiteral("/opt/game"));
 }
 
 void TestDesktopEntry::iconLookupPrefersLargestRaster() {
