@@ -52,6 +52,7 @@ private slots:
   void isNotEmptyForAnyPopulatedField();
   void loadReturnsEmptyForMissingRow();
   void saveAndLoadRoundTrip();
+  void loadBatchAcrossChunkBoundaries();
   void saveOverwritesExistingRow();
   void distinguishesByCollectionUuid();
   void removeDeletesRow();
@@ -231,6 +232,53 @@ void TestItemMetadata::saveAndLoadRoundTrip() {
   db.close();
   QVERIFY(!ItemMetadataStore::load(db, m.collectionUuid, m.path).isOk());
   QVERIFY(!ItemMetadataStore::loadBatch(db, m.collectionUuid, {}).isOk());
+}
+
+void TestItemMetadata::loadBatchAcrossChunkBoundaries() {
+  const QString conn = "im_batch_chunk_boundaries";
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  auto db = openDb(conn, dir.filePath("metadata.db"));
+  const auto cleanup = qScopeGuard([&] { closeAndRemove(db, conn); });
+  QVERIFY(db.isOpen());
+
+  constexpr int pathCount = 1801;
+  const QString collectionUuid = "uuid-1";
+  QStringList paths;
+  paths.reserve(pathCount);
+  for (int i = 0; i < pathCount; ++i) {
+    paths.append(QStringLiteral("/games/item-%1.rom").arg(i));
+  }
+
+  // Seed the first row, both sides of the first boundary, and the final chunk.
+  QHash<QString, QString> savedTitles;
+  for (int index : {0, 899, 900, 1800}) {
+    ItemMetadata metadata;
+    metadata.collectionUuid = collectionUuid;
+    metadata.path = paths.at(index);
+    metadata.title = QStringLiteral("Title %1").arg(index);
+    const auto saved = ItemMetadataStore::save(db, metadata);
+    QVERIFY(saved.isOk());
+    QVERIFY(saved.value());
+    savedTitles.insert(metadata.path, metadata.title);
+  }
+
+  const auto batch = ItemMetadataStore::loadBatch(db, collectionUuid, paths);
+  QVERIFY(batch.isOk());
+  const auto &entries = batch.value();
+  QCOMPARE(entries.size(), pathCount);
+  for (const QString &path : paths) {
+    const auto entry = entries.constFind(path);
+    QVERIFY2(entry != entries.cend(), qPrintable(path));
+    QCOMPARE(entry->path, path);
+    QCOMPARE(entry->collectionUuid, collectionUuid);
+    const auto title = savedTitles.constFind(path);
+    if (title != savedTitles.cend()) {
+      QCOMPARE(entry->title, *title);
+    } else {
+      QVERIFY2(entry->isEmpty(), qPrintable(path));
+    }
+  }
 }
 
 void TestItemMetadata::saveOverwritesExistingRow() {
