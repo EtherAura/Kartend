@@ -1,5 +1,4 @@
-// Tests for ItemMetadataStore::load / save / remove against an in-memory
-// SQLite database with the v5 schema applied via DbMigrations.
+// Tests for ItemMetadataStore against SQLite with the schema applied via DbMigrations.
 #include <QDir>
 #include <QFile>
 #include <QScopeGuard>
@@ -16,9 +15,9 @@ using ItemMetadataStore::ItemMetadata;
 
 namespace {
 
-QSqlDatabase openMemoryDb(const QString &conn) {
+QSqlDatabase openDb(const QString &conn, const QString &fileName) {
   QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", conn);
-  db.setDatabaseName(":memory:");
+  db.setDatabaseName(fileName);
   if (!db.open()) {
     return db;
   }
@@ -31,6 +30,10 @@ QSqlDatabase openMemoryDb(const QString &conn) {
          "name TEXT, path TEXT, last_modified TEXT)");
   DbMigrations::applySchemaMigrations(db, "test");
   return db;
+}
+
+QSqlDatabase openMemoryDb(const QString &conn) {
+  return openDb(conn, ":memory:");
 }
 
 void closeAndRemove(QSqlDatabase &db, const QString &conn) {
@@ -138,11 +141,15 @@ void TestItemMetadata::loadReturnsEmptyForMissingRow() {
 
 void TestItemMetadata::saveAndLoadRoundTrip() {
   const QString conn = "im_round_trip";
-  auto db = openMemoryDb(conn);
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  auto db = openDb(conn, dir.filePath("metadata.db"));
+  const auto cleanup = qScopeGuard([&] { closeAndRemove(db, conn); });
+  QVERIFY(db.isOpen());
 
   ItemMetadata m;
   m.collectionUuid = "uuid-1";
-  m.path = "/videos/clip.mp4";
+  m.path = "/videos/clip\nrecording.mp4";
   m.title = "Concert Recording";
   m.description = "Live show from the city hall.";
   m.genre = "Concert";
@@ -160,12 +167,15 @@ void TestItemMetadata::saveAndLoadRoundTrip() {
   m.manualPath = "/docs/clip.pdf";
   m.launcherIndex = 2;
   m.source = "user";
+  m.isPinned = true;
+  m.continueLater = true;
+  m.mediaAbsent = {"map", "marquee"};
 
   auto saved = ItemMetadataStore::save(db, m);
   QVERIFY(saved.isOk());
   QVERIFY(saved.value());
 
-  auto loaded = ItemMetadataStore::load(db, "uuid-1", "/videos/clip.mp4");
+  auto loaded = ItemMetadataStore::load(db, m.collectionUuid, m.path);
   QVERIFY(loaded.isOk());
   ItemMetadata r = loaded.value();
   QCOMPARE(r.title, m.title);
@@ -187,7 +197,40 @@ void TestItemMetadata::saveAndLoadRoundTrip() {
   QCOMPARE(r.source, m.source);
   QVERIFY(!r.updatedAt.isEmpty()); // save() stamps current UTC ISO time
 
-  closeAndRemove(db, conn);
+  m.updatedAt = r.updatedAt;
+  QCOMPARE(r, m);
+
+  ItemMetadata sparse;
+  sparse.collectionUuid = m.collectionUuid;
+  sparse.path = m.path + ".bak";
+  QVERIFY(ItemMetadataStore::save(db, sparse).isOk());
+  const auto singleSparse = ItemMetadataStore::load(db, sparse.collectionUuid, sparse.path);
+  QVERIFY(singleSparse.isOk());
+  sparse.updatedAt = singleSparse.value().updatedAt;
+  QVERIFY(!sparse.updatedAt.isEmpty());
+  QCOMPARE(singleSparse.value(), sparse);
+
+  ItemMetadata missing;
+  missing.collectionUuid = m.collectionUuid;
+  const auto batch =
+      ItemMetadataStore::loadBatch(db, m.collectionUuid, {m.path, sparse.path, missing.path});
+  QVERIFY(batch.isOk());
+  QCOMPARE(batch.value().size(), 3);
+  QCOMPARE(batch.value().value(m.path), m);
+  QCOMPARE(batch.value().value(sparse.path), sparse);
+  QCOMPARE(batch.value().value(missing.path), missing);
+
+  const auto emptyBatch = ItemMetadataStore::loadBatch(db, m.collectionUuid, {});
+  QVERIFY(emptyBatch.isOk());
+  QVERIFY(emptyBatch.value().isEmpty());
+
+  QSqlQuery q(db);
+  QVERIFY(q.exec("DROP TABLE item_metadata"));
+  QVERIFY(!ItemMetadataStore::load(db, m.collectionUuid, m.path).isOk());
+  QVERIFY(!ItemMetadataStore::loadBatch(db, m.collectionUuid, {m.path}).isOk());
+  db.close();
+  QVERIFY(!ItemMetadataStore::load(db, m.collectionUuid, m.path).isOk());
+  QVERIFY(!ItemMetadataStore::loadBatch(db, m.collectionUuid, {}).isOk());
 }
 
 void TestItemMetadata::saveOverwritesExistingRow() {
