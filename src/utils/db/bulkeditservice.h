@@ -17,9 +17,9 @@
 // never touch the GUI-thread connection), batch-loads the per-item metadata,
 // applies BulkEdit::applyAction, and persists every changed row inside ONE
 // transaction. Pure over its inputs (a db file path + the user's choice + the
-// path list) and touches no GUI or shared state, so MainWindow can run it via
-// QtConcurrent::run and the pipeline can be exercised against a real on-disk
-// database in tests.
+// path list) and touches no GUI or shared state, so
+// LibraryToolsController::bulkEditInteractive can run it via QtConcurrent::run
+// and the pipeline can be exercised against a real on-disk database in tests.
 
 namespace BulkEditService {
 

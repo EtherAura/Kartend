@@ -1,8 +1,8 @@
-// Off-thread pipeline behind MainWindow::bulkEditInteractive. See the header
-// for the contract; the body is what the button handler used to run inline on
-// the GUI thread (batch load, applyAction, one autocommit save per row), moved
-// here so it runs on the thread pool with the row writes batched into a single
-// transaction.
+// Off-thread pipeline behind LibraryToolsController::bulkEditInteractive. See
+// the header for the contract; the body is what the button handler used to run
+// inline on the GUI thread (batch load, applyAction, one autocommit save per
+// row), moved here so it runs on the thread pool with the row writes batched
+// into a single transaction.
 #include "bulkeditservice.h"
 
 #include <QSqlDatabase>
