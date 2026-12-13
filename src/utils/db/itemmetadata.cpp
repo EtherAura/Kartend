@@ -1,9 +1,8 @@
 // Read/write access to the item_metadata table.
 //
-// The table stores extended per-item metadata plus columns
-// reserved for sibling features (manual_path for, custom_fields
-// for). All structured fields are optional and skipped from
-// the sidebar when empty.
+// The table stores extended per-item metadata, including a manual path
+// override and custom fields. Empty structured fields are omitted from
+// the sidebar.
 #include "itemmetadata.h"
 
 #include <QDateTime>
@@ -37,12 +36,11 @@ bool ItemMetadata::isEmpty() const {
 
 namespace {
 
-constexpr const char *SELECT_SQL =
-    "SELECT title, description, genre, developer, publisher, release_date, "
-    "content_rating, players, runtime_seconds, tags, custom_fields, "
-    "manual_path, launcher_index, source, updated_at, notes, rating, source_url, "
-    "is_pinned, is_hidden, continue_later, media_absent "
-    "FROM item_metadata WHERE collection_uuid = ? AND path = ?";
+const QString METADATA_COLUMNS =
+    QStringLiteral("title, description, genre, developer, publisher, release_date, "
+                   "content_rating, players, runtime_seconds, tags, custom_fields, "
+                   "manual_path, launcher_index, source, updated_at, notes, rating, source_url, "
+                   "is_pinned, is_hidden, continue_later, media_absent");
 
 constexpr const char *UPSERT_SQL =
     "INSERT INTO item_metadata ("
@@ -89,6 +87,35 @@ QVariant nullableRating(int rating) {
   return rating < 0 ? QVariant(QMetaType(QMetaType::Int)) : QVariant(rating);
 }
 
+// Read the columns in METADATA_COLUMNS order.
+void decodeMetadata(const QSqlQuery &q, int offset, ItemMetadata &metadata) {
+  metadata.title = q.value(offset + 0).toString();
+  metadata.description = q.value(offset + 1).toString();
+  metadata.genre = q.value(offset + 2).toString();
+  metadata.developer = q.value(offset + 3).toString();
+  metadata.publisher = q.value(offset + 4).toString();
+  metadata.releaseDate = q.value(offset + 5).toString();
+  metadata.contentRating = q.value(offset + 6).toString();
+  metadata.players = q.value(offset + 7).toString();
+  const QVariant runtime = q.value(offset + 8);
+  metadata.runtimeSeconds = runtime.isNull() ? -1 : runtime.toInt();
+  metadata.tags = q.value(offset + 9).toString();
+  metadata.customFields = q.value(offset + 10).toString();
+  metadata.manualPath = q.value(offset + 11).toString();
+  const QVariant launcherIdx = q.value(offset + 12);
+  metadata.launcherIndex = launcherIdx.isNull() ? -1 : launcherIdx.toInt();
+  metadata.source = q.value(offset + 13).toString();
+  metadata.updatedAt = q.value(offset + 14).toString();
+  metadata.notes = q.value(offset + 15).toString();
+  const QVariant ratingVar = q.value(offset + 16);
+  metadata.rating = ratingVar.isNull() ? -1 : ratingVar.toInt();
+  metadata.sourceUrl = q.value(offset + 17).toString();
+  metadata.isPinned = q.value(offset + 18).toInt() != 0;
+  metadata.isHidden = q.value(offset + 19).toInt() != 0;
+  metadata.continueLater = q.value(offset + 20).toInt() != 0;
+  metadata.mediaAbsent = parseTags(q.value(offset + 21).toString());
+}
+
 } // namespace
 
 ErrorUtils::Result<ItemMetadata> load(QSqlDatabase &db, const QString &collectionUuid,
@@ -102,8 +129,11 @@ ErrorUtils::Result<ItemMetadata> load(QSqlDatabase &db, const QString &collectio
                                  "ItemMetadataStore::load");
   }
 
+  static const QString sql =
+      QStringLiteral("SELECT ") + METADATA_COLUMNS +
+      QStringLiteral(" FROM item_metadata WHERE collection_uuid = ? AND path = ?");
   QSqlQuery q(db);
-  if (!q.prepare(SELECT_SQL)) {
+  if (!q.prepare(sql)) {
     return ErrorContext::error(ErrorCode::DatabaseQueryFailed,
                                "Failed to prepare item_metadata select", "ItemMetadataStore::load")
         .withDetails(q.lastError().text());
@@ -119,31 +149,7 @@ ErrorUtils::Result<ItemMetadata> load(QSqlDatabase &db, const QString &collectio
     return metadata; // No row -> empty metadata with keys preserved.
   }
 
-  metadata.title = q.value(0).toString();
-  metadata.description = q.value(1).toString();
-  metadata.genre = q.value(2).toString();
-  metadata.developer = q.value(3).toString();
-  metadata.publisher = q.value(4).toString();
-  metadata.releaseDate = q.value(5).toString();
-  metadata.contentRating = q.value(6).toString();
-  metadata.players = q.value(7).toString();
-  const QVariant runtime = q.value(8);
-  metadata.runtimeSeconds = runtime.isNull() ? -1 : runtime.toInt();
-  metadata.tags = q.value(9).toString();
-  metadata.customFields = q.value(10).toString();
-  metadata.manualPath = q.value(11).toString();
-  const QVariant launcherIdx = q.value(12);
-  metadata.launcherIndex = launcherIdx.isNull() ? -1 : launcherIdx.toInt();
-  metadata.source = q.value(13).toString();
-  metadata.updatedAt = q.value(14).toString();
-  metadata.notes = q.value(15).toString();
-  const QVariant ratingVar = q.value(16);
-  metadata.rating = ratingVar.isNull() ? -1 : ratingVar.toInt();
-  metadata.sourceUrl = q.value(17).toString();
-  metadata.isPinned = q.value(18).toInt() != 0;
-  metadata.isHidden = q.value(19).toInt() != 0;
-  metadata.continueLater = q.value(20).toInt() != 0;
-  metadata.mediaAbsent = parseTags(q.value(21).toString());
+  decodeMetadata(q, 0, metadata);
   return metadata;
 }
 
@@ -169,12 +175,8 @@ loadBatch(QSqlDatabase &db, const QString &collectionUuid, const QStringList &pa
     const qsizetype chunkEnd = qMin(chunkStart + kChunkSize, paths.size());
     const qsizetype chunkLen = chunkEnd - chunkStart;
 
-    QString sql = QStringLiteral(
-        "SELECT path, title, description, genre, developer, publisher, release_date, "
-        "content_rating, players, runtime_seconds, tags, custom_fields, "
-        "manual_path, launcher_index, source, updated_at, notes, rating, source_url, "
-        "is_pinned, is_hidden, continue_later, media_absent "
-        "FROM item_metadata WHERE collection_uuid = ? AND path IN (");
+    QString sql = QStringLiteral("SELECT path, ") + METADATA_COLUMNS +
+                  QStringLiteral(" FROM item_metadata WHERE collection_uuid = ? AND path IN (");
     for (qsizetype i = 0; i < chunkLen; ++i) {
       if (i > 0) sql.append(QLatin1Char(','));
       sql.append(QLatin1Char('?'));
@@ -203,31 +205,7 @@ loadBatch(QSqlDatabase &db, const QString &collectionUuid, const QStringList &pa
       ItemMetadata md;
       md.collectionUuid = collectionUuid;
       md.path = q.value(0).toString();
-      md.title = q.value(1).toString();
-      md.description = q.value(2).toString();
-      md.genre = q.value(3).toString();
-      md.developer = q.value(4).toString();
-      md.publisher = q.value(5).toString();
-      md.releaseDate = q.value(6).toString();
-      md.contentRating = q.value(7).toString();
-      md.players = q.value(8).toString();
-      const QVariant runtime = q.value(9);
-      md.runtimeSeconds = runtime.isNull() ? -1 : runtime.toInt();
-      md.tags = q.value(10).toString();
-      md.customFields = q.value(11).toString();
-      md.manualPath = q.value(12).toString();
-      const QVariant launcherIdx = q.value(13);
-      md.launcherIndex = launcherIdx.isNull() ? -1 : launcherIdx.toInt();
-      md.source = q.value(14).toString();
-      md.updatedAt = q.value(15).toString();
-      md.notes = q.value(16).toString();
-      const QVariant ratingVar = q.value(17);
-      md.rating = ratingVar.isNull() ? -1 : ratingVar.toInt();
-      md.sourceUrl = q.value(18).toString();
-      md.isPinned = q.value(19).toInt() != 0;
-      md.isHidden = q.value(20).toInt() != 0;
-      md.continueLater = q.value(21).toInt() != 0;
-      md.mediaAbsent = parseTags(q.value(22).toString());
+      decodeMetadata(q, 1, md);
       out.insert(md.path, md);
     }
   }
