@@ -143,10 +143,10 @@ void LibraryToolsController::showVariantGroupingInteractive() {
         }
         const auto groups = VariantGrouping::groupByBaseName(paths);
         if (groups.isEmpty()) {
-          QMessageBox::information(parentWindow(), tr("Duplicates and variants"),
-                                   tr("No same-name variants were detected in '%1' — every item "
-                                      "has a unique basename.")
-                                       .arg(cfg.name));
+          showInfo(tr("Duplicates and variants"),
+                   tr("No same-name variants were detected in '%1' — every item "
+                      "has a unique basename.")
+                       .arg(cfg.name));
           return;
         }
 
@@ -181,8 +181,7 @@ void LibraryToolsController::bulkEditInteractive() {
       [this](const CollectionConfig &cfg, const QString &uuid, IDatabaseManager *db) {
         const auto rows = db->loadAllItemPathsForCollection(uuid);
         if (rows.isEmpty()) {
-          QMessageBox::information(parentWindow(), tr("Bulk edit"),
-                                   tr("This collection has no items to edit."));
+          showInfo(tr("Bulk edit"), tr("This collection has no items to edit."));
           return;
         }
 
@@ -219,8 +218,8 @@ void LibraryToolsController::bulkEditInteractive() {
         // batched into one transaction. The GUI thread keeps only the dialogs.
         const QString dbPath = db->databaseFilePath();
         if (dbPath.isEmpty()) {
-          QMessageBox::warning(parentWindow(), tr("Bulk edit"),
-                               tr("The database is not available; no changes were applied."));
+          showWarning(tr("Bulk edit"),
+                      tr("The database is not available; no changes were applied."));
           return;
         }
 
@@ -322,8 +321,7 @@ void LibraryToolsController::reviewMissingMetadataInteractive() {
       [this](const CollectionConfig &cfg, const QString &uuid, IDatabaseManager *db) {
         const auto rows = db->loadAllItemPathsForCollection(uuid);
         if (rows.isEmpty()) {
-          QMessageBox::information(parentWindow(), tr("Review missing metadata"),
-                                   tr("This collection has no items to review."));
+          showInfo(tr("Review missing metadata"), tr("This collection has no items to review."));
           return;
         }
         QList<MetadataQueue::InputRow> inputs;
@@ -349,9 +347,8 @@ void LibraryToolsController::reviewMissingMetadataInteractive() {
               return prefetched.value(path);
             });
         if (entries.isEmpty()) {
-          QMessageBox::information(
-              parentWindow(), tr("Review missing metadata"),
-              tr("Every item in \"%1\" already has the core metadata fields.").arg(cfg.name));
+          showInfo(tr("Review missing metadata"),
+                   tr("Every item in \"%1\" already has the core metadata fields.").arg(cfg.name));
           return;
         }
 
@@ -389,8 +386,8 @@ void LibraryToolsController::artworkWizardInteractive() {
       [this](const CollectionConfig &cfg, const QString &uuid, IDatabaseManager *db) {
         const QString artworkDir = PathUtils::validateAndExpandPath(cfg.artworkDirectory, cfg.name);
         if (artworkDir.trimmed().isEmpty()) {
-          QMessageBox::information(parentWindow(), tr("Assign missing artwork"),
-                                   tr("This collection has no artwork directory configured."));
+          showInfo(tr("Assign missing artwork"),
+                   tr("This collection has no artwork directory configured."));
           return;
         }
 
@@ -402,8 +399,7 @@ void LibraryToolsController::artworkWizardInteractive() {
         // only the progress surface and the wizard dialog itself.
         const QString dbPath = db->databaseFilePath();
         if (dbPath.isEmpty()) {
-          QMessageBox::warning(parentWindow(), tr("Assign missing artwork"),
-                               tr("The database is not available."));
+          showWarning(tr("Assign missing artwork"), tr("The database is not available."));
           return;
         }
 
