@@ -7,6 +7,7 @@
 // asserted. No DB mocking (project rule).
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
@@ -74,6 +75,10 @@ private slots:
   void allItemsHaveArtwork_leavesQueueAndDirectoryEmpty();
   void emptyDbPathReturnsNotOk();
   void reportsProgressPrologueAndEpilogue();
+  void missingDbFileReturnsNotOkAndCreatesNothing();
+  void directoryDbPathReturnsNotOk();
+  void symlinkToSeededDbReadsTarget();
+  void danglingSymlinkDbPathReturnsNotOkAndCreatesNothing();
 };
 
 void TestArtworkWizardService::queuesOnlyItemsWithoutArtwork_nameOrdered() {
@@ -198,6 +203,87 @@ void TestArtworkWizardService::reportsProgressPrologueAndEpilogue() {
   QVERIFY(!calls.isEmpty());
   QCOMPARE(calls.first(), qMakePair(0, 5)); // prologue
   QCOMPARE(calls.last(), qMakePair(5, 5));  // epilogue: every row examined
+}
+
+// Kartend-sogrn: a dbPath naming a missing file in an existing directory must
+// not be created as an empty database (prepare() is read-only).
+void TestArtworkWizardService::missingDbFileReturnsNotOkAndCreatesNothing() {
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  const QString dbPath = tmp.filePath("missing.db");
+  QVERIFY(!QFile::exists(dbPath));
+
+  const ArtworkWizardService::Prepared prepared =
+      ArtworkWizardService::prepare(dbPath, "uuid-1", tmp.path());
+
+  QVERIFY(!prepared.dbOk);
+  QVERIFY(prepared.queue.isEmpty());
+  QVERIFY(prepared.directoryFiles.isEmpty());
+  QVERIFY(!QFile::exists(dbPath));
+  QVERIFY(QDir(tmp.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty());
+}
+
+void TestArtworkWizardService::directoryDbPathReturnsNotOk() {
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  QVERIFY(QDir(tmp.path()).mkpath("lib.db"));
+  const QString dbPath = tmp.filePath("lib.db");
+
+  const ArtworkWizardService::Prepared prepared =
+      ArtworkWizardService::prepare(dbPath, "uuid-1", tmp.path());
+
+  QVERIFY(!prepared.dbOk);
+  QVERIFY(prepared.queue.isEmpty());
+  QVERIFY(prepared.directoryFiles.isEmpty());
+  QVERIFY(QFileInfo(dbPath).isDir());
+  QVERIFY(QDir(dbPath).entryList(QDir::AllEntries | QDir::NoDotAndDotDot).isEmpty());
+}
+
+void TestArtworkWizardService::symlinkToSeededDbReadsTarget() {
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  const QString target = tmp.filePath("real.db");
+  {
+    auto db = openItemsDb("aw_link", target);
+    insertItem(db, "uuid-1", "Bravo", "/media/bravo.mp4", QVariant());
+    insertItem(db, "uuid-1", "Alpha", "/media/alpha.mp4", "/art/alpha.png");
+    insertItem(db, "uuid-1", "Charlie", "/media/charlie.mkv", QString(""));
+    closeAndRemove(db, "aw_link");
+  }
+  const QString link = tmp.filePath("link.db");
+  if (!QFile::link(target, link)) {
+    QSKIP("Cannot create a symlink on this filesystem; symlinked db path not exercised");
+  }
+
+  const ArtworkWizardService::Prepared prepared =
+      ArtworkWizardService::prepare(link, "uuid-1", tmp.path());
+
+  QVERIFY(prepared.dbOk);
+  QCOMPARE(prepared.queue.size(), 2);
+  QCOMPARE(prepared.queue.at(0).filePath, QStringLiteral("/media/bravo.mp4"));
+  QCOMPARE(prepared.queue.at(0).itemName, QStringLiteral("bravo"));
+  QCOMPARE(prepared.queue.at(1).filePath, QStringLiteral("/media/charlie.mkv"));
+  QCOMPARE(prepared.queue.at(1).itemName, QStringLiteral("charlie"));
+}
+
+// A symlink whose target is missing must not make SQLite create the target.
+void TestArtworkWizardService::danglingSymlinkDbPathReturnsNotOkAndCreatesNothing() {
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  const QString target = tmp.filePath("gone.db");
+  const QString link = tmp.filePath("link.db");
+  if (!QFile::link(target, link)) {
+    QSKIP("Cannot create a symlink on this filesystem; dangling symlink db path not exercised");
+  }
+  QVERIFY(!QFile::exists(target));
+
+  const ArtworkWizardService::Prepared prepared =
+      ArtworkWizardService::prepare(link, "uuid-1", tmp.path());
+
+  QVERIFY(!prepared.dbOk);
+  QVERIFY(prepared.queue.isEmpty());
+  QVERIFY(!QFile::exists(target));
+  QVERIFY(QFileInfo(link).isSymLink());
 }
 
 QTEST_MAIN(TestArtworkWizardService)

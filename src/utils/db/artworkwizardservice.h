@@ -47,7 +47,9 @@ using ProgressFn = std::function<void(int done, int total)>;
 /// whose artwork_path is empty (name-ordered, matching the app's enumeration),
 /// and — only when that queue is non-empty — snapshots the files in
 /// @p artworkDir. Returns a default Prepared (dbOk == false) when @p dbPath is
-/// empty or the database cannot be opened. Safe to run off the main thread.
+/// empty, does not name an existing regular file (missing, a directory, or a
+/// dangling symlink; nothing is created), or the database cannot be opened.
+/// Safe to run off the main thread.
 [[nodiscard]] Prepared prepare(const QString &dbPath, const QString &collectionUuid,
                                const QString &artworkDir, const ProgressFn &progress = {});
 

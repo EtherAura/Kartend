@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Fixed blank tiles at the end of a collection after launcher imports refreshed in the background.
 - Fixed an issue that could leave artwork missing from a newly created game tile after another tile was removed.
+- Fixed the missing-artwork wizard leaving an empty database file behind when the library database could not be found; it now reports the problem without creating anything.
 
 ## [0.0.29] - 2026-12-11
 
