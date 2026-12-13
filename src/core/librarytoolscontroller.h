@@ -120,8 +120,12 @@ private:
   /// Dialog / message-box parent — the live MainWindow, or null pre-wiring.
   [[nodiscard]] QWidget *parentWindow() const;
 
-  /// Guard prompts routed through the ctx runners, falling back to the stock
-  /// Qt modal when a runner is unset.
+  /// Guard prompts and the plain informational / warning boxes the tool flows
+  /// show before opening their dialog (nothing to scan, no items, no artwork
+  /// directory, database unavailable), routed through the ctx runners and
+  /// falling back to the stock Qt modal when a runner is unset. The bulk-edit
+  /// confirmation question and the worker-finished result boxes stay direct
+  /// QMessageBox calls.
   void showInfo(const QString &title, const QString &text);
   void showWarning(const QString &title, const QString &text);
 
