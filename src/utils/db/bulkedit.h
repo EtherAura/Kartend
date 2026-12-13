@@ -8,9 +8,10 @@
 
 // Tag-or-flag bulk operations on a list of (collection_uuid, path) pairs.
 // Pure logic: takes the existing per-item metadata, mutates one field,
-// returns the modified rows. The caller is responsible for persisting via
-// DatabaseManager::saveItemMetadata so this stays unit-testable without
-// touching SQLite.
+// returns the modified rows. The caller is responsible for persisting them
+// (BulkEditService::run saves each changed row with ItemMetadataStore::save
+// inside one transaction on its own connection), so this stays unit-testable
+// without touching SQLite.
 
 namespace BulkEdit {
 
@@ -27,7 +28,7 @@ enum class Action {
 };
 
 /// One row of the in-memory bulk operation. The caller supplies the
-/// current metadata (typically from `DatabaseManager::loadItemMetadataBatch`)
+/// current metadata (BulkEditService::run uses `ItemMetadataStore::loadBatch`)
 /// so the helper doesn't have to know about cache layers.
 struct PendingChange {
   ItemMetadataStore::ItemMetadata metadata; // mutated in place
