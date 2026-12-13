@@ -15,7 +15,9 @@
 #include "launchcommandbuilder.h"
 
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
+#include <QStandardPaths>
 #include <QString>
 #include <QStringList>
 #include <QTemporaryDir>
@@ -102,6 +104,13 @@ private slots:
   // Kartend-1o1a1: location is the credential for a stub's argv contribution.
   void testKartLinkStubArgumentsIgnoredOutsideTheManagedRoot();
   void testManagedRootContainmentResistsTraversal();
+  void testInstalledPortCommand_data();
+  void testInstalledPortCommand();
+#ifndef Q_OS_WIN
+  void testSavedInstalledPortPathReplacement_data();
+  void testSavedInstalledPortPathReplacement();
+#endif
+  void testInstalledPortMarkerCannotSupplyCommand();
 };
 
 void TestLaunchCommandBuilder::testFilePlaceholder_data() {
@@ -654,5 +663,168 @@ void TestLaunchCommandBuilder::testKartLinkTargetIsSecurityChecked() {
   QVERIFY(cmd.isError());
 }
 
-QTEST_APPLESS_MAIN(TestLaunchCommandBuilder)
+void TestLaunchCommandBuilder::testInstalledPortCommand_data() {
+  QTest::addColumn<QString>("parameters");
+  QTest::addColumn<QStringList>("arguments");
+  QTest::newRow("no-game-file") << QString{} << QStringList{};
+  QTest::newRow("separate-literal-arguments")
+      << QStringLiteral("--game \"My Game.dat\" \"\" %1 $literal")
+      << QStringList{"--game", "My Game.dat", "", "%1", "$literal"};
+}
+
+void TestLaunchCommandBuilder::testInstalledPortCommand() {
+  QFETCH(QString, parameters);
+  QFETCH(QStringList, arguments);
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+#ifdef Q_OS_WIN
+  const auto program = dir.filePath(QStringLiteral("My Port.exe"));
+#else
+  const auto program = dir.filePath(QStringLiteral("My Port.AppImage"));
+#endif
+  QStandardPaths::setTestModeEnabled(true);
+  const auto stub = dir.filePath(QStringLiteral("My Game.kartlink"));
+  QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(), program));
+  const auto parsed = LaunchCommandBuilder::parseParameters(parameters);
+  QVERIFY(parsed.isOk());
+  QString selected = program;
+#ifndef Q_OS_WIN
+  selected = dir.filePath(QStringLiteral("Selected Port"));
+  const auto other = dir.filePath(QStringLiteral("Different Port.AppImage"));
+  QVERIFY(QFile::copy(program, other));
+  QVERIFY(QFile::link(program, selected));
+#endif
+  const auto confirmed = LaunchCommandBuilder::validateInstalledPortProgram(selected);
+  QVERIFY(confirmed.isOk());
+  QCOMPARE(confirmed.value(), QFileInfo(program).canonicalFilePath());
+  QVERIFY(KartLink::addInstalledPort(stub, confirmed.value(), parsed.value()));
+#ifndef Q_OS_WIN
+  QVERIFY(QFile::remove(selected));
+  QVERIFY(QFile::link(other, selected));
+  QCOMPARE(QFileInfo(selected).canonicalFilePath(), QFileInfo(other).canonicalFilePath());
+#endif
+  const auto cmd = LaunchCommandBuilder::buildLaunchCommand(plainLauncher("%1"), "Ports", stub);
+  QVERIFY(cmd.isOk());
+  QCOMPARE(cmd.value().program, QFileInfo(program).canonicalFilePath());
+  QCOMPARE(cmd.value().arguments, arguments);
+  const auto preview = LaunchCommandBuilder::previewLaunchCommand({}, {}, stub);
+  QVERIFY(preview.buildOk);
+  QCOMPARE(preview.arguments, arguments);
+  QCOMPARE(preview.resolvedProgram, cmd.value().program);
+
+  const QString moved = dir.filePath(QStringLiteral("Moved ") + QFileInfo(program).fileName());
+  QVERIFY(QFile::rename(program, moved));
+  const auto missing = LaunchCommandBuilder::buildLaunchCommand({}, "Ports", stub);
+  QVERIFY(missing.isError());
+  QVERIFY(missing.error().message.contains("Relink Installed Port"));
+  selected = moved;
+#ifndef Q_OS_WIN
+  selected = dir.filePath(QStringLiteral("Replacement Port"));
+  QVERIFY(QFile::link(moved, selected));
+#endif
+  const auto replacement = LaunchCommandBuilder::validateInstalledPortProgram(selected);
+  QVERIFY(replacement.isOk());
+  QCOMPARE(replacement.value(), QFileInfo(moved).canonicalFilePath());
+  QVERIFY(KartLink::relinkInstalledPort(stub, replacement.value()));
+#ifndef Q_OS_WIN
+  QVERIFY(QFile::remove(selected));
+  QVERIFY(QFile::link(other, selected));
+  QCOMPARE(QFileInfo(selected).canonicalFilePath(), QFileInfo(other).canonicalFilePath());
+#endif
+  const auto relinked = LaunchCommandBuilder::buildLaunchCommand({}, "Ports", stub);
+  QVERIFY(relinked.isOk());
+  QCOMPARE(relinked.value().program, QFileInfo(moved).canonicalFilePath());
+  QCOMPARE(relinked.value().arguments, arguments);
+  QVERIFY(KartLink::removeInstalledPort(stub));
+  QVERIFY(!QFileInfo::exists(stub));
+  QVERIFY(QFileInfo::exists(moved));
+}
+
+#ifndef Q_OS_WIN
+void TestLaunchCommandBuilder::testSavedInstalledPortPathReplacement_data() {
+  QTest::addColumn<QString>("replacement");
+  QTest::newRow("executable-symlink") << QStringLiteral("symlink");
+  QTest::newRow("parent-directory-symlink") << QStringLiteral("parent-symlink");
+  QTest::newRow("dangling-symlink") << QStringLiteral("dangling");
+  QTest::newRow("directory") << QStringLiteral("directory");
+  QTest::newRow("non-executable-file") << QStringLiteral("non-executable");
+}
+
+void TestLaunchCommandBuilder::testSavedInstalledPortPathReplacement() {
+  QFETCH(QString, replacement);
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  QStandardPaths::setTestModeEnabled(true);
+  QVERIFY(QDir(dir.path()).mkdir("Install"));
+  QVERIFY(QDir(dir.path()).mkdir("Other Install"));
+  const auto program = dir.filePath("Install/My Port.AppImage");
+  const auto other = dir.filePath("Other Install/My Port.AppImage");
+  const auto stub = dir.filePath("My Port.kartlink");
+  QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(), program));
+  QVERIFY(QFile::copy(program, other));
+  QVERIFY(KartLink::addInstalledPort(stub, QFileInfo(program).canonicalFilePath(), {"--saved"}));
+  QVERIFY(LaunchCommandBuilder::buildLaunchCommand({}, "Ports", stub).isOk());
+  QVERIFY(QFile::rename(program, dir.filePath("Moved Port.AppImage")));
+
+  if (replacement == "parent-symlink") {
+    QVERIFY(QDir(dir.path()).rmdir("Install"));
+    QVERIFY(QFile::link(dir.filePath("Other Install"), dir.filePath("Install")));
+  } else if (replacement == "symlink") {
+    QVERIFY(QFile::link(other, program));
+  } else if (replacement == "dangling") {
+    QVERIFY(QFile::link(other, program));
+    QVERIFY(QFile::remove(other));
+  } else if (replacement == "directory") {
+    QVERIFY(QDir().mkdir(program));
+  } else {
+    QVERIFY(QFile::copy(other, program));
+    QVERIFY(QFile::setPermissions(program, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+  }
+
+  const auto cmd = LaunchCommandBuilder::buildLaunchCommand({}, "Ports", stub);
+  const auto preview = LaunchCommandBuilder::previewLaunchCommand({}, {}, stub);
+  QVERIFY(cmd.isError());
+  QVERIFY(cmd.error().message.contains("Relink Installed Port"));
+  QVERIFY(!preview.buildOk);
+  QCOMPARE(preview.buildError, cmd.error().message);
+  QVERIFY(preview.resolvedProgram.isEmpty());
+  QVERIFY(preview.arguments.isEmpty());
+  QVERIFY(KartLink::removeInstalledPort(stub));
+}
+#endif
+
+void TestLaunchCommandBuilder::testInstalledPortMarkerCannotSupplyCommand() {
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const auto stub = dir.filePath(QStringLiteral("Game.kartlink"));
+  QStandardPaths::setTestModeEnabled(true);
+  const auto program = QFileInfo(QCoreApplication::applicationFilePath()).canonicalFilePath();
+  const KartLink::LinkData forged{2, "installed-port", program, {}, {"--flag"}};
+  QVERIFY(KartLink::write(stub, forged));
+  QVERIFY(LaunchCommandBuilder::buildLaunchCommand(plainLauncher("%1"), "Ports", stub).isError());
+  QVERIFY(!KartLink::addInstalledPort(stub, program, {}));
+  QCOMPARE(KartLink::read(stub).value(), forged);
+  QVERIFY(QFile::remove(stub));
+
+  QVERIFY(KartLink::addInstalledPort(stub, program, {}));
+  const auto copied = dir.filePath(QStringLiteral("Copied.kartlink"));
+  QVERIFY(QFile::copy(stub, copied));
+  QVERIFY(LaunchCommandBuilder::buildLaunchCommand({}, "Ports", copied).isError());
+  QVERIFY(KartLink::removeInstalledPort(stub));
+
+  QVERIFY(LaunchCommandBuilder::validateInstalledPortProgram(dir.path()).isError());
+  QVERIFY(LaunchCommandBuilder::validateInstalledPortProgram(QString{}).isError());
+  QVERIFY(LaunchCommandBuilder::validateInstalledPortProgram(program + '\n').isError());
+  QVERIFY(LaunchCommandBuilder::parseParameters("a\nb").isError());
+#ifndef Q_OS_WIN
+  QVERIFY(QFile::link(program, stub));
+  QVERIFY(!KartLink::addInstalledPort(stub, program, {}));
+  QCOMPARE(QFileInfo(stub).canonicalFilePath(), QFileInfo(program).canonicalFilePath());
+  const auto linkedDir = dir.filePath(QStringLiteral("linked directory"));
+  QVERIFY(QFile::link(dir.path(), linkedDir));
+  QVERIFY(LaunchCommandBuilder::validateInstalledPortProgram(linkedDir).isError());
+#endif
+}
+
+QTEST_GUILESS_MAIN(TestLaunchCommandBuilder)
 #include "test_launchcommandbuilder.moc"

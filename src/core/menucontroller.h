@@ -69,6 +69,7 @@ struct MenuControllerContext {
   std::function<void()> onImportTheme;
   std::function<void()> onExportTheme;
   std::function<void()> onImportFromLauncher;
+  std::function<void()> onAddInstalledPort;
   std::function<void()> onSyncLauncherCollections;
   std::function<void()> onManageLayoutProfiles;
   std::function<void()> onShowCollectionHealth;
@@ -233,6 +234,7 @@ private:
   void setupActionImportTheme();
   void setupActionExportTheme();
   void setupActionImportFromLauncher();
+  void setupActionAddInstalledPort();
   void setupActionSyncLauncherCollections();
   void setupActionLayoutProfiles();
   void setupActionCollectionHealth();

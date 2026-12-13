@@ -27,6 +27,8 @@ struct LaunchCommand {
 
 namespace LaunchCommandBuilder {
 
+[[nodiscard]] ErrorUtils::Result<QString> validateInstalledPortProgram(const QString &program);
+
 /// Parses a launch-parameters string into argv tokens, honouring single/double
 /// quotes and backslash escapes. Returns an error for unclosed quotes and for
 /// control characters (potential injection vectors).

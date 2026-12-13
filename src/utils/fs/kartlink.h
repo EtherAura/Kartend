@@ -56,6 +56,10 @@ struct LinkData {
   /// interpreted. Usually empty.
   QStringList args;
 
+  [[nodiscard]] bool isInstalledPort() const {
+    return version == 2 && source == QLatin1String("installed-port");
+  }
+
   bool operator==(const LinkData &other) const {
     return version == other.version && source == other.source && target == other.target &&
            title == other.title && args == other.args;
@@ -102,6 +106,17 @@ struct LinkData {
 /// (parent dir created, QSaveFile + directory fsync). Returns false after
 /// the helper has logged the failing stage.
 [[nodiscard]] bool write(const QString &filePath, const LinkData &data);
+
+/// The collection holds only a marker. The executable and argv live in the
+/// user's application data, bound to both the marker's path and its random ID.
+[[nodiscard]] bool isInstalledPort(const QString &filePath);
+[[nodiscard]] ErrorUtils::Result<LinkData> readInstalledPort(const QString &filePath);
+/// Pass the validated canonical executable path shown to the user.
+[[nodiscard]] bool addInstalledPort(const QString &filePath, const QString &program,
+                                    const QStringList &args);
+/// Pass the validated canonical replacement path. Existing arguments are retained.
+[[nodiscard]] bool relinkInstalledPort(const QString &filePath, const QString &program);
+[[nodiscard]] bool removeInstalledPort(const QString &filePath);
 
 } // namespace KartLink
 

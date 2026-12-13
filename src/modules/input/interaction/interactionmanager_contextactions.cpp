@@ -12,6 +12,7 @@
 // because it composes LaunchManager + the owner-supplied dialog runner.
 
 #include "interactionmanager.h"
+#include "kartlink.h"
 
 #include "collection/collectionconfig.h"
 #include "collection/launcherpreset.h"
@@ -45,6 +46,11 @@ void InteractionManager::previewLaunchCommand(const QString &filePath, const QSt
     return;
   }
   const CollectionConfig &owning = (*m_collections)[owningIndex];
+  if (KartLink::isInstalledPort(filePath)) {
+    m_runLaunchPreviewDialog(itemName, tr("Installed Port"), filePath,
+                             LaunchManager::previewLaunchCommand(owning, {}, filePath));
+    return;
+  }
 
   // Pick the launcher index the same way launchItem would: per-item
   // override wins, then default-launcher, then 0. We don't pop the chooser

@@ -26,6 +26,8 @@ private slots:
   // that sleeps ~1s, so on exit onPlaySessionEnded must accumulate a
   // positive total_play_seconds for the item.
   void testTrackedLaunchRecordsPlaySession();
+  void testInstalledPortKeepsCollectionIdentityAfterRelink();
+  void testAddInstalledPortReviewsAndSavesCommand();
 
   // Kartend-ecjq6 (argv slice): the archive-launch extraction runs the real
   // LaunchManager::extractArchiveToTemp against a stub extractor on an

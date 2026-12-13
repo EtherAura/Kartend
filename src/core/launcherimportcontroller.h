@@ -17,6 +17,7 @@ QT_END_NAMESPACE
 struct CollectionConfig;
 struct ApplicationContext;
 class IDatabaseManager;
+class ISettingsManager;
 namespace Scraper {
 class BatchScrapeRunner;
 }
@@ -47,7 +48,7 @@ struct LauncherImportControllerContext {
   /// an existing source at a different ImportScope edits that collection's
   /// importScope in place, and without a save the next startup would re-sync
   /// at the old tier and undo it (Kartend-el5st).
-  std::function<void()> persistCollections;
+  std::function<ISettingsManager *()> getSettingsManager;
 
   /// Refresh the visible collection when it includes the imported items.
   /// A regular reload lets the scanner pick up stub changes while retaining
@@ -81,6 +82,7 @@ public slots:
   /// selected source (running its initial sync inline under a wait cursor),
   /// or re-syncs a source that already has a collection.
   void runImportDialog();
+  void addInstalledPort(int currentCollectionIndex);
 
   /// Deferred startup pass: re-sync every importSource collection on the
   /// global pool, then refresh the visible items if their stub folder changed.
@@ -99,6 +101,8 @@ public slots:
   void startWatchingLaunchers();
 
 private:
+  [[nodiscard]] bool persistCollections();
+
   /// UI-thread snapshot handed to the worker: indices resolved, paths
   /// expanded, and the uuid + db path captured up front so the worker never
   /// touches the live collection list or DatabaseManager.

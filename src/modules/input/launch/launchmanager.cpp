@@ -8,6 +8,7 @@
 #include "configvalidation.h"
 #include "errorpresentation.h"
 #include "errorutils.h"
+#include "kartlink.h"
 #include "launchcommandbuilder.h"
 #include "pathutils.h"
 #include "setuputils.h"
@@ -295,6 +296,12 @@ void LaunchManager::launchItem(const QString &filePath, int collectionIndex, int
   // re-dereference m_collections, which a settings edit could have mutated
   // meanwhile.
   const QString collectionUuid = resolveCollectionUuid(collectionIndex);
+
+  if (KartLink::isInstalledPort(filePath)) {
+    recordLaunch(filePath);
+    finishLaunch({}, collectionName, filePath, filePath, {}, collectionUuid);
+    return;
+  }
 
   // pick which launcher to use. When the caller forced an index
   // (>= 0) we honour it; otherwise prompt the user when there are multiple

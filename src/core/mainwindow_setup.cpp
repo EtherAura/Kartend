@@ -590,6 +590,11 @@ void MainWindow::createMenuBar() {
   ctx.onImportFromLauncher = [this]() {
     if (m_launcherImportController) m_launcherImportController->runImportDialog();
   };
+  ctx.onAddInstalledPort = [this]() {
+    if (m_launcherImportController) {
+      m_launcherImportController->addInstalledPort(m_currentCollectionIndex);
+    }
+  };
   ctx.onSyncLauncherCollections = [this]() {
     if (m_launcherImportController) m_launcherImportController->syncLauncherCollections();
   };

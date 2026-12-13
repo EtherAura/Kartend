@@ -11,6 +11,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QMenu>
+#include <QMessageBox>
 #include <QPointer>
 #include <QUrl>
 
@@ -35,6 +36,8 @@
 #include "itemmetadata.h"
 #include "itemmetadataactioncontroller.h"
 #include "itemwidget.h"
+#include "kartlink.h"
+#include "launchcommandbuilder.h"
 #include "launchmanager.h"
 #include "metadatalookupprovider.h"
 #include "metadataprovider.h"
@@ -65,6 +68,7 @@ void InteractionManager::showContextMenu(ItemWidget *widget, int visualIndex,
   const InteractionHelpers::ContextTargetFlags target = InteractionHelpers::classifyContextTarget(
       isSubcollection, isVirtualFolder, !filePath.isEmpty());
   const bool isMediaItem = target.isMediaItem;
+  const bool installedPort = isMediaItem && KartLink::isInstalledPort(filePath);
 
   QMenu menu;
 
@@ -78,6 +82,63 @@ void InteractionManager::showContextMenu(ItemWidget *widget, int visualIndex,
       const int cIdx = databaseMgr()->getCollectionIndexForFile(filePath);
       const int ownerIdx = (cIdx >= 0 ? cIdx : *m_currentCollectionIndex);
       launchItemWithCollection(filePath, ownerIdx);
+    });
+  }
+
+  if (installedPort) {
+    auto *relink = menu.addAction(tr("Relink Installed Port…"));
+    connect(relink, &QAction::triggered, this, [this, filePath]() {
+      const QString heading = tr("Relink Installed Port");
+      auto *parent = QApplication::activeWindow();
+      const auto port = KartLink::readInstalledPort(filePath);
+      if (port.isError()) {
+        QMessageBox::warning(parent, heading,
+                             tr("The saved command is unavailable. Remove this entry and add "
+                                "the installed port again."));
+        return;
+      }
+      const QString program = QFileDialog::getOpenFileName(
+          parent, heading, QFileInfo(port.value().target).absolutePath(), tr("All files (*)"));
+      if (program.isEmpty()) {
+        return;
+      }
+      const auto resolved = LaunchCommandBuilder::validateInstalledPortProgram(program);
+      if (resolved.isError()) {
+        QMessageBox::warning(parent, heading,
+                             tr("Select an executable file with permission to run."));
+        return;
+      }
+      QMessageBox review(QMessageBox::Question, heading,
+                         tr("Use this replacement executable with the saved arguments?\n\n%1")
+                             .arg(resolved.value()),
+                         QMessageBox::Yes | QMessageBox::No, parent);
+      review.setDefaultButton(QMessageBox::No);
+      review.setTextFormat(Qt::PlainText);
+      if (review.exec() != QMessageBox::Yes) {
+        return;
+      }
+      if (!KartLink::relinkInstalledPort(filePath, resolved.value())) {
+        QMessageBox::warning(parent, heading, tr("Could not save the replacement executable."));
+      }
+    });
+    auto *remove = menu.addAction(tr("Remove Installed Port Entry…"));
+    connect(remove, &QAction::triggered, this, [this, filePath]() {
+      auto *parent = QApplication::activeWindow();
+      const QString heading = tr("Remove Installed Port Entry");
+      if (QMessageBox::question(parent, heading,
+                                tr("Remove this entry from Kartend? The installation and its data "
+                                   "will stay on disk."),
+                                QMessageBox::Yes | QMessageBox::No,
+                                QMessageBox::No) != QMessageBox::Yes) {
+        return;
+      }
+      if (!KartLink::removeInstalledPort(filePath)) {
+        QMessageBox::warning(parent, heading, tr("Could not remove the installed port entry."));
+        return;
+      }
+      if (navMgr() && m_currentCollectionIndex && *m_currentCollectionIndex >= 0) {
+        navMgr()->safeReloadCollection(*m_currentCollectionIndex);
+      }
     });
   }
 
@@ -350,7 +411,7 @@ void InteractionManager::showContextMenu(ItemWidget *widget, int visualIndex,
       // Only meaningful when the owning collection has more than one
       // launcher — pinning a single-launcher collection to "launcher 0"
       // would be a no-op masquerading as a configuration choice.
-      if (owning.launcher.launcherCount() > 1) {
+      if (!installedPort && owning.launcher.launcherCount() > 1) {
         QAction *setLauncherAction = menu.addAction(tr("Always launch with..."));
         const int launcherCount = owning.launcher.launcherCount();
         const QString collectionName = owning.name;

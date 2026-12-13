@@ -8,20 +8,30 @@
 #include "historystore.h"
 #include "idatabasemanager.h"
 #include "interactionmanager.h"
+#include "itemartwork.h"
+#include "kartlink.h"
 #include "launchmanager.h"
 #include "mainwindow.h"
 #include "mainwindowfixture.h"
 #include "pathutils.h"
+#include "playlistmanager.h"
 #include "settingsmanager.h"
 #include "usagestatsstore.h"
 
 #include "../support/launchfakes.h"
 
+#include <QAbstractButton>
+#include <QAction>
+#include <QApplication>
 #include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
+#include <QFileDialog>
 #include <QFileInfo>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMessageBox>
 #include <QProcess>
 #include <QScopeGuard>
 #include <QSignalSpy>
@@ -29,6 +39,7 @@
 #include <QString>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTimer>
 
 #include <utility>
 
@@ -697,6 +708,156 @@ bool landsInsideSandbox(const QString &destination, const QByteArray &name,
 #endif
 
 } // namespace
+
+void TestLaunchFlow::testAddInstalledPortReviewsAndSavesCommand() {
+  const auto scenario = makeScenario(noopLauncherScript());
+  QVERIFY(scenario.valid);
+#ifdef Q_OS_WIN
+  const QString program = scenario.launcherDir.filePath("My Port.cmd");
+#else
+  const QString program = scenario.launcherDir.filePath("My Port.AppImage");
+#endif
+  QVERIFY(QFile::copy(scenario.launcherPath, program));
+  const QString canonical = QFileInfo(program).canonicalFilePath();
+  QString selected = program;
+#ifndef Q_OS_WIN
+  selected = scenario.launcherDir.filePath("Selected Port.AppImage");
+  QVERIFY(QFile::link(program, selected));
+#endif
+  const auto cfg = makeCollection(scenario);
+  KartendTest::MainWindowFixture fixture([&]() { seedCollectionIntoSandbox(cfg); });
+  const auto actions = fixture.window()->findChildren<QAction *>();
+  const auto add = std::find_if(actions.begin(), actions.end(), [](const QAction *action) {
+    return action->text() == QStringLiteral("Add Installed Port…");
+  });
+  QVERIFY(add != actions.end());
+
+  const QString stub = scenario.mediaDir.filePath("My Port.kartlink");
+  bool showedExecutable = false;
+  bool savedBeforeConfirmation = false;
+  QString reviewText;
+  int step = 0;
+  QTimer driver;
+  // Poll while the action is in each of its nested modal event loops.
+  connect(&driver, &QTimer::timeout, this, [&]() {
+    auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+    if (!dialog) {
+      return;
+    }
+    const int currentStep = step++;
+    if (auto *picker = qobject_cast<QFileDialog *>(dialog); currentStep == 0 && picker) {
+      picker->selectFile(selected);
+      QMetaObject::invokeMethod(picker, "accept");
+    } else if (currentStep == 1 && !qobject_cast<QMessageBox *>(dialog)) {
+      const auto labels = dialog->findChildren<QLabel *>();
+      showedExecutable = std::any_of(labels.begin(), labels.end(), [&](const QLabel *label) {
+        return label->text() == canonical;
+      });
+      const auto edits = dialog->findChildren<QLineEdit *>();
+      if (edits.size() == 2) {
+        edits.at(0)->setText("My Port");
+        edits.at(1)->setText("--game \"Game Data.dat\"");
+        dialog->accept();
+      } else {
+        dialog->reject();
+      }
+    } else if (auto *review = qobject_cast<QMessageBox *>(dialog);
+               currentStep == 2 && review && review->standardButtons().testFlag(QMessageBox::Yes)) {
+      reviewText = review->text();
+      savedBeforeConfirmation = QFileInfo::exists(stub);
+      review->button(QMessageBox::Yes)->click();
+    } else {
+      dialog->reject();
+    }
+  });
+  driver.start(20);
+  (*add)->trigger();
+  driver.stop();
+  QCOMPARE(step, 3);
+  QVERIFY(showedExecutable);
+  QVERIFY(!savedBeforeConfirmation);
+  QVERIFY(reviewText.contains(canonical));
+  QVERIFY(reviewText.contains(QStringLiteral("\"Game Data.dat\"")));
+  const auto saved = KartLink::readInstalledPort(stub);
+  QVERIFY(saved.isOk());
+  QCOMPARE(saved.value().target, canonical);
+  QCOMPARE(saved.value().args, (QStringList{"--game", "Game Data.dat"}));
+  QList<CollectionConfig> persisted;
+  fixture.window()->getApplicationManager()->getSettingsManager()->loadCollections(persisted);
+  QCOMPARE(persisted.size(), 1);
+  QVERIFY(persisted.front().extensions.contains(QStringLiteral("mp4")));
+  QVERIFY(persisted.front().extensions.contains(QStringLiteral("kartlink")));
+}
+
+void TestLaunchFlow::testInstalledPortKeepsCollectionIdentityAfterRelink() {
+  auto scenario = makeScenario(noopLauncherScript());
+  QVERIFY(scenario.valid);
+  CollectionConfig cfg = makeCollection(scenario);
+  cfg.extensions << QStringLiteral("kartlink");
+  cfg.launcher.launcherPath = scenario.launcherDir.filePath(QStringLiteral("missing-player"));
+  const QString stub = scenario.mediaDir.filePath(QStringLiteral("My Port.kartlink"));
+  const QString data = scenario.launcherDir.filePath(QStringLiteral("Game Data.dat"));
+  QVERIFY(writeFile(data, "game files", false));
+  const QString art = scenario.mediaDir.filePath(QStringLiteral("My Port.png"));
+  QVERIFY(writeFile(art, "cover data", false));
+  const QString uuid = collectionUuidFor(cfg);
+
+  // Write the entry before constructing MainWindow. Startup must discover
+  // it, with no in-memory launch settings from the add operation.
+  KartendTest::MainWindowFixture fixture([&]() {
+    if (!KartLink::addInstalledPort(stub, QFileInfo(scenario.launcherPath).canonicalFilePath(),
+                                    {})) {
+      qFatal("failed to seed installed port");
+    }
+    seedCollectionIntoSandbox(cfg);
+  });
+  MainWindow *win = fixture.window();
+  QVERIFY(!scanAndResolveItemPath(win, uuid).isEmpty());
+  auto *app = win->getApplicationManager();
+  auto *db = app->getDatabaseManager();
+  auto *interaction = app->getInteractionManager();
+  auto *playlists = app->getPlaylistManager();
+  QVERIFY(db && interaction && playlists);
+  const auto scanned = db->loadAllItemPathsForCollection(uuid);
+  QCOMPARE(scanned.size(), 2);
+  const QString key = QFileInfo(stub).canonicalFilePath();
+  QVERIFY(std::any_of(scanned.begin(), scanned.end(),
+                      [&](const auto &item) { return item.path == key; }));
+  win->m_generalSettings.history.historyEnabled = true;
+  win->m_generalSettings.history.historyMaxEntries = 50;
+
+  const QString favorites = playlists->ensureFavoritesPlaylist();
+  QVERIFY(!favorites.isEmpty());
+  QVERIFY(playlists->addItem(favorites, uuid, key));
+  QVERIFY(db->saveItemArtwork({uuid, key, QStringLiteral("front"), art, {}}));
+
+#if defined(__SANITIZE_THREAD__) || (defined(__has_feature) && __has_feature(thread_sanitizer))
+  interaction->launchManager()->setLauncherSpawnerForTesting(KartendTest::fakeLauncherSpawner(0));
+#endif
+  interaction->launchItemWithCollection(key, 0);
+  QTRY_COMPARE_WITH_TIMEOUT(db->loadItemUsageStats(uuid, key).playCount, qint64(1),
+                            WORKER_WRITE_SETTLE_TIMEOUT_MS);
+  QTRY_COMPARE_WITH_TIMEOUT(db->historyEntryCount(), qint64(1), WORKER_WRITE_SETTLE_TIMEOUT_MS);
+
+  const QString moved = scenario.launcherDir.filePath(QStringLiteral("Moved ") +
+                                                      QFileInfo(scenario.launcherPath).fileName());
+  QVERIFY(QFile::rename(scenario.launcherPath, moved));
+  QVERIFY(KartLink::relinkInstalledPort(stub, QFileInfo(moved).canonicalFilePath()));
+  QVERIFY(playlists->containsItem(favorites, uuid, key));
+  const auto artwork = db->loadItemArtwork(uuid, key);
+  QCOMPARE(artwork.size(), 1);
+  QCOMPARE(artwork.first().manualPath, art);
+  QCOMPARE(db->loadRecentHistory(10).first().path, key);
+
+  QTRY_VERIFY(interaction->launchManager()->canLaunch(key));
+  interaction->launchItemWithCollection(key, 0);
+  QTRY_COMPARE_WITH_TIMEOUT(db->loadItemUsageStats(uuid, key).playCount, qint64(2),
+                            WORKER_WRITE_SETTLE_TIMEOUT_MS);
+  QVERIFY(KartLink::removeInstalledPort(stub));
+  QVERIFY(!QFileInfo::exists(stub));
+  QVERIFY(QFileInfo::exists(moved));
+  QVERIFY(QFileInfo::exists(data));
+}
 
 void TestLaunchFlow::testDetachedLaunchRecordsUsageStatsAndHistory() {
   LaunchScenario scenario = makeScenario(noopLauncherScript());

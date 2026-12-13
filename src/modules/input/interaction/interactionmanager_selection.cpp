@@ -30,6 +30,7 @@
 #include "gamepadmanager.h"
 #include "ikeyboardmanager.h"
 #include "imousemanager.h"
+#include "kartlink.h"
 #include "launchmanager.h"
 #include "searchmanager.h"
 #include "selectionmanager.h"
@@ -371,7 +372,8 @@ void InteractionManager::launchItemWithCollection(const QString &filePath, int c
   // explanation pointing the user to Settings → Launchers. Hard gate per
   // bd choice; users who hit a false-negative from checkLauncherPath can
   // still fix the path or temporarily clear it.
-  if (m_collections && collectionIndex >= 0 && collectionIndex < m_collections->size()) {
+  if (!KartLink::isInstalledPort(filePath) && m_collections && collectionIndex >= 0 &&
+      collectionIndex < m_collections->size()) {
     // Launch-time overload: the gate must judge exactly what launchItem will
     // execute. Raw inline fields hard-blocked a %collection%-placeholder path
     // that expands fine at build time, and skipped preset-backed entries

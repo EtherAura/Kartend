@@ -18,9 +18,48 @@ using ErrorUtils::ErrorCode;
 using ErrorUtils::ErrorContext;
 
 namespace LaunchCommandBuilder {
+namespace {
+
+auto resolveInstalledPortProgram(const QString &program, bool requireCanonical)
+    -> ErrorUtils::Result<QString> {
+  const QFileInfo info(program);
+  if (info.isAbsolute() && info.isFile()) {
+    auto resolved = LaunchManager::validateLauncherPath(program);
+    if (resolved.isOk() && (!requireCanonical || resolved.value() == program)) {
+      return resolved;
+    }
+  }
+  return ErrorContext::error(
+             ErrorCode::InvalidFilePath,
+             QObject::tr("Installed port is unavailable. Right-click its entry and choose "
+                         "Relink Installed Port to select an executable."),
+             "LaunchCommandBuilder::validateInstalledPortProgram")
+      .withDetails(program);
+}
+
+} // namespace
+
+auto validateInstalledPortProgram(const QString &program) -> ErrorUtils::Result<QString> {
+  return resolveInstalledPortProgram(program, /*requireCanonical=*/false);
+}
 
 auto buildLaunchCommand(const LauncherConfig &launcher, const QString &collectionName,
                         const QString &filePath) -> ErrorUtils::Result<LaunchCommand> {
+  if (KartLink::isInstalledPort(filePath)) {
+    const auto port = KartLink::readInstalledPort(filePath);
+    if (port.isError()) {
+      return port.error();
+    }
+    // The picker can follow symlinks, but the saved path must still name the
+    // canonical executable the user reviewed, including its parent directories.
+    const auto program =
+        resolveInstalledPortProgram(port.value().target, /*requireCanonical=*/true);
+    if (program.isError()) {
+      return program.error();
+    }
+    return LaunchCommand{program.value(), port.value().args};
+  }
+
   // Reject collection names that would inject `..`, `/`, or `\` segments into
   // the `%collection%` substitution. Defence-in-depth against malicious or
   // mistyped names entering via kart import or settings edits.
@@ -358,6 +397,11 @@ auto previewLaunchCommand(const CollectionConfig &collection, const LauncherConf
   out.buildOk = true;
   out.program = cmd.value().program;
   out.arguments = cmd.value().arguments;
+  if (KartLink::isInstalledPort(filePath)) {
+    out.resolvedProgram = out.program;
+    out.fileExists = true;
+    return out;
+  }
 
   // Resolve the launcher to an absolute executable so the preview shows
   // both the configured value and what the OS would actually invoke. An

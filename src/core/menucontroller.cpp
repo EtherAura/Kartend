@@ -139,6 +139,7 @@ void MenuController::setupMenuBar() {
   setupActionImportKart();
   setupActionImportTheme();
   setupActionImportFromLauncher();
+  setupActionAddInstalledPort();
   setupActionSyncLauncherCollections();
   setupActionExportKart();
   setupActionExportTheme();

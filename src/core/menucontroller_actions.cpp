@@ -134,6 +134,16 @@ void MenuController::setupActionImportFromLauncher() {
   });
 }
 
+void MenuController::setupActionAddInstalledPort() {
+  if (!m_ctx.ui || !m_ctx.ui->menuImport) {
+    return;
+  }
+  auto *action = m_ctx.ui->menuImport->addAction(tr("Add Installed Port…"));
+  connect(action, &QAction::triggered, this, [this]() {
+    if (m_ctx.onAddInstalledPort) m_ctx.onAddInstalledPort();
+  });
+}
+
 // File → Import entry that re-syncs every launcher-import collection with
 // its launcher's current library — the on-demand half of Kartend-wuq2c's
 // refresh model (a launcher library can change without the watched stub

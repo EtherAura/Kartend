@@ -3,6 +3,14 @@
 #include <algorithm>
 
 #include <QApplication>
+#include <QComboBox>
+#include <QDialogButtonBox>
+#include <QFileDialog>
+#include <QFormLayout>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QLabel>
+#include <QLineEdit>
 #include <QLoggingCategory>
 #include <QMessageBox>
 #include <QtConcurrent/QtConcurrentRun>
@@ -17,10 +25,14 @@
 #include "batchscraperunner.h"
 #include "collection/collectionconfig.h"
 #include "collection/typehelpers.h"
+#include "errorpresentation.h"
 #include "extensionutils.h"
 #include "flathubprovider.h"
 #include "httpclient.h"
 #include "idatabasemanager.h"
+#include "isettingsmanager.h"
+#include "kartlink.h"
+#include "launchcommandbuilder.h"
 #include "launcherimportdialog.h"
 #include "launchermanifestwatcher.h"
 #include "pathutils.h"
@@ -60,6 +72,162 @@ LauncherImportController::~LauncherImportController() = default;
 
 void LauncherImportController::setContext(const LauncherImportControllerContext &context) {
   m_ctx = context;
+}
+
+bool LauncherImportController::persistCollections() {
+  auto *settings = m_ctx.getSettingsManager ? m_ctx.getSettingsManager() : nullptr;
+  if (!settings) {
+    return false;
+  }
+  const auto result = settings->saveCollections(*m_ctx.getCollections());
+  ErrorPresentation::reportSaveResult(result, "collections", true);
+  return result.isOk();
+}
+
+void LauncherImportController::addInstalledPort(int currentCollectionIndex) {
+  auto *parent = m_ctx.getParentWindow ? m_ctx.getParentWindow() : nullptr;
+  auto *collections = m_ctx.getCollections ? m_ctx.getCollections() : nullptr;
+  if (!collections) {
+    return;
+  }
+  const QString heading = tr("Add Installed Port");
+  const auto mediaDirectory = [](const CollectionConfig &config) {
+    return PathUtils::validateAndExpandPath(config.mediaDirectory, config.name);
+  };
+
+  QStringList names;
+  QStringList directories;
+  int selectedRow = 0;
+  for (int index = 0; index < collections->size(); ++index) {
+    const auto &config = collections->at(index);
+    if (config.isPlaylist || !config.importSource.isEmpty()) {
+      continue;
+    }
+    const QString directory = mediaDirectory(config);
+    if (!directory.isEmpty() && QFileInfo(directory).isDir()) {
+      if (index == currentCollectionIndex) {
+        selectedRow = names.size();
+      }
+      names << config.name;
+      directories << directory;
+    }
+  }
+  if (names.isEmpty()) {
+    QMessageBox::information(parent, heading,
+                             tr("Create a collection with a media folder, then try again."));
+    return;
+  }
+
+  const QString program = QFileDialog::getOpenFileName(
+      parent, tr("Select an executable or AppImage"), {}, tr("All files (*)"));
+  if (program.isEmpty()) {
+    return;
+  }
+  const auto resolved = LaunchCommandBuilder::validateInstalledPortProgram(program);
+  if (resolved.isError()) {
+    QMessageBox::warning(parent, heading,
+                         tr("Select an executable file. On Linux, check that it has permission "
+                            "to run.\n%1")
+                             .arg(program));
+    return;
+  }
+
+  QDialog dialog(parent);
+  dialog.setWindowTitle(heading);
+  QFormLayout layout(&dialog);
+  QComboBox collection;
+  for (int row = 0; row < names.size(); ++row) {
+    collection.addItem(tr("%1 (%2)").arg(names.at(row), directories.at(row)));
+  }
+  collection.setCurrentIndex(selectedRow);
+  QLineEdit title(QFileInfo(program).completeBaseName());
+  QLabel executable(resolved.value());
+  executable.setTextFormat(Qt::PlainText);
+  executable.setWordWrap(true);
+  QLineEdit arguments;
+  arguments.setPlaceholderText(tr("Optional. Quote arguments that contain spaces."));
+  QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+  layout.addRow(tr("Collection"), &collection);
+  layout.addRow(tr("Title"), &title);
+  layout.addRow(tr("Executable"), &executable);
+  layout.addRow(tr("Arguments"), &arguments);
+  layout.addRow(&buttons);
+  connect(&buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+  connect(&buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+
+  while (dialog.exec() == QDialog::Accepted) {
+    const auto args = LaunchCommandBuilder::parseParameters(arguments.text());
+    if (args.isError() || title.text().trimmed().isEmpty()) {
+      QMessageBox::warning(parent, heading,
+                           args.isError() ? args.error().message : tr("Enter a title."));
+      continue;
+    }
+    const auto argv = QJsonArray::fromStringList(QStringList{resolved.value()} + args.value());
+    QMessageBox review(QMessageBox::Question, heading,
+                       tr("Add this command? Each list value is passed separately.\n\n%1")
+                           .arg(QString::fromUtf8(QJsonDocument(argv).toJson())),
+                       QMessageBox::Yes | QMessageBox::No, parent);
+    review.setDefaultButton(QMessageBox::No);
+    review.setTextFormat(Qt::PlainText);
+    if (review.exec() != QMessageBox::Yes) {
+      continue;
+    }
+    const auto currentProgram = LaunchCommandBuilder::validateInstalledPortProgram(program);
+    if (currentProgram.isError() || currentProgram.value() != resolved.value()) {
+      QMessageBox::warning(parent, heading,
+                           tr("The selected executable changed or is no longer available."));
+      return;
+    }
+
+    const int row = collection.currentIndex();
+    const QDir directory(directories.at(row));
+    const auto target =
+        std::find_if(collections->begin(), collections->end(), [&](const CollectionConfig &config) {
+          return !config.isPlaylist && config.importSource.isEmpty() &&
+                 config.name == names.at(row) && mediaDirectory(config) == directory.path();
+        });
+    if (target == collections->end() || !directory.exists()) {
+      QMessageBox::warning(parent, heading, tr("The selected collection is no longer available."));
+      return;
+    }
+    const QString originalBase = PathUtils::sanitizeFileBaseName(
+        title.text(), QStringLiteral("_"), tr("Installed Port"), QStringLiteral(":"));
+    const QString base = originalBase.startsWith(QLatin1Char('.'))
+                             ? QStringLiteral("_") + originalBase
+                             : originalBase;
+    const auto stubFor = [&](const QString &stem) {
+      return directory.filePath(stem + QStringLiteral(".kartlink"));
+    };
+    QString stub = stubFor(base);
+    for (int suffix = 2; QFileInfo::exists(stub) || QFileInfo(stub).isSymLink(); ++suffix) {
+      stub = stubFor(QStringLiteral("%1 (%2)").arg(base).arg(suffix));
+    }
+    if (!KartLink::addInstalledPort(stub, resolved.value(), args.value())) {
+      QMessageBox::warning(parent, heading, tr("Could not save the installed port entry."));
+      return;
+    }
+    const int index = std::distance(collections->begin(), target);
+    const QString extension = QLatin1String(KartLink::kExtension);
+    if (!ExtensionUtils::toNameFilters(target->extensions).isEmpty() &&
+        !ExtensionUtils::normalizeStoredExtensions(target->extensions).contains(extension)) {
+      const auto oldExtensions = target->extensions;
+      target->extensions.append(extension);
+      if (!persistCollections()) {
+        (*collections)[index].extensions = oldExtensions;
+        if (!KartLink::removeInstalledPort(stub)) {
+          QMessageBox::warning(parent, heading, tr("Could not remove the entry at:\n%1").arg(stub));
+        }
+        return;
+      }
+    }
+    if (m_ctx.refreshCollection) {
+      m_ctx.refreshCollection(index);
+    }
+    if (m_ctx.showStatusMessage) {
+      m_ctx.showStatusMessage(tr("Added installed port to %1.").arg(names.at(row)));
+    }
+    return;
+  }
 }
 
 void LauncherImportController::runImportDialog() {
@@ -180,9 +348,7 @@ void LauncherImportController::runImportDialog() {
         const QString scopeText = LauncherImportService::scopeToString(scope);
         if ((*collections)[existingIndex].importScope != scopeText) {
           (*collections)[existingIndex].importScope = scopeText;
-          if (m_ctx.persistCollections) {
-            m_ctx.persistCollections();
-          }
+          (void)persistCollections();
         }
         const CollectionConfig &existing = collections->at(existingIndex);
         const LauncherImportService::SyncResult result = LauncherImportService::syncSource(

@@ -1,7 +1,9 @@
 // KartLink stub read/write round-trip. Pure file <-> struct, no DB or event
 // loop; every case stages its files in a QTemporaryDir.
 #include <QFile>
+#include <QFileInfo>
 #include <QObject>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -19,6 +21,7 @@ private slots:
   void readRejectsEmptyTarget();
   void writeCreatesParentDirectory();
   void argsRoundTripAndStayOptional();
+  void installedPortCommandPersistsAcrossRelink();
   void readRejectsAnImplausiblyLargeStubWithoutReadingIt();
 
 private:
@@ -125,6 +128,54 @@ void TestKartLink::argsRoundTripAndStayOptional() {
   const auto oddLoaded = KartLink::read(odd);
   QVERIFY(!oddLoaded.isError());
   QCOMPARE(oddLoaded.value().args, (QStringList{QStringLiteral("-b"), QStringLiteral("Bottle")}));
+}
+
+void TestKartLink::installedPortCommandPersistsAcrossRelink() {
+  QStandardPaths::setTestModeEnabled(true);
+  const QString stub = path(QStringLiteral("Installed Game.kartlink"));
+  const QString program = QFileInfo(QCoreApplication::applicationFilePath()).canonicalFilePath();
+  const QString replacementPath = path(QStringLiteral("Replacement Port.exe"));
+  QVERIFY(QFile::copy(program, replacementPath));
+  const QString replacement = QFileInfo(replacementPath).canonicalFilePath();
+  const QStringList args{"--game", "Game Data.dat", ""};
+
+  QVERIFY(!KartLink::addInstalledPort(stub, {}, args));
+  QVERIFY(!KartLink::addInstalledPort(stub, path("Missing.exe"), args));
+  QVERIFY(!KartLink::addInstalledPort(path("missing/Game.kartlink"), program, args));
+  QVERIFY(!QFileInfo::exists(stub));
+  QVERIFY(KartLink::addInstalledPort(stub, program, args));
+  const auto marker = KartLink::read(stub);
+  QVERIFY(marker.isOk());
+  QVERIFY(marker.value().isInstalledPort());
+  QVERIFY(marker.value().args.isEmpty());
+  QVERIFY(marker.value().target != program);
+  const auto saved = KartLink::readInstalledPort(stub);
+  QVERIFY(saved.isOk());
+  QCOMPARE(saved.value().target, program);
+  QCOMPARE(saved.value().args, args);
+
+#ifndef Q_OS_WIN
+  const QString alias = path("Replacement Alias");
+  QVERIFY(QFile::link(replacement, alias));
+  QVERIFY(!KartLink::relinkInstalledPort(stub, alias));
+#endif
+  QVERIFY(!KartLink::relinkInstalledPort(stub, m_dir.path()));
+  QVERIFY(!KartLink::relinkInstalledPort(stub, replacement + '\n'));
+  const auto afterFailure = KartLink::readInstalledPort(stub);
+  QVERIFY(afterFailure.isOk());
+  QCOMPARE(afterFailure.value(), saved.value());
+
+  QVERIFY(KartLink::relinkInstalledPort(stub, replacement));
+  const auto markerAfterRelink = KartLink::read(stub);
+  QVERIFY(markerAfterRelink.isOk());
+  QCOMPARE(markerAfterRelink.value(), marker.value());
+  const auto relinked = KartLink::readInstalledPort(stub);
+  QVERIFY(relinked.isOk());
+  QCOMPARE(relinked.value().target, replacement);
+  QCOMPARE(relinked.value().args, args);
+  QVERIFY(KartLink::removeInstalledPort(stub));
+  QVERIFY(KartLink::readInstalledPort(stub).isError());
+  QVERIFY(QFileInfo::exists(replacement));
 }
 
 void TestKartLink::readRejectsAnImplausiblyLargeStubWithoutReadingIt() {

@@ -398,16 +398,28 @@ void TestMenuController::setupMenuBar_groupsImportAndExportIntoSubmenus() {
   ctx.ui = &ui;
   ctx.mainWindow = &win;
   ctx.getGeneralSettings = [&settings] { return &settings; };
+  bool addedPort = false;
+  ctx.onAddInstalledPort = [&addedPort] { addedPort = true; };
   controller.setContext(ctx);
 
   controller.setupMenuBar();
 
   QVERIFY(ui.menuImport);
   QVERIFY(ui.menuExport);
-  QCOMPARE(visibleEntries(ui.menuImport),
-           QStringList({QStringLiteral("Import Kart..."), QStringLiteral("Import Theme..."),
-                        QStringLiteral("Import from Launcher..."),
-                        QStringLiteral("Sync Launcher Collections")}));
+  QCOMPARE(
+      visibleEntries(ui.menuImport),
+      QStringList({QStringLiteral("Import Kart..."), QStringLiteral("Import Theme..."),
+                   QStringLiteral("Import from Launcher..."), QStringLiteral("Add Installed Port…"),
+                   QStringLiteral("Sync Launcher Collections")}));
+  const auto importActions = ui.menuImport->actions();
+  const auto addPort =
+      std::find_if(importActions.begin(), importActions.end(), [](QAction *action) {
+        return action->text() == QStringLiteral("Add Installed Port…");
+      });
+  QVERIFY(addPort != importActions.end());
+  QVERIFY(!addedPort);
+  (*addPort)->trigger();
+  QVERIFY(addedPort);
   QCOMPARE(visibleEntries(ui.menuExport),
            QStringList({QStringLiteral("Export Collection as Kart..."),
                         QStringLiteral("Export Current Theme...")}));

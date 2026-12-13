@@ -542,13 +542,7 @@ void MainWindow::connectDatabaseManager() {
     lic.appendCollectionAndPersist = [this](const CollectionConfig &config, bool navigate) {
       appendCollectionAndPersist(config, navigate);
     };
-    lic.persistCollections = [this]() {
-      if (m_appManager->getSettingsManager()) {
-        ErrorPresentation::reportSaveResult(
-            m_appManager->getSettingsManager()->saveCollections(m_collections), "collections",
-            true);
-      }
-    };
+    lic.getSettingsManager = [this]() { return m_appManager->getSettingsManager(); };
     lic.refreshCollection = [this](int collectionIndex) {
       if (m_currentCollectionIndex < 0 || m_currentCollectionIndex >= m_collections.size()) {
         return;
