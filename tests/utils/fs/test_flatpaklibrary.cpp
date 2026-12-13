@@ -16,6 +16,7 @@ class TestFlatpakLibrary : public QObject {
 private slots:
   void parsesDesktopEntry();
   void ignoresOtherSectionsAndLocalisedNames();
+  void installedGamesOnlyReadsExports();
   void installedGamesFiltersAndDedups();
   void iconLookupPrefersLargest();
 
@@ -63,6 +64,26 @@ void TestFlatpakLibrary::ignoresOtherSectionsAndLocalisedNames() {
   // The unlocalised Name wins and the action section's Name never leaks in.
   QCOMPARE(entry.name, QStringLiteral("Game Name"));
   QVERIFY(entry.noDisplay);
+}
+
+void TestFlatpakLibrary::installedGamesOnlyReadsExports() {
+  QVERIFY(m_dir.isValid());
+  const QString systemExports = m_dir.filePath(QStringLiteral("var/lib/flatpak/exports/share"));
+  const QString userExports =
+      m_dir.filePath(QStringLiteral("home/player/.local/share/flatpak/exports/share"));
+  const QByteArray game = QByteArrayLiteral("[Desktop Entry]\nCategories=Game;\n");
+  writeDesktop(systemExports, QStringLiteral("org.example.SystemGame.desktop"), game);
+  writeDesktop(userExports, QStringLiteral("org.example.UserGame.desktop"), game);
+  writeDesktop(m_dir.filePath(QStringLiteral("home/player/.local/share")),
+               QStringLiteral("org.example.UnexportedGame.desktop"), game);
+
+  QStringList appIds;
+  for (const auto &app : FlatpakLibrary::installedGames({systemExports, userExports})) {
+    appIds.append(app.appId);
+  }
+  appIds.sort();
+  QCOMPARE(appIds, (QStringList{QStringLiteral("org.example.SystemGame"),
+                                QStringLiteral("org.example.UserGame")}));
 }
 
 void TestFlatpakLibrary::installedGamesFiltersAndDedups() {
