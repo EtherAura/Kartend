@@ -24,8 +24,34 @@ private slots:
   void traversingSlugYieldsNoArtwork();
   void readsLutris0522Profile();
   void readsGamesFromNewLutrisSources();
+  void sameSlugRowsGetTheirOwnLaunchTargets();
+  void launchTargetFallsBackToSlugWithoutId();
 
 private:
+  /// Creates `<m_dir>/<subdir>/pga.db` (real SQLite on disk), runs each
+  /// statement in order, and returns the data dir, or an empty string when
+  /// any step failed (the caller QVERIFYs).
+  QString stageRawDatabase(const QString &subdir, const QStringList &statements) {
+    const QString dataDir = m_dir.filePath(subdir);
+    QDir().mkpath(dataDir);
+    const QString connection = QStringLiteral("test_pga_raw_") + subdir;
+    bool ok = true;
+    {
+      QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);
+      db.setDatabaseName(dataDir + QStringLiteral("/pga.db"));
+      ok = db.open();
+      if (ok) {
+        QSqlQuery query(db);
+        for (const QString &statement : statements) {
+          ok = ok && query.exec(statement);
+        }
+        db.close();
+      }
+    }
+    QSqlDatabase::removeDatabase(connection);
+    return ok ? dataDir : QString();
+  }
+
   /// The games table of a fresh Lutris 0.5.22 profile (no `hidden` column).
   static QString lutris0522GamesSchema() {
     return QStringLiteral(
@@ -399,6 +425,84 @@ void TestLutrisLibrary::readsGamesFromNewLutrisSources() {
         QFileInfo(dataDir + QStringLiteral("/coverart/") + row.slug + ext).canonicalFilePath());
     QCOMPARE(QFileInfo(art.banner).canonicalFilePath(),
              QFileInfo(dataDir + QStringLiteral("/banners/") + row.slug + ext).canonicalFilePath());
+  }
+}
+
+// Kartend-zm2fa: pga.db's games table is keyed by the integer `id`; `slug` is
+// not unique. One game installed twice (here with two runners) gives two rows
+// sharing slug and name, and a slug-based target launched the wrong one. Each
+// row must come back with its own id and launch target. The ids 4 and 42 also
+// pin that one target is not a prefix match of the other.
+void TestLutrisLibrary::sameSlugRowsGetTheirOwnLaunchTargets() {
+  const QString dataDir =
+      stageRawDatabase(QStringLiteral("lutris-same-slug"),
+                       {lutris0522GamesSchema(),
+                        QStringLiteral("INSERT INTO games (id, name, slug, runner, installed) "
+                                       "VALUES (4, 'Celeste', 'celeste', 'wine', 1)"),
+                        QStringLiteral("INSERT INTO games (id, name, slug, runner, installed) "
+                                       "VALUES (42, 'Celeste', 'celeste', 'linux', 1)"),
+                        // Uninstalled third copy: must not appear.
+                        QStringLiteral("INSERT INTO games (id, name, slug, runner, installed) "
+                                       "VALUES (43, 'Celeste', 'celeste', 'steam', 0)")});
+  QVERIFY(!dataDir.isEmpty());
+
+  const auto result = LutrisLibrary::installedGames(dataDir);
+  QVERIFY(!result.isError());
+  QList<LutrisLibrary::Game> games = result.value();
+  QCOMPARE(games.size(), 2);
+  std::sort(games.begin(), games.end(),
+            [](const LutrisLibrary::Game &a, const LutrisLibrary::Game &b) { return a.id < b.id; });
+
+  QCOMPARE(games.at(0).id, qint64(4));
+  QCOMPARE(games.at(0).slug, QStringLiteral("celeste"));
+  QCOMPARE(games.at(0).runner, QStringLiteral("wine"));
+  QCOMPARE(LutrisLibrary::launchTarget(games.at(0)), QStringLiteral("lutris:rungameid/4"));
+
+  QCOMPARE(games.at(1).id, qint64(42));
+  QCOMPARE(games.at(1).slug, QStringLiteral("celeste"));
+  QCOMPARE(games.at(1).runner, QStringLiteral("linux"));
+  QCOMPARE(LutrisLibrary::launchTarget(games.at(1)), QStringLiteral("lutris:rungameid/42"));
+
+  QVERIFY(LutrisLibrary::launchTarget(games.at(0)) != LutrisLibrary::launchTarget(games.at(1)));
+}
+
+// Without a usable row id (a database lacking the `id` column, or a NULL or
+// non-numeric id in a hand-made one) the old slug URI is still a working
+// launch target, so the game is imported rather than dropped.
+void TestLutrisLibrary::launchTargetFallsBackToSlugWithoutId() {
+  LutrisLibrary::Game bare;
+  bare.name = QStringLiteral("Celeste");
+  bare.slug = QStringLiteral("celeste");
+  QCOMPARE(bare.id, qint64(0));
+  QCOMPARE(LutrisLibrary::launchTarget(bare), QStringLiteral("lutris:rungame/celeste"));
+
+  const QString noIdDir = stageRawDatabase(
+      QStringLiteral("lutris-no-id"),
+      {QStringLiteral("CREATE TABLE games (name TEXT, slug TEXT, runner TEXT, installed INTEGER)"),
+       QStringLiteral("INSERT INTO games VALUES ('Celeste', 'celeste', 'linux', 1)")});
+  QVERIFY(!noIdDir.isEmpty());
+  const auto noId = LutrisLibrary::installedGames(noIdDir);
+  QVERIFY(!noId.isError());
+  QCOMPARE(noId.value().size(), 1);
+  QCOMPARE(noId.value().at(0).id, qint64(0));
+  QCOMPARE(LutrisLibrary::launchTarget(noId.value().at(0)),
+           QStringLiteral("lutris:rungame/celeste"));
+
+  const QString oddIdDir = stageRawDatabase(
+      QStringLiteral("lutris-odd-id"),
+      {QStringLiteral(
+           "CREATE TABLE games (id TEXT, name TEXT, slug TEXT, runner TEXT, installed INTEGER)"),
+       QStringLiteral("INSERT INTO games VALUES (NULL, 'A Null Id', 'a-null-id', 'wine', 1)"),
+       QStringLiteral("INSERT INTO games VALUES ('7x', 'B Text Id', 'b-text-id', 'wine', 1)"),
+       QStringLiteral("INSERT INTO games VALUES ('-3', 'C Negative Id', 'c-negative-id', "
+                      "'wine', 1)")});
+  QVERIFY(!oddIdDir.isEmpty());
+  const auto oddId = LutrisLibrary::installedGames(oddIdDir);
+  QVERIFY(!oddId.isError());
+  QCOMPARE(oddId.value().size(), 3);
+  for (const LutrisLibrary::Game &game : oddId.value()) {
+    QCOMPARE(game.id, qint64(0));
+    QCOMPARE(LutrisLibrary::launchTarget(game), QStringLiteral("lutris:rungame/") + game.slug);
   }
 }
 

@@ -15,8 +15,12 @@
 namespace LutrisLibrary {
 
 struct Game {
+  /// The games row's integer primary key; unique per row, so two installs of
+  /// one game (same slug, e.g. different runners) stay apart. 0 when the
+  /// database has no usable `id` column.
+  qint64 id = 0;
   QString name;
-  QString slug;   ///< Stable id; also the artwork filename and the lutris: URI path.
+  QString slug;   ///< Artwork file name; not unique across rows.
   QString runner; ///< "wine", "linux", "steam", … — informational.
 };
 
@@ -37,6 +41,10 @@ struct Artwork {
 [[nodiscard]] ErrorUtils::Result<QList<Game>> installedGames(const QString &dataDir);
 
 [[nodiscard]] Artwork artworkFor(const QString &dataDir, const QString &slug);
+
+/// The URI that launches this game: `lutris:rungameid/<id>` when the row's id
+/// is known (unique per row), otherwise `lutris:rungame/<slug>`.
+[[nodiscard]] QString launchTarget(const Game &game);
 
 } // namespace LutrisLibrary
 

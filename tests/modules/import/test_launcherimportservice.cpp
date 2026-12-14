@@ -168,7 +168,7 @@ void TestLauncherImportService::resyncIsIdempotent() {
   freshDirs(stubDir, artworkDir);
 
   const QList<GameEntry> entries = {
-      entry(QStringLiteral("Celeste"), QStringLiteral("lutris:rungame/celeste"))};
+      entry(QStringLiteral("Celeste"), QStringLiteral("lutris:rungameid/12"))};
   SyncResult first =
       LauncherImportService::syncEntries(entries, QStringLiteral("lutris"), stubDir, artworkDir);
   QCOMPARE(first.written, 1);

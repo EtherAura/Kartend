@@ -293,7 +293,7 @@ QList<GameEntry> lutrisEntries() {
     const LutrisLibrary::Artwork art = LutrisLibrary::artworkFor(dataDir, game.slug);
     GameEntry entry;
     entry.title = game.name;
-    entry.target = QStringLiteral("lutris:rungame/") + game.slug;
+    entry.target = LutrisLibrary::launchTarget(game);
     // No portrait cover before Lutris 0.5.8 — the wide banner is still a
     // better tile face than a blank placeholder.
     entry.coverPath = art.cover.isEmpty() ? art.banner : art.cover;

@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Fixed blank tiles at the end of a collection after launcher imports refreshed in the background.
 - Fixed an issue that could leave artwork missing from a newly created game tile after another tile was removed.
+- Lutris games installed more than once, for example with two different runners, now import
+  as separate games, and each one launches its own install.
 
 ## [0.0.29] - 2026-12-11
 
