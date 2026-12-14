@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Building from source now needs CMake 3.25 or later. An older CMake stops at configure
+  with a message saying so, instead of configuring and then failing in the build.
 - Moving through the navigation bar with the controller's right stick no longer opens every
   collection on the way. The highlight still moves at once, and the collection opens when
   the highlight has rested for a moment, so stepping across several rows opens only the one

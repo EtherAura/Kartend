@@ -5,13 +5,13 @@
 
 ## Requirements
 
-- **CMake 3.20+** to configure. That is the version `cmake_minimum_required`
-  declares; it is not a verified minimum for a working build, and no such
-  minimum has been established. The default build uses precompiled headers,
-  and one setup with CMake 3.22.1 (Ubuntu 22.04's package) was reported to
-  configure but not build. See
-  [Older CMake and precompiled headers](#older-cmake-and-precompiled-headers)
-  for that setup and how to tell whether yours matches it.
+- **CMake 3.25+**. That is the version `cmake_minimum_required` declares, and
+  the lowest one a build has been checked with: CMake 3.22, 3.23 and 3.24
+  configure but do not build (see
+  [Older CMake and precompiled headers](#older-cmake-and-precompiled-headers)),
+  so an older CMake now stops at configure with CMake's own message. Debian 12
+  ships 3.25.1 and Ubuntu 24.04 ships 3.28.3; on Ubuntu 22.04 (3.22.1) install a
+  newer CMake, for example Kitware's packages or `pip install cmake`.
 - **C++23 compiler** — Clang 16+ or GCC 12+
 - **Qt 6.4 LTS or later** — CI pins Qt 6.4.2; newer versions build
   fine, but APIs introduced after 6.4 (`QDateTime::setTimeSpec`,
@@ -459,40 +459,21 @@ build-dir artifact, not a code or `CMakeLists` bug.
 By default the build precompiles the common Qt headers for each `src/` area
 library (`KARTEND_ENABLE_PCH=ON`, see [CMake Options](#cmake-options)).
 
-One failure with this default has been reported, in one setup: the AppImage
-build on Ubuntu 22.04 with CMake 3.22.1 (the distribution package), Ninja,
-GCC 12, Qt 6.8.3, a `Release` build and `KARTEND_BUILD_TESTS=OFF`. There the
-build configured but then stopped: Ninja reported that the `cmake_pch.hxx.gch`
-precompiled header of `kartend_api` is missing but needed by the AUTOMOC
-compilation (`mocs_compilation`) of that target. The error does not mention
-the CMake version. CMake 3.28.3 built the same tree in the same setup.
+With CMake older than 3.25 that default does not build. The tree configures,
+then Ninja stops at once: the `cmake_pch.hxx.gch` precompiled header of
+`kartend_api` is missing but needed by the AUTOMOC compilation
+(`mocs_compilation`) of that target, and there is no rule to make it. The error
+does not mention the CMake version.
 
-That is a report on that setup, not a finding about every Ninja build on
-CMake 3.22.1: other compilers, Qt versions, build types or generators with
-3.22.1 have not been checked, and neither has CMake 3.20. Only 3.22.1 and
-3.28.3 were compared, so 3.28.3 is not a new minimum and versions between
-them are unknown. The declared 3.20 minimum is what configure accepts, not a
-version a full build has been verified on.
-
-Your build matches the report only if it is that setup (CMake 3.22.1, Ninja,
-GCC 12, Qt 6.8.3, `Release`, `KARTEND_BUILD_TESTS=OFF`, precompiled headers
-on) and stops with that missing `cmake_pch.hxx.gch` error for `kartend_api`.
-In that setup CMake 3.28.3 is known to build the tree, so upgrading to it is
-one thing to try. A similar missing-PCH error anywhere else — for another
-`src/` area library, with another compiler, Qt version, build type or
-generator, or on any other CMake version — is a similar symptom, not
-evidence of the same cause, and says nothing about which CMake versions are
-affected. In either case you can try turning precompiled headers off and
-building from a clean directory:
-
-```bash
-bash .scripts/build.sh --clean --cmake-arg=-DKARTEND_ENABLE_PCH=OFF
-```
-
-This only removes a build speed-up: every file then parses the Qt headers
-itself, so cold builds take longer; the option changes nothing else.
-It has not been tried with CMake 3.20 or 3.22.1, in the reported setup or any
-other, so it is a step to try rather than a confirmed fix there.
+What was measured (Kartend-03ju0), in one Ubuntu 24.04 container with its GCC
+13, Ninja and Qt 6.4.2 (the CI floor), only CMake changing: 3.22.1, 3.23.3 and
+3.24.3 stop with that error; 3.25.0, 3.25.2, 3.26.4, 3.27.9 and 3.28.3 build,
+and with 3.25.0 the whole tree and its tests build and the tests pass. The
+first report was the AppImage build on Ubuntu 22.04 with CMake 3.22.1, GCC 12
+and Qt 6.8.3, which fails the same way. That is why `cmake_minimum_required`
+says 3.25: an older CMake stops at configure with
+`CMake 3.25 or higher is required`, which names the fix, instead of the Ninja
+error above.
 
 ## CMake Options
 

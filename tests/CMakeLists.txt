@@ -1,5 +1,5 @@
 # Kartend Tests
-cmake_minimum_required(VERSION 3.20)
+cmake_minimum_required(VERSION 3.25)
 
 # Find Qt6 Test module
 find_package(Qt6 REQUIRED COMPONENTS Test Gui Widgets)

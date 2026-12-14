@@ -1,4 +1,8 @@
-cmake_minimum_required(VERSION 3.20)
+# 3.25: the lowest CMake that builds this tree (Kartend-03ju0). 3.22 to 3.24
+# configure, then Ninja stops on a missing cmake_pch.hxx.gch that the AUTOMOC
+# compilation of an area library needs (measured with Qt 6.4.2 and GCC 13).
+# Qt 6.12 asks for 3.25 on most platforms too.
+cmake_minimum_required(VERSION 3.25)
 
 # Project version is sourced from the top-level VERSION file (single source of
 # truth across CMakeLists.txt, PKGBUILD, ebuild filename, AppStream metainfo,
@@ -87,17 +91,14 @@ find_package(Qt6 ${KARTEND_MIN_QT_VERSION} COMPONENTS ${QT_REQUIRED_COMPONENTS} 
 # CL.EXE write to the same .PDB file, please use /FS". An earlier add_compile_options(/FS)
 # attempt did NOT reach the qtkeychain FetchContent dependency (a directory
 # COMPILE_OPTIONS property doesn't propagate into the sub-build), so qt6keychain
-# kept failing. Switch /Zi -> /Z7 (debug info embedded in each .obj, no .pdb at
-# all -> contention is impossible) in the GLOBAL per-config flag strings, which
-# every target inherits including FetchContent deps. Done before the qtkeychain
-# FetchContent below. CMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded is the modern
-# spelling but needs CMake 3.25 and we floor at 3.20.
+# kept failing. Use /Z7 instead (debug info embedded in each .obj, no .pdb at
+# all -> contention is impossible). Since the 3.25 floor (policy CMP0141 NEW)
+# CMake no longer puts /Zi in the per-config flag strings but adds the flag from
+# CMAKE_MSVC_DEBUG_INFORMATION_FORMAT, so that variable picks Embedded (/Z7).
+# It is a normal variable: every target after it inherits it, the qtkeychain
+# FetchContent sub-build below included.
 if (MSVC)
-  foreach(_flagvar
-      CMAKE_C_FLAGS_DEBUG CMAKE_CXX_FLAGS_DEBUG
-      CMAKE_C_FLAGS_RELWITHDEBINFO CMAKE_CXX_FLAGS_RELWITHDEBINFO)
-    string(REPLACE "/Zi" "/Z7" ${_flagvar} "${${_flagvar}}")
-  endforeach()
+  set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<$<CONFIG:Debug,RelWithDebInfo>:Embedded>")
 endif()
 
 # Optional-backend discovery (gamepad / zstd / libarchive / QtKeychain incl.
