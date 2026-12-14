@@ -126,6 +126,9 @@ private slots:
   void successfulSaveRemovesOnlyThatProvidersStamp();
   void failedSaveKeepsStamp();
   void noEntryAfterSeedStillRecordsStamp();
+  void freshStampGatesLookup_data();
+  void freshStampGatesLookup();
+  void suppressedItemDoesNotHoldBackOthers();
 
 private:
   struct Run {
@@ -133,6 +136,15 @@ private:
     bool finished = false;
     QList<QUrl> urls;
   };
+  /// Runner options the not-found gate reads; the defaults are the runner's.
+  struct RunOptions {
+    Scraper::RescrapeMode mode = Scraper::RescrapeMode::Overwrite;
+    int retryDays = 0;
+    bool wholeCollection = false;
+    bool setRetry = false; ///< Call setNotFoundRetry at all.
+  };
+  Run runBatch(const QStringList &paths, const std::function<Reply(const QUrl &)> &reply,
+               const RunOptions &opts);
   Run runBatch(const QStringList &paths, const std::function<Reply(const QUrl &)> &reply);
   QString writeRom(const QString &name, const QByteArray &bytes);
   std::optional<Stamp> stampFor(const QString &path, const QString &provider = kSs);
@@ -243,6 +255,13 @@ QString TestScrapeNotFoundPersistence::writeRom(const QString &name, const QByte
 TestScrapeNotFoundPersistence::Run
 TestScrapeNotFoundPersistence::runBatch(const QStringList &paths,
                                         const std::function<Reply(const QUrl &)> &reply) {
+  return runBatch(paths, reply, RunOptions{});
+}
+
+TestScrapeNotFoundPersistence::Run
+TestScrapeNotFoundPersistence::runBatch(const QStringList &paths,
+                                        const std::function<Reply(const QUrl &)> &reply,
+                                        const RunOptions &opts) {
   Run run;
   ProviderBase::setFetchFunctionForTesting(
       [&run, reply](const QUrl &url, const Scraper::HttpClient::RawHeaders &,
@@ -254,7 +273,8 @@ TestScrapeNotFoundPersistence::runBatch(const QStringList &paths,
                                                           [this]() { return &m_cfg; });
   {
     Scraper::BatchScrapeRunner runner(&m_ctx, provider, kUuid, paths, m_roms->path(),
-                                      /*fetchPrimaryCover=*/false);
+                                      /*fetchPrimaryCover=*/false, opts.mode);
+    if (opts.setRetry) runner.setNotFoundRetry(opts.retryDays, opts.wholeCollection);
     QObject::connect(&runner, &Scraper::BatchScrapeRunner::finished,
                      [&run](const Scraper::BatchScrapeRunner::Summary &s) {
                        run.summary = s;
@@ -801,6 +821,133 @@ void TestScrapeNotFoundPersistence::noEntryAfterSeedStillRecordsStamp() {
   QCOMPARE(stamp->lookupKey, ScreenScraperUrls::jeuInfosLookupKey(run.urls.first()));
   QVERIFY(stamp->missedAt > seededAt());
   QCOMPARE(metadataRows(path), 0);
+}
+
+void TestScrapeNotFoundPersistence::freshStampGatesLookup_data() {
+  QTest::addColumn<int>("mode");
+  QTest::addColumn<bool>("setRetry");
+  QTest::addColumn<int>("retryDays");
+  QTest::addColumn<bool>("wholeCollection");
+  /// "equal": the key this run sends; "longer": that key with a suffix (it
+  /// contains the real key); "other": an unrelated key.
+  QTest::addColumn<QString>("keyKind");
+  QTest::addColumn<int>("ageHours"); ///< Stamp age at seeding; negative = future.
+  QTest::addColumn<bool>("expectSent");
+
+  const int fill = static_cast<int>(Scraper::RescrapeMode::FillMissing);
+  const int skip = static_cast<int>(Scraper::RescrapeMode::Skip);
+  const int overwrite = static_cast<int>(Scraper::RescrapeMode::Overwrite);
+  const int update = static_cast<int>(Scraper::RescrapeMode::UpdateChanged);
+  const QString eq = QStringLiteral("equal");
+  QTest::newRow("fill-missing, whole collection, fresh equal stamp: not sent")
+      << fill << true << 30 << true << eq << 24 << false;
+  QTest::newRow("skip, whole collection, fresh equal stamp: not sent")
+      << skip << true << 30 << true << eq << 24 << false;
+  QTest::newRow("retryDays 0: sent") << fill << true << 0 << true << eq << 24 << true;
+  QTest::newRow("negative retryDays: sent") << fill << true << -5 << true << eq << 24 << true;
+  QTest::newRow("runner default (no retry option): sent")
+      << fill << false << 0 << false << eq << 24 << true;
+  QTest::newRow("different key: sent")
+      << fill << true << 30 << true << QStringLiteral("other") << 24 << true;
+  QTest::newRow("longer key containing the sent one: sent")
+      << fill << true << 30 << true << QStringLiteral("longer") << 24 << true;
+  QTest::newRow("not a whole-collection run: sent")
+      << fill << true << 30 << false << eq << 24 << true;
+  QTest::newRow("overwrite: sent") << overwrite << true << 30 << true << eq << 24 << true;
+  QTest::newRow("update-changed: sent") << update << true << 30 << true << eq << 24 << true;
+  QTest::newRow("stamp exactly retryDays old: sent")
+      << fill << true << 30 << true << eq << 30 * 24 << true;
+  QTest::newRow("stamp dated in the future: sent")
+      << fill << true << 30 << true << eq << -1 << true;
+}
+
+void TestScrapeNotFoundPersistence::freshStampGatesLookup() {
+  QFETCH(int, mode);
+  QFETCH(bool, setRetry);
+  QFETCH(int, retryDays);
+  QFETCH(bool, wholeCollection);
+  QFETCH(QString, keyKind);
+  QFETCH(int, ageHours);
+  QFETCH(bool, expectSent);
+
+  const QString path = writeRom(QStringLiteral("Unlisted Demo.sfc"), "unlisted demo bytes");
+  QVERIFY(!path.isEmpty());
+  // Learn the exact key a lookup for this ROM sends from a real recorded miss.
+  const Run first = runBatch({path}, [](const QUrl &) { return httpError(404); });
+  QVERIFY(first.finished);
+  QCOMPARE(first.urls.size(), 1);
+  const auto recorded = stampFor(path);
+  QVERIFY(recorded.has_value());
+  const QString sentKey = recorded->lookupKey;
+  QCOMPARE(sentKey, ScreenScraperUrls::jeuInfosLookupKey(first.urls.first()));
+
+  QString stampKey = sentKey;
+  if (keyKind == QLatin1String("longer")) stampKey = sentKey + QStringLiteral("0");
+  if (keyKind == QLatin1String("other")) stampKey = kSeedKey;
+  seedStamp(path, kSs, stampKey,
+            QDateTime::currentDateTimeUtc().addSecs(-static_cast<qint64>(ageHours) * 3600));
+  const qint64 rowId = stampRowId(path, kSs);
+  const QPair<QString, QString> raw = rawStamp(path, kSs);
+
+  RunOptions opts;
+  opts.mode = static_cast<Scraper::RescrapeMode>(mode);
+  opts.setRetry = setRetry;
+  opts.retryDays = retryDays;
+  opts.wholeCollection = wholeCollection;
+  const Run run = runBatch({path}, [](const QUrl &) { return httpError(404); }, opts);
+  QVERIFY(run.finished);
+  QCOMPARE(run.summary.errors, 0);
+  QCOMPARE(run.summary.scraped, 0);
+  QCOMPARE(run.summary.processedItems(), 1);
+  if (expectSent) {
+    QCOMPARE(run.urls.size(), 1);
+    QCOMPARE(ScreenScraperUrls::jeuInfosLookupKey(run.urls.first()), sentKey);
+    QCOMPARE(run.summary.notFound, 1);
+    QCOMPARE(run.summary.skipped, 0);
+    // The answered miss refreshed the same stamp with the key really sent.
+    QCOMPARE(stampRowId(path, kSs), rowId);
+    QCOMPARE(stampFor(path)->lookupKey, sentKey);
+  } else {
+    QCOMPARE(run.urls.size(), 0);
+    QCOMPARE(run.summary.skipped, 1);
+    QCOMPARE(run.summary.notFound, 0);
+    // Nothing was asked, so nothing about the stamp changed.
+    QCOMPARE(stampRowId(path, kSs), rowId);
+    QCOMPARE(rawStamp(path, kSs), raw);
+  }
+  QCOMPARE(stampCount(), 1);
+  QCOMPARE(metadataRows(path), 0);
+}
+
+void TestScrapeNotFoundPersistence::suppressedItemDoesNotHoldBackOthers() {
+  const QString stamped = writeRom(QStringLiteral("Known Miss.sfc"), "known miss bytes");
+  const QString fresh = writeRom(QStringLiteral("Never Asked.sfc"), "never asked bytes");
+  QVERIFY(!stamped.isEmpty());
+  QVERIFY(!fresh.isEmpty());
+  const Run first = runBatch({stamped}, [](const QUrl &) { return httpError(404); });
+  QVERIFY(first.finished);
+  QVERIFY(stampFor(stamped).has_value());
+  const QPair<QString, QString> raw = rawStamp(stamped, kSs);
+
+  RunOptions opts;
+  opts.mode = Scraper::RescrapeMode::FillMissing;
+  opts.setRetry = true;
+  opts.retryDays = 30;
+  opts.wholeCollection = true;
+  const Run run = runBatch({stamped, fresh}, [](const QUrl &) { return httpError(404); }, opts);
+  QVERIFY(run.finished);
+  // Only the unstamped ROM was asked about.
+  QCOMPARE(run.urls.size(), 1);
+  QVERIFY2(ScreenScraperUrls::jeuInfosLookupKey(run.urls.first())
+               .contains(QStringLiteral("romnom=Never%20Asked")),
+           qPrintable(run.urls.first().toString()));
+  QCOMPARE(run.summary.skipped, 1);
+  QCOMPARE(run.summary.notFound, 1);
+  QCOMPARE(run.summary.errors, 0);
+  QCOMPARE(run.summary.processedItems(), 2);
+  QCOMPARE(rawStamp(stamped, kSs), raw);
+  QVERIFY(stampFor(fresh).has_value());
+  QCOMPARE(stampCount(), 2);
 }
 
 QTEST_GUILESS_MAIN(TestScrapeNotFoundPersistence)

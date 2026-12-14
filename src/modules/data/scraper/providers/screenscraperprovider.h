@@ -248,6 +248,12 @@ private:
   /// only (lookup and every HttpClient completion run there).
   QHash<QString, QString> m_noEntryLookupKeys;
 
+  /// File path → the LookupContext::suppressLookup hook of that item's latest
+  /// context-aware lookup, consumed (asked once, then dropped) by
+  /// fetchJeuInfos right before the request would go out. Replaced or cleared
+  /// by the next lookup(ctx) for the same path. Main thread only.
+  QHash<QString, std::function<bool(const QString &)>> m_suppressLookupHooks;
+
   /// Live per-account quota, refreshed from the `ssuser` block of
   /// every jeuInfos.php response by m_quota.updateFromResponse().
   /// quotaStatus() forwards to m_quota.status(); it stays invalid

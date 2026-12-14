@@ -512,6 +512,16 @@ void ScreenScraperProvider::lookup(const QString &query, LookupCallback callback
 void ScreenScraperProvider::lookup(const LookupContext &ctx, LookupCallback callback) {
   // Hash-aware path: filePath comes from the context-menu callsite
   // when the right-clicked item resolves to a real on-disk file.
+  // The suppress hook is keyed on the item's path and read back in
+  // fetchJeuInfos, once the jeuInfos lookup key is known. Every context-aware
+  // lookup replaces (or clears) the previous attempt's hook for the path.
+  if (!ctx.filePath.isEmpty()) {
+    if (ctx.suppressLookup) {
+      m_suppressLookupHooks[ctx.filePath] = ctx.suppressLookup;
+    } else {
+      m_suppressLookupHooks.remove(ctx.filePath);
+    }
+  }
   runLookup(ctx.query, ctx.filePath, ctx.cancelToken, std::move(callback));
 }
 
@@ -822,6 +832,22 @@ void ScreenScraperProvider::fetchJeuInfos(const QUrl &url, const QString &filePa
   // Derived from the URL actually dispatched, so a recorded miss names exactly
   // what was sent — and never the credentials riding in the same query.
   const QString lookupKey = ScreenScraperUrls::jeuInfosLookupKey(url);
+  // The caller may veto this exact lookup (a fresh not-found stamp for the
+  // same key): answer without sending anything.
+  if (!filePath.isEmpty()) {
+    const auto hookIt = m_suppressLookupHooks.find(filePath);
+    if (hookIt != m_suppressLookupHooks.end()) {
+      const std::function<bool(const QString &)> hook = std::move(hookIt.value());
+      m_suppressLookupHooks.erase(hookIt);
+      if (hook && hook(lookupKey)) {
+        callback(ErrorUtils::ErrorContext::error(
+            ErrorUtils::ErrorCode::OperationCancelled,
+            QStringLiteral("ScreenScraper lookup not sent: the caller suppressed it"),
+            "ScreenScraperProvider::fetchJeuInfos"));
+        return;
+      }
+    }
+  }
   // Kartend-1rtrt retry, hoisted: ProviderBase::getWithRetry owns the bounded
   // transient-retry loop (classification via RetryPolicy::isTransient, tracked
   // per-retry timers); this handler only sees the final Result.

@@ -32,12 +32,14 @@
 #include <QLoggingCategory>
 #include <QPointer>
 #include <QRegularExpression>
+#include <QSqlDatabase>
 #include <QThread>
 #include <QTimer>
 
 #include "applicationcontext.h"
 #include "httpclient.h"
 #include "idatabasemanager.h"
+#include "scrapenotfound.h"
 #include "scrapepersistence.h"
 #include "scrapeskipdecision.h"
 
@@ -358,6 +360,16 @@ void BatchScrapeRunner::startItem(const std::shared_ptr<ItemState> &state) {
   // caller deletes us after cancel(). The lambda checks the pointer
   // before touching member state.
   QPointer<BatchScrapeRunner> self(this);
+  if (notFoundSuppressionPossible()) {
+    // The provider asks this right before it would send the lookup, once the
+    // key is known. Weak state: a hook left behind by an aborted lookup must
+    // not keep the item alive.
+    ctx.suppressLookup = [self, weak = std::weak_ptr<ItemState>(state)](const QString &key) {
+      const std::shared_ptr<ItemState> item = weak.lock();
+      if (self.isNull() || !item) return false;
+      return self->suppressNotFoundLookup(item, key);
+    };
+  }
   // Stall guard for the lookup leg (Kartend audit xnm8a): the provider reads
   // and hashes the ROM before the HTTP query, and that file read has no
   // timeout — on a wedged mount it would otherwise hang this item, and the
@@ -371,6 +383,49 @@ void BatchScrapeRunner::startItem(const std::shared_ptr<ItemState> &state) {
         lookupDone.finish();
         self->onLookupComplete(state, result);
       });
+}
+
+bool BatchScrapeRunner::notFoundSuppressionPossible() const {
+  const bool modeAllows = m_rescrapeMode == Scraper::RescrapeMode::Skip ||
+                          m_rescrapeMode == Scraper::RescrapeMode::FillMissing;
+  return modeAllows && m_wholeCollectionRun && m_notFoundRetryDays > 0 && m_provider && dbMgr() &&
+         !m_collectionUuid.isEmpty();
+}
+
+bool BatchScrapeRunner::suppressNotFoundLookup(const std::shared_ptr<ItemState> &state,
+                                               const QString &lookupKey) {
+  // The stamp is read on the main-thread DatabaseManager connection — the one
+  // the Skip / FillMissing pre-filter already reads item metadata on. The
+  // provider calls this hook from its main-thread completions; anywhere else
+  // that connection must not be touched, so the lookup simply goes out.
+  IDatabaseManager *db = dbMgr();
+  if (!db || !m_provider || QThread::currentThread() != thread()) return false;
+  QSqlDatabase conn = QSqlDatabase::database(db->connectionName(), /*open=*/false);
+  if (!conn.isValid() || !conn.isOpen()) return false;
+  const QString providerId = m_provider->id();
+  const auto loaded = ScrapeNotFoundStore::load(conn, m_collectionUuid, state->path, providerId);
+  if (loaded.isError()) {
+    // An unreadable stamp never holds a lookup back.
+    qCWarning(lcBatchScrape) << "BatchScrapeRunner: could not read the not-found stamp for"
+                             << QFileInfo(state->path).fileName() << "-" << loaded.error().message;
+    return false;
+  }
+  NotFoundSuppressInputs in;
+  in.mode = m_rescrapeMode;
+  in.wholeCollectionRun = m_wholeCollectionRun;
+  in.retryDays = m_notFoundRetryDays;
+  in.stamp = loaded.value();
+  in.currentLookupKey = lookupKey;
+  in.now = QDateTime::currentDateTimeUtc();
+  if (!shouldSuppressNotFoundLookup(in)) return false;
+  state->lookupSuppressed = true;
+  qCInfo(lcBatchScrape).noquote()
+      << QStringLiteral("Skipping %1: %2 found no entry for the same lookup on %3, "
+                        "retrying after %4 days")
+             .arg(QFileInfo(state->path).fileName(), providerId,
+                  in.stamp->missedAt.toString(Qt::ISODate))
+             .arg(m_notFoundRetryDays);
+  return true;
 }
 
 bool BatchScrapeRunner::cancelledFinish() {
@@ -418,6 +473,13 @@ void BatchScrapeRunner::onLookupComplete(
       m_provider ? m_provider->takeNoEntryLookupKey(state->path) : std::nullopt;
   if (cancelledFinish()) return;
   if (skippedByToken(state)) return;
+  if (state->lookupSuppressed) {
+    // A fresh not-found stamp held this lookup back and the provider sent
+    // nothing: an intentional skip for this run, terminal like a user skip.
+    m_remainingPaths.removeOne(state->path);
+    skipAndFinish();
+    return;
+  }
   if (result.isError()) {
     const ErrorUtils::ErrorContext &err = result.error();
     if (noEntryKey &&

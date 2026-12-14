@@ -220,6 +220,19 @@ public:
   /// Default true.
   void setWriteMetadata(bool write) { m_writeMetadata = write; }
 
+  /// Hold off lookups the provider already answered with "no such game".
+  /// Under Skip / FillMissing, on a run over a whole collection
+  /// (@p wholeCollectionRun), an item whose stored not-found stamp is younger
+  /// than @p retryDays days and whose lookup key this run is unchanged sends
+  /// no request and is counted as skipped (see shouldSuppressNotFoundLookup).
+  /// Default (never called, or retryDays 0): every item is looked up, and a
+  /// scrape the user started on specific items passes false so it always
+  /// retries. Call before start().
+  void setNotFoundRetry(int retryDays, bool wholeCollectionRun) {
+    m_notFoundRetryDays = retryDays;
+    m_wholeCollectionRun = wholeCollectionRun;
+  }
+
   /// Begin processing. The first lookup fires synchronously; the rest
   /// chain through the provider's callbacks. Safe to call from the
   /// main thread; emits its progress/finished signals on the main
@@ -344,7 +357,22 @@ private:
     /// shared_ptr<atomic> so the worker keeps reading it even if the
     /// runner is destroyed mid-hash.
     std::shared_ptr<std::atomic<bool>> cancelToken = std::make_shared<std::atomic<bool>>(false);
+    /// Set (main thread) when suppressNotFoundLookup vetoed this item's
+    /// lookup, so onLookupComplete counts the provider's resulting
+    /// "not sent" answer as a skip instead of an error.
+    bool lookupSuppressed = false;
   };
+
+  /// The LookupContext::suppressLookup hook body for @p state: loads the
+  /// item's not-found stamp on the main-thread DatabaseManager connection,
+  /// asks shouldSuppressNotFoundLookup with @p lookupKey, and on true marks
+  /// the item suppressed and logs the reason. Main thread only.
+  [[nodiscard]] bool suppressNotFoundLookup(const std::shared_ptr<ItemState> &state,
+                                            const QString &lookupKey);
+  /// True when this run could suppress any lookup at all (mode, whole-
+  /// collection flag, retryDays, database and provider present) — the hook
+  /// is only installed then, so the default run pays nothing.
+  [[nodiscard]] bool notFoundSuppressionPossible() const;
 
   /// Pre-filter the queue for the Skip and FillMissing rescrape
   /// modes. Under Skip, drops items with any metadata marker
@@ -566,6 +594,11 @@ private:
   /// 0 disables the time gate (legacy behaviour: skip every already-
   /// scraped item). Clamped 0..365 by the caller (SettingsManager).
   int m_skipRecentDays = 0;
+  /// Days a not-found stamp holds off a new lookup (setNotFoundRetry).
+  /// 0 = retry on every run (the default).
+  int m_notFoundRetryDays = 0;
+  /// True only for a run over a whole collection (setNotFoundRetry).
+  bool m_wholeCollectionRun = false;
   /// User-selected media types to fetch per item (e.g. "front",
   /// "screenshot", "fanart"). Lowercase. Empty = legacy front-only.
   QSet<QString> m_mediaTypeFilter;
