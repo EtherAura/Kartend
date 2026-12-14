@@ -15,7 +15,7 @@ namespace {
 
 /// One token of VDF input: a string (quoted or bare) or a brace.
 struct Token {
-  enum Kind { String, Open, Close, End } kind = End;
+  enum Kind { QuotedString, BareString, Open, Close, End } kind = End;
   QString text;
 };
 
@@ -38,9 +38,9 @@ public:
       return {Token::Close, {}};
     }
     if (c == '"') {
-      return {Token::String, readQuoted()};
+      return {Token::QuotedString, readQuoted()};
     }
-    return {Token::String, readBare()};
+    return {Token::BareString, readBare()};
   }
 
 private:
@@ -136,7 +136,7 @@ QVariantMap parseBody(VdfLexer &lexer, int depth) {
     }
     // `[$WIN32]`-style platform conditionals annotate the preceding pair;
     // they are not keys or values.
-    if (tok.text.startsWith('[') && tok.text.endsWith(']')) {
+    if (tok.kind == Token::BareString && tok.text.startsWith('[') && tok.text.endsWith(']')) {
       continue;
     }
     if (!haveKey) {
