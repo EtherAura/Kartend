@@ -38,6 +38,41 @@ Enabled on this repository, and verifiable from the outside:
 | [Build provenance attestations](https://github.com/EtherAura/Kartend/attestations) on release assets | Enabled |
 | CycloneDX SBOM published per release | Enabled |
 
+### Branch protection on `main`
+
+| Rule | Setting |
+|------|---------|
+| Changes land through a pull request | Required |
+| Required status checks | `script-lint`, `build (Release, gcc)`, `macos-build-test (Debug)`, `windows-build-test (Debug)` |
+| Branch up to date with `main` before merging | Required |
+| Rules apply to administrators | Yes |
+| Force pushes and branch deletion | Blocked |
+| Required approving reviews | None (see below) |
+
+**Up to date before merging.** A pull request that passed its checks against an
+older `main` can still break `main` once merged, because both sides changed
+conditional CMake or `#ifdef` paths. Requiring the branch to be current means
+the checks that gate a merge ran on the code that lands. The project's
+automation keeps this from stalling merges: a pull request that falls behind is
+rebased onto `main` (Dependabot's are asked to rebase) and its checks run again.
+
+**Administrators included.** Without this, the required checks would only be
+advice for the one person who merges. With it, nobody can merge a red or stale
+branch, and turning the rule off is a visible change to the repository's
+settings rather than a quiet bypass.
+
+**No required reviews, on purpose.** Kartend has one maintainer, and much of its
+code is written with AI assistance. GitHub does not let the author of a pull
+request approve it, so requiring an approving review (or a code-owner review)
+would block every merge, and a second account created to approve would produce
+a review trail that means nothing. The controls that do apply are the ones
+above: every change goes through a pull request, the same required checks gate
+everyone, the maintainer included, and the automation never merges an outside
+contributor's pull request, or one that changes a protected file (everything
+under `.github/`, the files that instruct AI agents, `LICENSE`, this file, the
+version and release scripts, the git hooks, and the code that handles scraper
+credentials), without the maintainer merging it.
+
 ## Verifying a Release Download
 
 Every release asset that this project *builds* — the source tarball, the
