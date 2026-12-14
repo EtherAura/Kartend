@@ -165,9 +165,12 @@ std::optional<ErrorContext> datParseTailError(const QXmlStreamReader &reader, bo
   return std::nullopt;
 }
 
-} // namespace
+std::optional<MameDisk> readMameDiskElement(const QXmlStreamAttributes &attrs);
 
-ErrorUtils::Result<QList<DatRecord>> parseLogiqxDat(const QByteArray &xml) {
+/// Shared Logiqx walk. `disksOut` is null for the records-only entry point, so
+/// parseLogiqxDat pays nothing for `<disk>` entries (Kartend-xu36n).
+ErrorUtils::Result<QList<DatRecord>> parseLogiqxDatImpl(const QByteArray &xml,
+                                                        QList<DatSetDisks> *disksOut) {
   QXmlStreamReader reader(xml);
   // Kartend-v3u04: pin the entity-expansion ceiling instead of inheriting it.
   // QXmlStreamReader resolves internal entities, so a recursive declaration is
@@ -192,6 +195,12 @@ ErrorUtils::Result<QList<DatRecord>> parseLogiqxDat(const QByteArray &xml) {
   // Track the closing `</datafile>` root so we can reject a stream that ended
   // without it.
   bool sawClosingRoot = false;
+  // <disk> bookkeeping (Kartend-xu36n), only used when disksOut is set: the
+  // document-wide kept-disk count, and whether the current game already has its
+  // DatSetDisks entry (reset at each game start so two games that share a name
+  // still keep their own disks apart).
+  qsizetype diskCount = 0;
+  bool gameHasDiskEntry = false;
 
   while (!reader.atEnd()) {
     const auto token = reader.readNext();
@@ -207,6 +216,27 @@ ErrorUtils::Result<QList<DatRecord>> parseLogiqxDat(const QByteArray &xml) {
       currentGameName = reader.attributes().value(QLatin1String("name")).toString();
       currentCloneOf = cloneOfFromAttrs(reader.attributes());
       currentMia = miaFromAttrs(reader.attributes());
+      gameHasDiskEntry = false;
+    } else if (disksOut && name == QLatin1String("disk") && !currentGameName.isEmpty() &&
+               currentGameName.size() <= kMaxNameLen) {
+      // Same drop rules as the MAME path; an over-long game name drops the
+      // game's disks the way readRomElement drops its roms.
+      if (auto d = readMameDiskElement(reader.attributes())) {
+        // Disks sit outside the record list, so they get the same ceiling of
+        // their own across the whole document, like the MAME listxml path.
+        if (diskCount >= kMaxRecords) {
+          return ErrorContext::error(ErrorCode::ResourceLimitExceeded,
+                                     "Logiqx DAT declares too many disks to parse",
+                                     "DatLookup::parseLogiqxDatWithDisks")
+              .withDetails(QStringLiteral("exceeded %1 disks").arg(kMaxRecords));
+        }
+        ++diskCount;
+        if (!gameHasDiskEntry) {
+          disksOut->append(DatSetDisks{currentGameName, {}});
+          gameHasDiskEntry = true;
+        }
+        disksOut->last().disks.append(std::move(*d));
+      }
     } else if (name == QLatin1String("rom") && !currentGameName.isEmpty()) {
       if (auto r =
               readRomElement(reader.attributes(), currentGameName, currentCloneOf, currentMia)) {
@@ -231,6 +261,22 @@ ErrorUtils::Result<QList<DatRecord>> parseLogiqxDat(const QByteArray &xml) {
     return *err;
   }
   return out;
+}
+
+} // namespace
+
+ErrorUtils::Result<QList<DatRecord>> parseLogiqxDat(const QByteArray &xml) {
+  return parseLogiqxDatImpl(xml, nullptr);
+}
+
+ErrorUtils::Result<DatDiskParse> parseLogiqxDatWithDisks(const QByteArray &xml) {
+  DatDiskParse parsed;
+  auto records = parseLogiqxDatImpl(xml, &parsed.sets);
+  if (!records.isOk()) {
+    return records.error();
+  }
+  parsed.records = std::move(records.value());
+  return parsed;
 }
 
 namespace {

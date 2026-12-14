@@ -233,6 +233,40 @@ parseMameListXmlWithMachines(const QByteArray &xml);
 /// for the small legacy catalogues this targets.
 [[nodiscard]] ErrorUtils::Result<QList<DatRecord>> parseClrMameProDat(const QByteArray &xml);
 
+/// The dumped disks one Logiqx `<game>` / `<machine>` or clrmamepro `game ( … )`
+/// block declares (Kartend-xu36n). `setId` is the game's `name` (the same value
+/// as its records' DatRecord::setId); `disks` are in document order and never
+/// empty — games without a kept disk get no entry. Two games that share a name
+/// get one entry each.
+struct DatSetDisks {
+  QString setId;
+  QList<MameDisk> disks;
+};
+
+/// A Logiqx or clrmamepro parse with its `<disk>` / `disk ( … )` entries:
+/// `records` exactly as `parseLogiqxDat` / `parseClrMameProDat` return them for
+/// the same input, plus the per-game disks in document order.
+struct DatDiskParse {
+  QList<DatRecord> records;
+  QList<DatSetDisks> sets;
+};
+
+/// `parseLogiqxDat` plus each game's dumped `<disk>` entries (Kartend-xu36n).
+/// Same drop rules as the MAME listxml path: `status="nodump"` is skipped first
+/// (it may carry no sha1), a dumped disk without a valid 40-digit sha1 or with
+/// an empty / over-long name or over-long merge is dropped, and disks of a game
+/// without a name (or with an over-long one) are dropped like its roms. More
+/// than 4 million kept disks in one document is a ResourceLimitExceeded error.
+/// Otherwise the same error and truncation rules as `parseLogiqxDat`.
+[[nodiscard]] ErrorUtils::Result<DatDiskParse> parseLogiqxDatWithDisks(const QByteArray &xml);
+
+/// `parseClrMameProDat` plus each game block's `disk ( name … sha1 … status …
+/// merge … )` entries (Kartend-xu36n). Keys are case-insensitive; `status
+/// nodump` or `flags nodump` skips the disk. Same drop rules and disk ceiling
+/// as `parseLogiqxDatWithDisks`; otherwise the same error and truncation rules
+/// as `parseClrMameProDat`.
+[[nodiscard]] ErrorUtils::Result<DatDiskParse> parseClrMameProDatWithDisks(const QByteArray &xml);
+
 /// Auto-dispatching parser. Sniffs the format via `detectDialect` and
 /// routes to the matching parser (Logiqx / MAME listxml / clrmamepro
 /// text). Returns an `InvalidArgument` error when the dialect can't be
