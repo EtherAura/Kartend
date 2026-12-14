@@ -15,6 +15,7 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QTimer>
+#include <QTreeWidget>
 #include <QWheelEvent>
 
 // Include full headers for forward-declared owned managers
@@ -53,6 +54,7 @@
 #include "settingsmanager.h"
 #include "settingsutils.h"
 #include "timerutils.h"
+#include "uiconstants/gamepad.h"
 #include "uiconstants/timing.h"
 #include <QAbstractButton>
 #include <QAbstractScrollArea>
@@ -744,6 +746,20 @@ void InteractionManager::sendKeyToFocusedWidget(int key) {
   QApplication::sendEvent(fw, &release);
 }
 
+bool InteractionManager::activateFocusedTreeItem() {
+  auto *tree = qobject_cast<QTreeWidget *>(QApplication::focusWidget());
+  if (!tree || !tree->isEnabled() || !tree->isVisible() || !tree->hasFocus()) {
+    return false;
+  }
+  QTreeWidgetItem *item = tree->currentItem();
+  if (!item || !(item->flags() & Qt::ItemIsEnabled)) {
+    return false;
+  }
+  const int column = tree->currentColumn();
+  emit tree->itemActivated(item, column >= 0 ? column : 0);
+  return true;
+}
+
 void InteractionManager::moveToolbarFocus(int delta) {
   if (!m_ctx || !m_ctx->ui.itemsTopBar || delta == 0) {
     return;
@@ -798,20 +814,26 @@ bool InteractionManager::routeSectionInput(int dx, int dy) {
     // A focused tree keeps its own list on the vertical axis.
     sendKeyToFocusedWidget(dy < 0 ? Qt::Key_Up : Qt::Key_Down);
     // …and highlighting IS choosing (user request 2026-08-18): the
-    // collection switches on its own shortly after the highlight settles,
+    // collection switches on its own once the highlight has rested,
     // instead of making the user leave the chord and press confirm. The
-    // debounce is what makes that affordable — skimming ten rows loads one
-    // collection, not ten. Return goes through the tree's own activation
-    // path, the same one a mouse click uses.
+    // highlight itself moves immediately (the key above); only the view
+    // waits. start() on the running single-shot timer restarts the
+    // cooldown, so moving from A across B and C to D views D only
+    // (Kartend-edaes; the value and the stick timing it rests on are
+    // explained at kTreeActivateCooldownMs). The commit emits the tree's
+    // own itemActivated (activateFocusedTreeItem), the path a mouse click
+    // uses; a synthesized Return would not activate on macOS.
+    static_assert(kTreeActivateCooldownMs > UIConstants::Gamepad::RIGHT_STICK_STEP_GAP_MS,
+                  "the tree cooldown must outlast the gap between deliberate stick steps");
     if (!m_treeActivateTimer) {
       m_treeActivateTimer = new QTimer(this);
       m_treeActivateTimer->setSingleShot(true);
-      m_treeActivateTimer->setInterval(260);
+      m_treeActivateTimer->setInterval(kTreeActivateCooldownMs);
       connect(m_treeActivateTimer, &QTimer::timeout, this, [this]() {
         if (currentFocusSection().kind != FocusSection::Tree) {
           return;
         }
-        sendKeyToFocusedWidget(Qt::Key_Return);
+        activateFocusedTreeItem();
         // Re-assert focus AFTER the switch settles (field report
         // 2026-08-18: the stick stopped driving the tree after a
         // collection change, forcing a re-focus). Loading a collection
@@ -901,7 +923,13 @@ bool InteractionManager::activateFocusedSection() {
   case FocusSection::Grid:
     return false; // the grid keeps its launch behaviour
   case FocusSection::Tree:
-    sendKeyToFocusedWidget(Qt::Key_Return);
+    // Confirm opens the highlighted row now; a stick cooldown still
+    // pending for that same row would open it a second time when it ran
+    // out (Kartend-edaes), so it is spent here.
+    if (m_treeActivateTimer) {
+      m_treeActivateTimer->stop();
+    }
+    activateFocusedTreeItem();
     return true;
   case FocusSection::Toolbar:
     if (auto *button = qobject_cast<QAbstractButton *>(QApplication::focusWidget())) {
