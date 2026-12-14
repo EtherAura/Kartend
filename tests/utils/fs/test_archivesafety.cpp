@@ -45,6 +45,11 @@ private slots:
   void sevenZipAttributesSymlinkModeEndingInDashIsRejected();
   void scannersRejectEscapingEntryPathAsSecurityVerdict();
   void scanWithToolGuardsPathAndRejectsUnsupportedTool();
+  void parseSevenZipVersionBanner_data();
+  void parseSevenZipVersionBanner();
+  void sevenZipPredatesSymlinkHardening_data();
+  void sevenZipPredatesSymlinkHardening();
+  void sevenZipVersionToStringPadsMinor();
 
 private:
   // Builds a tar at `tarPath` from the contents of `srcDir` using bsdtar.
@@ -689,6 +694,91 @@ void TestArchiveSafety::scanWithToolGuardsPathAndRejectsUnsupportedTool() {
   QCOMPARE(unsupported.error().details, QStringLiteral("sh"));
   QVERIFY2(!ArchiveSafety::isSecurityRejection(unsupported.error()),
            "an unsupported listing tool must NOT read as a security rejection");
+}
+
+// The banner forms real 7-Zip builds print first when run with no arguments.
+// An unparseable banner must come back invalid, never as some guessed number.
+void TestArchiveSafety::parseSevenZipVersionBanner_data() {
+  QTest::addColumn<QString>("output");
+  QTest::addColumn<int>("major");
+  QTest::addColumn<int>("minor");
+
+  QTest::newRow("7-Zip plain")
+      << QStringLiteral("7-Zip 24.09 (x64) : Copyright (c) 1999-2024 Igor Pavlov : 2024-11-29\n")
+      << 24 << 9;
+  QTest::newRow("7-Zip (a) tag")
+      << QStringLiteral(
+             "7-Zip (a) 23.01 (x64) : Copyright (c) 1999-2023 Igor Pavlov : 2023-06-20\n")
+      << 23 << 1;
+  QTest::newRow("p7zip [64] tag")
+      << QStringLiteral("7-Zip [64] 16.02 : Copyright (c) 1999-2016 Igor Pavlov : 2016-05-21\n"
+                        "p7zip Version 16.02 (locale=en_US.UTF-8,Utf16=on,HugeFiles=on,64 bits)\n")
+      << 16 << 2;
+  QTest::newRow("7-Zip (z) tag")
+      << QStringLiteral(
+             "7-Zip (z) 25.01 (x64) : Copyright (c) 1999-2025 Igor Pavlov : 2025-08-03\n")
+      << 25 << 1;
+  QTest::newRow("leading blank line")
+      << QStringLiteral("\n7-Zip 24.09 (x64) : Copyright (c) 1999-2024 Igor Pavlov : 2024-11-29\n"
+                        "\nUsage: 7z <command> [<switches>...] <archive_name>\n")
+      << 24 << 9;
+  QTest::newRow("CRLF line endings")
+      << QStringLiteral(
+             "\r\n7-Zip 24.09 (x64) : Copyright (c) 1999-2024 Igor Pavlov : 2024-11-29\r\n")
+      << 24 << 9;
+  QTest::newRow("three-digit major")
+      << QStringLiteral("7-Zip 125.01 (x64) : Copyright\n") << 125 << 1;
+
+  QTest::newRow("empty") << QString() << -1 << -1;
+  QTest::newRow("blank lines only") << QStringLiteral("\n\n  \n") << -1 << -1;
+  QTest::newRow("garbage") << QStringLiteral("sh: 7z: command not found\n") << -1 << -1;
+  QTest::newRow("binary noise") << QStringLiteral("\x01\x02\x7f garbage 24.09") << -1 << -1;
+  QTest::newRow("7-Zip without number") << QStringLiteral("7-Zip (x64) : Copyright\n") << -1 << -1;
+  QTest::newRow("dotted run-on number") << QStringLiteral("7-Zip 24.09.1 (x64)\n") << -1 << -1;
+  QTest::newRow("not at line start")
+      << QStringLiteral("Wrapper for 7-Zip 24.09 (x64)\n") << -1 << -1;
+  QTest::newRow("banner too deep")
+      << QStringLiteral("one\ntwo\nthree\n7-Zip 24.09 (x64) : Copyright\n") << -1 << -1;
+}
+
+void TestArchiveSafety::parseSevenZipVersionBanner() {
+  QFETCH(QString, output);
+  QFETCH(int, major);
+  QFETCH(int, minor);
+  const ArchiveSafety::SevenZipVersion parsed = ArchiveSafety::parseSevenZipVersionBanner(output);
+  QCOMPARE(parsed.isValid(), major >= 0);
+  QCOMPARE(parsed.major, major);
+  QCOMPARE(parsed.minor, minor);
+}
+
+void TestArchiveSafety::sevenZipPredatesSymlinkHardening_data() {
+  QTest::addColumn<int>("major");
+  QTest::addColumn<int>("minor");
+  QTest::addColumn<bool>("old");
+
+  QTest::newRow("16.02") << 16 << 2 << true;
+  QTest::newRow("24.09") << 24 << 9 << true;
+  QTest::newRow("25.00") << 25 << 0 << true;
+  QTest::newRow("25.01") << 25 << 1 << false;
+  QTest::newRow("26.04") << 26 << 4 << false;
+  QTest::newRow("9.20") << 9 << 20 << true;
+  QTest::newRow("invalid") << -1 << -1 << false;
+}
+
+void TestArchiveSafety::sevenZipPredatesSymlinkHardening() {
+  QFETCH(int, major);
+  QFETCH(int, minor);
+  QFETCH(bool, old);
+  QCOMPARE(
+      ArchiveSafety::sevenZipPredatesSymlinkHardening(ArchiveSafety::SevenZipVersion{major, minor}),
+      old);
+}
+
+void TestArchiveSafety::sevenZipVersionToStringPadsMinor() {
+  QCOMPARE((ArchiveSafety::SevenZipVersion{25, 1}.toString()), QStringLiteral("25.01"));
+  QCOMPARE((ArchiveSafety::SevenZipVersion{24, 9}.toString()), QStringLiteral("24.09"));
+  QCOMPARE(ArchiveSafety::kSevenZipSymlinkHardeningVersion.toString(), QStringLiteral("25.01"));
+  QVERIFY(ArchiveSafety::SevenZipVersion{}.toString().isEmpty());
 }
 
 QTEST_MAIN(TestArchiveSafety)
