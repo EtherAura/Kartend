@@ -3,8 +3,9 @@
  * @brief Unit tests for the CHD fixed-header reader (Kartend-xu36n).
  *
  * Every fixture is a synthetic header written to a QTemporaryDir — no real
- * CHD, no chdman. Covers the v5 identity (combined SHA-1, not raw/parent),
- * delta headers, complete v3/v4 headers (conversion required, no identity),
+ * CHD, no chdman. Covers the v5 and v4 identity (combined SHA-1, not
+ * raw/parent), delta headers, an all-zero combined SHA-1 (no identity),
+ * complete v3 headers (conversion required, no identity),
  * malformed and truncated input of every supported version, and bounded
  * reading (the device position never passes the fixed header).
  */
@@ -68,6 +69,20 @@ QByteArray v5Header(bool withParent) {
   return b;
 }
 
+// v4: combined SHA-1 at 48, raw at 88. Everything else keeps the non-zero
+// filler, so the v5 offsets (64, 84, 104) and v4's parent area (68..88)
+// carry hash-looking bytes the reader must not report.
+QByteArray v4Header() {
+  QByteArray b = prefixed(4, DatAudit::kChdV4HeaderLength, DatAudit::kChdV4HeaderLength);
+  putSha1(b, 48, 0x40);
+  putSha1(b, 88, 0x10);
+  return b;
+}
+
+QString fillerSha1Hex() {
+  return QString::fromLatin1(QByteArray(20, char(0xA5)).toHex());
+}
+
 // The classification of the rejected first attempt: decide from the 16-byte
 // prefix alone. Kept here only to show the legacy malformed fixtures really
 // exercise the difference between prefix-only and complete-header checks.
@@ -99,6 +114,17 @@ private slots:
   void v5HeaderOnlyFileReadsCombinedIdentity();
   void v5DeltaKeepsCombinedIdentity();
   void v5ReadingIsBoundedToHeader();
+  void v4HeaderReadsCombinedIdentity_data();
+  void v4HeaderReadsCombinedIdentity();
+  void v4ZeroRawKeepsCombinedIdentity();
+  void v4TruncatedIsMalformed_data();
+  void v4TruncatedIsMalformed();
+  void v4BadLengthIsMalformed_data();
+  void v4BadLengthIsMalformed();
+  void zeroCombinedSha1HasNoIdentity_data();
+  void zeroCombinedSha1HasNoIdentity();
+  void singleNonZeroByteIsAnIdentity_data();
+  void singleNonZeroByteIsAnIdentity();
   void legacyCompleteHeaderNeedsConversion_data();
   void legacyCompleteHeaderNeedsConversion();
   void legacyPrefixOnlyIsMalformed_data();
@@ -187,13 +213,149 @@ void TestChdHeader::v5ReadingIsBoundedToHeader() {
   QCOMPARE(buf.pos(), qint64(124));
 }
 
+void TestChdHeader::v4HeaderReadsCombinedIdentity_data() {
+  QTest::addColumn<int>("payload");
+  QTest::newRow("header only") << 0;
+  QTest::newRow("with payload") << 4096;
+}
+
+void TestChdHeader::v4HeaderReadsCombinedIdentity() {
+  QFETCH(int, payload);
+  const QString path = writeFixture(v4Header() + QByteArray(payload, 'P'));
+  QVERIFY(!path.isEmpty());
+
+  QFile f(path);
+  QVERIFY(f.open(QIODevice::ReadOnly));
+  const ChdHeader h = DatAudit::readChdHeader(f);
+  QCOMPARE(h.status, ChdHeaderStatus::Ok);
+  QCOMPARE(h.version, 4u);
+  QCOMPARE(h.headerLength, 108u);
+  // Combined from offset 48, raw from offset 88, not the v5 offsets.
+  QCOMPARE(h.combinedSha1, kCombinedHex);
+  QCOMPARE(h.rawSha1, kRawHex);
+  QVERIFY(h.combinedSha1 != fillerSha1Hex());
+  // Fields not read for v4 stay at their defaults.
+  QVERIFY(h.parentSha1.isEmpty());
+  QVERIFY(!h.hasParent());
+  QCOMPARE(h.logicalBytes, Q_UINT64_C(0));
+  QCOMPARE(h.hunkBytes, 0u);
+  QCOMPARE(h.unitBytes, 0u);
+  // The whole fixed header was read, and nothing after it.
+  QCOMPARE(f.pos(), qint64(108));
+}
+
+void TestChdHeader::v4ZeroRawKeepsCombinedIdentity() {
+  // Only the combined hash decides the identity.
+  QByteArray bytes = v4Header();
+  bytes.replace(88, 20, QByteArray(20, '\0'));
+  const QString path = writeFixture(bytes);
+  QVERIFY(!path.isEmpty());
+  const ChdHeader h = DatAudit::readChdHeader(path);
+  QCOMPARE(h.status, ChdHeaderStatus::Ok);
+  QCOMPARE(h.combinedSha1, kCombinedHex);
+  QCOMPARE(h.rawSha1, QString(40, QLatin1Char('0')));
+}
+
+void TestChdHeader::v4TruncatedIsMalformed_data() {
+  QTest::addColumn<int>("size");
+  // Cut before, inside and just after the combined hash, inside the raw one.
+  for (const int size : {0, 8, 15, 16, 47, 48, 60, 68, 88, 100, 107})
+    QTest::addRow("size %d", size) << size;
+}
+
+void TestChdHeader::v4TruncatedIsMalformed() {
+  QFETCH(int, size);
+  const QString path = writeFixture(v4Header().left(size));
+  QVERIFY(!path.isEmpty());
+  const ChdHeader h = DatAudit::readChdHeader(path);
+  QCOMPARE(h.status, ChdHeaderStatus::Malformed);
+  expectNoIdentity(h);
+}
+
+void TestChdHeader::v4BadLengthIsMalformed_data() {
+  QTest::addColumn<quint32>("declaredLength");
+  for (const quint32 bad : {0u, 16u, 107u, 109u, 120u, 124u, 0xFFFFFFFFu})
+    QTest::addRow("length %u", bad) << bad;
+}
+
+void TestChdHeader::v4BadLengthIsMalformed() {
+  QFETCH(quint32, declaredLength);
+  // A real v4 header with plenty of bytes after it; only the length is wrong.
+  QByteArray bytes = v4Header() + QByteArray(4096, 'P');
+  putBe32(bytes, 8, declaredLength);
+  const QString path = writeFixture(bytes);
+  QVERIFY(!path.isEmpty());
+  QFile f(path);
+  QVERIFY(f.open(QIODevice::ReadOnly));
+  const ChdHeader h = DatAudit::readChdHeader(f);
+  QCOMPARE(h.status, ChdHeaderStatus::Malformed);
+  QCOMPARE(h.headerLength, declaredLength);
+  expectNoIdentity(h);
+  QCOMPARE(f.pos(), qint64(kPrefix));
+}
+
+void TestChdHeader::zeroCombinedSha1HasNoIdentity_data() {
+  QTest::addColumn<QByteArray>("bytes");
+  QTest::addColumn<quint32>("version");
+  QTest::addColumn<int>("combinedAt");
+  // Raw (and, for the delta, parent) stay non-zero: only combined decides.
+  QTest::newRow("v5") << v5Header(false) << 5u << 84;
+  QTest::newRow("v5 delta") << v5Header(true) << 5u << 84;
+  QTest::newRow("v4") << v4Header() << 4u << 48;
+  QTest::newRow("v4 with payload") << (v4Header() + QByteArray(4096, 'P')) << 4u << 48;
+}
+
+void TestChdHeader::zeroCombinedSha1HasNoIdentity() {
+  QFETCH(QByteArray, bytes);
+  QFETCH(quint32, version);
+  QFETCH(int, combinedAt);
+  bytes.replace(combinedAt, 20, QByteArray(20, '\0'));
+  const QString path = writeFixture(bytes);
+  QVERIFY(!path.isEmpty());
+
+  QFile f(path);
+  QVERIFY(f.open(QIODevice::ReadOnly));
+  const ChdHeader h = DatAudit::readChdHeader(f);
+  QCOMPARE(h.status, ChdHeaderStatus::NoIdentity);
+  QCOMPARE(h.version, version);
+  QCOMPARE(h.headerLength, version == 4 ? 108u : 124u);
+  expectNoIdentity(h);
+  QCOMPARE(h.logicalBytes, Q_UINT64_C(0));
+  // Still bounded to the fixed header.
+  QCOMPARE(f.pos(), qint64(h.headerLength));
+}
+
+void TestChdHeader::singleNonZeroByteIsAnIdentity_data() {
+  QTest::addColumn<QByteArray>("bytes");
+  QTest::addColumn<int>("combinedAt");
+  QTest::addColumn<int>("nonZero");
+  for (const int i : {0, 19}) {
+    QTest::addRow("v5 byte %d", i) << v5Header(false) << 84 << i;
+    QTest::addRow("v4 byte %d", i) << v4Header() << 48 << i;
+  }
+}
+
+void TestChdHeader::singleNonZeroByteIsAnIdentity() {
+  QFETCH(QByteArray, bytes);
+  QFETCH(int, combinedAt);
+  QFETCH(int, nonZero);
+  bytes.replace(combinedAt, 20, QByteArray(20, '\0'));
+  bytes[combinedAt + nonZero] = char(0x01);
+  const QString path = writeFixture(bytes);
+  QVERIFY(!path.isEmpty());
+  const ChdHeader h = DatAudit::readChdHeader(path);
+  QCOMPARE(h.status, ChdHeaderStatus::Ok);
+  QString expected(40, QLatin1Char('0'));
+  expected[nonZero * 2 + 1] = QLatin1Char('1');
+  QCOMPARE(h.combinedSha1, expected);
+}
+
 void TestChdHeader::legacyCompleteHeaderNeedsConversion_data() {
   QTest::addColumn<quint32>("version");
   QTest::addColumn<int>("payload");
   QTest::newRow("v3 header only") << 3u << 0;
   QTest::newRow("v3 with payload") << 3u << 4096;
-  QTest::newRow("v4 header only") << 4u << 0;
-  QTest::newRow("v4 with payload") << 4u << 4096;
+  // v4 no longer needs conversion: see v4HeaderReadsCombinedIdentity.
 }
 
 void TestChdHeader::legacyCompleteHeaderNeedsConversion() {

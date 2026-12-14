@@ -87,12 +87,30 @@ ChdHeader readChdHeader(QIODevice &device) {
   }
   if (got < rest) return h; // truncated header: Malformed
 
-  if (h.version != 5) {
+  if (h.version == 3) {
     h.status = ChdHeaderStatus::NeedsConversion;
     return h;
   }
 
   const char *p = buf.data();
+  // Combined raw+metadata SHA-1, the value MAME's <disk sha1> holds.
+  const int combinedAt = h.version == 4 ? 48 : 84;
+  if (allZero(p + combinedAt, kSha1Length)) {
+    // An all-zero hash (as in uncompressed v5 files) is no identity: every
+    // such file would match every other one.
+    h.status = ChdHeaderStatus::NoIdentity;
+    return h;
+  }
+
+  if (h.version == 4) {
+    // Only the two hashes are read for v4; the size fields and the parent
+    // stay at their defaults (see the header comment).
+    h.combinedSha1 = sha1Hex(p + 48);
+    h.rawSha1 = sha1Hex(p + 88);
+    h.status = ChdHeaderStatus::Ok;
+    return h;
+  }
+
   h.logicalBytes = be64(p + 32);
   h.hunkBytes = be32(p + 56);
   h.unitBytes = be32(p + 60);
