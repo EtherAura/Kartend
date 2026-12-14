@@ -10,6 +10,13 @@ kartend_add_test(NAME DatAuditRunner
   LINK kartend_data kartend_api kartend_utils
 )
 
+# DAT audit of MAME CHD disks identified by their header SHA-1 (Kartend-xu36n).
+# Real temp files and a real on-disk SQLite DAT cache; no DB mocking.
+kartend_add_test(NAME DatAuditChd
+  SOURCES modules/dataudit/test_datauditchd.cpp
+  LINK kartend_data kartend_api kartend_utils
+)
+
 # DatAuditDownloadService provenance-seam tests (Kartend-ahf3d stage 1). Real
 # in-memory SQLite via the injected accessor; network paths are runtime-gated.
 kartend_add_test(NAME DatAuditDownloadService

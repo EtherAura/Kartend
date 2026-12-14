@@ -9,6 +9,7 @@
 #include <QSet>
 #include <QtConcurrent/QtConcurrentMap>
 
+#include "chdheader.h"
 #include "datauditregion.h"
 #include "datcache.h"
 #include "errorutils.h"
@@ -123,6 +124,33 @@ ScannedFile hashToScanned(const QString &path, const CancelToken &cancel) {
   return sf;
 }
 
+// A .chd identified by its fixed header only (Kartend-xu36n). Ok carries the
+// combined SHA-1 as the file's sole hash; a v3 header (needs chdman
+// conversion), a wrong tag / short header or an unreadable file is Corrupt; a
+// complete header without an identity reads fine but matches nothing by
+// content.
+ScannedFile chdToScanned(const QString &path, qint64 size) {
+  ScannedFile sf;
+  sf.path = path;
+  sf.size = size;
+  const ChdHeader h = readChdHeader(path);
+  switch (h.status) {
+  case ChdHeaderStatus::Ok:
+    sf.sha1 = h.combinedSha1;
+    sf.readOk = true;
+    break;
+  case ChdHeaderStatus::NoIdentity:
+    sf.readOk = true;
+    break;
+  case ChdHeaderStatus::NeedsConversion:
+  case ChdHeaderStatus::Malformed:
+  case ChdHeaderStatus::Unreadable:
+    sf.readOk = false;
+    break;
+  }
+  return sf;
+}
+
 } // namespace
 
 Catalogue buildCatalogue(DatCache::Store &cache, const QStringList &datPaths,
@@ -149,7 +177,13 @@ Catalogue buildCatalogue(DatCache::Store &cache, const QStringList &datPaths,
     QList<DatLookup::DatRecord> buffered;
     const bool streamed = cache.forEachRecord(
         src.value(), [&buffered](const DatLookup::DatRecord &r) { buffered.append(r); });
-    if (!streamed) {
+    // The source's dumped MAME CHD disks (Kartend-xu36n), buffered under the
+    // same all-or-nothing rule: a failed disk stream fails the whole DAT.
+    QList<DatCache::CachedDisk> disks;
+    const bool disksStreamed =
+        streamed && cache.forEachDisk(src.value(),
+                                      [&disks](const DatCache::CachedDisk &d) { disks.append(d); });
+    if (!streamed || !disksStreamed) {
       if (failedDats) {
         failedDats->append(dat);
       }
@@ -160,8 +194,34 @@ Catalogue buildCatalogue(DatCache::Store &cache, const QStringList &datPaths,
     // provenance label the UI shows; the full path is the disambiguator only
     // when two DATs share a basename, which is rare enough not to special-case.
     const int sourceId = cat.addSource(QFileInfo(dat).fileName());
-    for (const DatLookup::DatRecord &r : buffered) {
+    // First ROM record of each set in this source, so a disk takes the same
+    // gameName / setId / cloneOf as its set's ROMs (per-set grouping and clone
+    // folding then treat it like any other file of the set).
+    QHash<QString, int> firstOfSet;
+    for (int i = 0; i < buffered.size(); ++i) {
+      const DatLookup::DatRecord &r = buffered.at(i);
       cat.addRecord(r, sourceId);
+      const QString key = r.setId.isEmpty() ? r.gameName : r.setId;
+      if (!key.isEmpty() && !firstOfSet.contains(key)) {
+        firstOfSet[key] = i;
+      }
+    }
+    for (const DatCache::CachedDisk &d : disks) {
+      DatLookup::DatRecord r;
+      r.romName = d.disk.name;
+      if (!r.romName.endsWith(QStringLiteral(".chd"), Qt::CaseInsensitive)) {
+        r.romName += QStringLiteral(".chd");
+      }
+      r.sha1 = d.disk.sha1.toLower();
+      r.gameName = d.setName;
+      r.setId = d.setName;
+      if (auto it = firstOfSet.constFind(d.setName); it != firstOfSet.constEnd()) {
+        const DatLookup::DatRecord &rom = buffered.at(it.value());
+        r.gameName = rom.gameName;
+        r.setId = rom.setId;
+        r.cloneOf = rom.cloneOf;
+      }
+      cat.addRecord(r, sourceId, /*isDisk=*/true);
     }
   }
   return cat;
@@ -464,6 +524,7 @@ AuditOutput run(const Catalogue &catalogue, const AuditOptions &opts, QSqlDataba
   results.reserve(total);
   QList<PendingHash> pending;
   QList<PendingHash> pendingArchives;
+  const bool chdByHeader = catalogue.hasDiskRecords();
   for (const QString &path : files) {
     if (cancelled(cancel)) {
       out.cancelled = true;
@@ -473,6 +534,17 @@ AuditOutput run(const Catalogue &catalogue, const AuditOptions &opts, QSqlDataba
     const QString canonical = fi.canonicalFilePath();
     const qint64 size = fi.size();
     const qint64 mtimeMs = fi.lastModified().toMSecsSinceEpoch();
+    // MAME CHD disks (Kartend-xu36n): when the catalogue lists disks, a .chd is
+    // identified by the combined SHA-1 in its fixed header (at most 124 bytes
+    // read), never whole-file hashed and never looked up in or written to the
+    // file hash cache. Without disk records (e.g. a Redump audit) a .chd keeps
+    // the whole-file path below.
+    if (chdByHeader && path.endsWith(QStringLiteral(".chd"), Qt::CaseInsensitive)) {
+      results.append(chdToScanned(path, size));
+      ++done;
+      tick(path);
+      continue;
+    }
     // A DAT indexes the ROM *inside* an archive (its members' hashes), never
     // the .zip/.7z itself — so any archive's audit units are its members,
     // regardless of the detected layout. Whole-file hashing an archive can

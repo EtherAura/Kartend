@@ -30,7 +30,14 @@ public:
   /// surface as Missing) but are unmatchable by content. `sourceId` attributes
   /// the record to a source registered via addSource() (-1 = no/unknown source,
   /// e.g. a catalogue built by hand in a test).
-  void addRecord(const DatLookup::DatRecord &r, int sourceId = -1);
+  /// `isDisk` marks a MAME CHD disk entry (Kartend-xu36n): it is indexed and
+  /// classified exactly like a ROM record, and only counted by hasDiskRecords().
+  void addRecord(const DatLookup::DatRecord &r, int sourceId = -1, bool isDisk = false);
+
+  /// True when at least one record was added as a CHD disk. run() identifies
+  /// .chd files by their header SHA-1 only in that case; otherwise they are
+  /// whole-file hashed as before (Kartend-xu36n).
+  [[nodiscard]] bool hasDiskRecords() const { return m_diskCount > 0; }
 
   /// Index of the first record matching any supplied hash (sha1 -> md5 -> crc
   /// priority), or -1 on miss. Empty hashes are skipped; inputs are matched
@@ -82,6 +89,7 @@ private:
   QHash<QString, int> m_byCrc;
   QHash<QString, int> m_byName;          ///< romName -> record index
   QHash<QString, QList<int>> m_bySetKey; ///< set-id -> all record indices of that set
+  int m_diskCount = 0;                   ///< records added with isDisk
 };
 
 } // namespace DatAudit

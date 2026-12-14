@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Help → About now credits the RetroArch system icons shown in the sidebar
   (libretro's retroarch-assets, CC BY 4.0) with links to the icons and the licence.
+- The DAT Audit now checks the CHD disk images a MAME DAT lists. A `.chd` file is
+  identified from its header alone, so even multi-gigabyte disks are checked in an instant
+  instead of being read in full. A disk shows as present, misnamed, unknown or missing like
+  a ROM, and a missing disk counts against the DAT's completeness. Old version 3
+  CHDs, which need converting with chdman, and damaged CHD files are listed as corrupt.
+  Audits against DATs that list no disks, such as Redump DATs, treat `.chd` files as before.
 
 ### Changed
 
