@@ -42,6 +42,7 @@ target_sources(kartend_utils PRIVATE
   mediabackendconfig.cpp
   scrapelogger.cpp
   settingsutils.cpp
+  thirdpartynotices.cpp
   applicationcontext.h
   applicationcontext_fwd.h
   cliargs.h
@@ -124,4 +125,5 @@ target_sources(kartend_utils PRIVATE
   settingsutils.h
   setuputils.h
   stateutils.h
+  thirdpartynotices.h
 )

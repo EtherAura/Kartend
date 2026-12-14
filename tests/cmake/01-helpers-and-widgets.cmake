@@ -130,6 +130,13 @@ kartend_add_test(NAME ThemePreset
   LINK kartend_utils
 )
 
+# ThirdPartyNotices tests (Kartend-pbzya): Help -> About credits the
+# retroarch-assets icons with their licence and its link.
+kartend_add_test(NAME ThirdPartyNotices
+  SOURCES utils/app/test_thirdpartynotices.cpp
+  LINK kartend_utils
+)
+
 # PresentationProfile tests (Kartend-6pp5). JSON round-trip + apply + registry.
 kartend_add_test(NAME PresentationProfile
   SOURCES utils/app/test_presentationprofile.cpp
