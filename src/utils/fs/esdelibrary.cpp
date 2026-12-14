@@ -501,4 +501,29 @@ auto readFolderGamelist(const QString &gamelistPath, const QString &systemRoot)
   return result;
 }
 
+auto folderRomFiles(const QString &systemRoot) -> QList<FolderRomFile> {
+  QList<FolderRomFile> result;
+  const QString resolvedRoot = resolvedPath(systemRoot);
+  if (resolvedRoot.isEmpty() || !QFileInfo(resolvedRoot).isDir()) {
+    return result;
+  }
+  const QString prefix =
+      resolvedRoot.endsWith(QLatin1Char('/')) ? resolvedRoot : resolvedRoot + QLatin1Char('/');
+  const QDir dir(resolvedRoot);
+  for (const QFileInfo &info : dir.entryInfoList(QDir::Files | QDir::NoDotAndDotDot, QDir::Name)) {
+    if (!romExtensions().contains(info.suffix().toLower())) {
+      continue;
+    }
+    // The name is taken from the listing as it is (no trimming, no separator
+    // rewriting); only its resolved target is checked, as confinedPath does.
+    const QString romPath = resolvedPath(dir.filePath(info.fileName()));
+    if (romPath.isEmpty() || !romPath.startsWith(prefix, Qt::CaseSensitive) ||
+        !QFileInfo(romPath).isFile()) {
+      continue; // dangling, escaping, or not a file once resolved
+    }
+    result.append(FolderRomFile{info.fileName(), romPath});
+  }
+  return result;
+}
+
 } // namespace EsdeLibrary

@@ -10,6 +10,7 @@
 #include <QFileInfo>
 #include <QHash>
 #include <QImageReader>
+#include <QSet>
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
@@ -521,6 +522,21 @@ auto planFolderGamelist(const QString &systemRoot, const QString &gamelistPath)
     planned.releaseDate = game.releaseDate;
     plan.games.append(planned);
   }
+  // ROM files the gamelist does not name still import, titled by their file
+  // name, as ES-DE shows them. They are matched on the resolved path the
+  // records are keyed on, so a listed ROM — visible or finally hidden — is
+  // never planned a second time, and two names for one file plan it once.
+  QSet<QString> unlisted;
+  for (const EsdeLibrary::FolderRomFile &file : EsdeLibrary::folderRomFiles(systemDir)) {
+    if (lastRecord.contains(file.romPath) || unlisted.contains(file.romPath)) {
+      continue;
+    }
+    unlisted.insert(file.romPath);
+    FolderGamelistEntry planned;
+    planned.entry.title = QFileInfo(file.fileName).completeBaseName();
+    planned.entry.target = file.romPath;
+    plan.games.append(planned);
+  }
   plan.slice.gameCount = static_cast<int>(plan.games.size());
   return plan;
 }
@@ -565,7 +581,7 @@ auto planGamelistRomsRoot(const QString &romsRoot) -> QList<FolderGamelistPlan> 
   for (const QString &name : names) {
     FolderGamelistPlan plan = planFolderGamelist(prefix + name);
     if (plan.games.isEmpty() || plan.slice.key.isEmpty()) {
-      continue; // not a system folder, or nothing importable listed
+      continue; // not a system folder: no ROM, listed or not, to import
     }
     // planFolderGamelist resolves the folder again; every path it hands back
     // is confined to that resolution, so a path outside the root means the

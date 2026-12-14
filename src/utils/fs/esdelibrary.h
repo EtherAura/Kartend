@@ -117,6 +117,20 @@ struct FolderGamelistGame {
 [[nodiscard]] QList<FolderGamelistGame> readFolderGamelist(const QString &gamelistPath,
                                                            const QString &systemRoot);
 
+/// One ROM file found directly in a system folder (Kartend-1bwzs).
+struct FolderRomFile {
+  QString fileName; ///< The directory entry's own name (a symlink's, not its target's).
+  QString romPath;  ///< Resolved absolute path, resolved as readFolderGamelist resolves.
+};
+
+/// The ROM files directly in `systemRoot`, by the rule games() uses: top level
+/// only, non-hidden files whose suffix (lower-cased) is in romExtensions().
+/// Each is resolved the way readFolderGamelist resolves a <path>, and an entry
+/// whose resolved target is not a file strictly inside the resolved root (a
+/// symlink escaping the folder, a dangling link) is refused. Ordered by file
+/// name (QDir::Name). A missing or non-directory root yields nothing.
+[[nodiscard]] QList<FolderRomFile> folderRomFiles(const QString &systemRoot);
+
 /// Extensions treated as ROMs. Deliberately broad: the per-system lists live
 /// in the unreachable es_systems.xml (see above), so this admits the common
 /// cartridge/disc/archive forms and lets the collection's own extension list
