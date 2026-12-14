@@ -18,7 +18,10 @@ int Catalogue::addSource(const QString &name) {
   return static_cast<int>(m_sourceNames.size()) - 1;
 }
 
-void Catalogue::addRecord(const DatLookup::DatRecord &r, int sourceId) {
+void Catalogue::addRecord(const DatLookup::DatRecord &r, int sourceId, bool isDisk) {
+  if (isDisk) {
+    ++m_diskCount;
+  }
   const int idx = static_cast<int>(m_records.size());
   m_records.append(r);
   m_recordSource.append(sourceId);
