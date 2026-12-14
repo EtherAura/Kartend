@@ -559,3 +559,16 @@ add_test(NAME QtWavApiSourceGuard
           -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/../src
           -P ${CMAKE_CURRENT_SOURCE_DIR}/scripts/qt_wav_api_source_guard.cmake
 )
+
+# Navigation-bar cooldown (Kartend-edaes): right-stick moves through the
+# collection tree at a deliberate stepping pace view only the row the
+# highlight rests on, a single move still switches after the cooldown, and
+# every move restarts it. One slot of the shared integration binary (built in
+# tests/integration/, same kartend_core guard and 900s TIMEOUT as the
+# integration classes: full MainWindow boot).
+if (TARGET kartend_core)
+  add_test(NAME InteractionTreeCooldown
+           COMMAND test_integration TestCollectionTreePanel
+                   rightStickTree_cooldownCommitsOnlyTheRestingRow)
+  set_tests_properties(InteractionTreeCooldown PROPERTIES TIMEOUT 900)
+endif()

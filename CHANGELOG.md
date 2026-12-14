@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Moving through the navigation bar with the controller's right stick no longer opens every
+  collection on the way. The highlight still moves at once, and the collection opens when
+  the highlight has rested for a moment, so stepping across several rows opens only the one
+  you stop on. Clicking a row or confirming it still opens it straight away, on macOS too.
+
 ### Fixed
 
 - Fixed blank tiles at the end of a collection after launcher imports refreshed in the background.
