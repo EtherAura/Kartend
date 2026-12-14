@@ -49,8 +49,8 @@ kartend_add_test(NAME DatAuditLayout
 )
 
 # Kartend-xu36n: CHD fixed-header reader over synthetic on-disk header
-# fixtures (v5 identity, v3/v4 conversion-required, malformed/truncated input,
-# bounded reading). The CTest name is test_chdheader, not CamelCase, because
+# fixtures (v4/v5 identity, all-zero SHA-1 without identity, v3
+# conversion-required, malformed/truncated input, bounded reading). The CTest name is test_chdheader, not CamelCase, because
 # the slice's acceptance names it exactly.
 kartend_add_test(NAME test_chdheader
   SOURCES modules/dataudit/test_chdheader.cpp
