@@ -5656,17 +5656,17 @@ Click Next to continue, or Cancel to skip — you can re-run this wizard any tim
         <translation>Clear launcher override</translation>
     </message>
     <message>
-        <location line="+62"/>
+        <location filename="../src/modules/input/interaction/interactionhelpers.cpp" line="+82"/>
         <source>Remove from Favorites</source>
         <translation>Remove from Favorites</translation>
     </message>
     <message>
-        <location line="+0"/>
+        <location line="+1"/>
         <source>Add to Favorites</source>
         <translation>Add to Favorites</translation>
     </message>
     <message>
-        <location line="+24"/>
+        <location filename="../src/modules/input/interaction/interactionmanager_contextmenu.cpp" line="+86"/>
         <source>Add to playlist</source>
         <translation>Add to playlist</translation>
     </message>
@@ -5742,7 +5742,7 @@ Click Next to continue, or Cancel to skip — you can re-run this wizard any tim
         <translation>Launcher unavailable</translation>
     </message>
     <message>
-        <location filename="../src/modules/input/interaction/interactionmanager.cpp" line="+578"/>
+        <location filename="../src/modules/input/interaction/interactionmanager.cpp" line="+580"/>
         <source>Collections</source>
         <translation>Collections</translation>
     </message>
@@ -7220,7 +7220,7 @@ Click Next to continue, or Cancel to skip — you can re-run this wizard any tim
     <message>
         <location line="+33"/>
         <location line="+4"/>
-        <location line="+21"/>
+        <location line="+20"/>
         <location line="+17"/>
         <location line="+16"/>
         <location line="+59"/>
@@ -7230,12 +7230,12 @@ Click Next to continue, or Cancel to skip — you can re-run this wizard any tim
         <translation>Bulk edit</translation>
     </message>
     <message>
-        <location line="-125"/>
+        <location line="-124"/>
         <source>Open a collection before bulk-editing items.</source>
         <translation>Open a collection before bulk-editing items.</translation>
     </message>
     <message>
-        <location line="+5"/>
+        <location line="+4"/>
         <source>This collection has no items to edit.</source>
         <translation>This collection has no items to edit.</translation>
     </message>
@@ -7277,22 +7277,22 @@ Click Next to continue, or Cancel to skip — you can re-run this wizard any tim
     <message>
         <location line="+15"/>
         <location line="+4"/>
-        <location line="+28"/>
+        <location line="+26"/>
         <source>Review missing metadata</source>
         <translation>Review missing metadata</translation>
     </message>
     <message>
-        <location line="-32"/>
+        <location line="-30"/>
         <source>Open a collection before running the review.</source>
         <translation>Open a collection before running the review.</translation>
     </message>
     <message>
-        <location line="+5"/>
+        <location line="+4"/>
         <source>This collection has no items to review.</source>
         <translation>This collection has no items to review.</translation>
     </message>
     <message>
-        <location line="+28"/>
+        <location line="+27"/>
         <source>Every item in &quot;%1&quot; already has the core metadata fields.</source>
         <translation>Every item in &quot;%1&quot; already has the core metadata fields.</translation>
     </message>
@@ -7300,14 +7300,14 @@ Click Next to continue, or Cancel to skip — you can re-run this wizard any tim
         <location line="+34"/>
         <location line="+4"/>
         <location line="+13"/>
-        <location line="+10"/>
+        <location line="+9"/>
         <location line="+41"/>
         <location line="+6"/>
         <source>Assign missing artwork</source>
         <translation>Assign missing artwork</translation>
     </message>
     <message>
-        <location line="-74"/>
+        <location line="-73"/>
         <source>Open a collection before running the wizard.</source>
         <translation>Open a collection before running the wizard.</translation>
     </message>
@@ -7317,7 +7317,7 @@ Click Next to continue, or Cancel to skip — you can re-run this wizard any tim
         <translation>This collection has no artwork directory configured.</translation>
     </message>
     <message>
-        <location line="+13"/>
+        <location line="+12"/>
         <source>The database is not available.</source>
         <translation>The database is not available.</translation>
     </message>
@@ -7588,7 +7588,7 @@ Click Next to continue, or Cancel to skip — you can re-run this wizard any tim
     </message>
     <message>
         <location line="+5"/>
-        <location filename="../src/core/mainwindow_dialogs.cpp" line="+140"/>
+        <location filename="../src/core/mainwindow_dialogs.cpp" line="+142"/>
         <source>About</source>
         <translation>About</translation>
     </message>
@@ -7718,7 +7718,7 @@ Click Next to continue, or Cancel to skip — you can re-run this wizard any tim
         <translation>Ctrl+4</translation>
     </message>
     <message>
-        <location filename="../src/core/mainwindow.cpp" line="+572"/>
+        <location filename="../src/core/mainwindow.cpp" line="+573"/>
         <source>Import Kart</source>
         <translation>Import Kart</translation>
     </message>
@@ -7728,12 +7728,12 @@ Click Next to continue, or Cancel to skip — you can re-run this wizard any tim
         <translation>Import %1 to...</translation>
     </message>
     <message>
-        <location filename="../src/core/mainwindow_dialogs.cpp" line="-7"/>
+        <location filename="../src/core/mainwindow_dialogs.cpp" line="-8"/>
         <source>&lt;h3&gt;%1 &lt;span style=&apos;font-size: medium; font-weight: normal;&apos;&gt;v%2&lt;/span&gt;&lt;/h3&gt;&lt;p&gt;Founded by %3&lt;/p&gt;&lt;p&gt;Build Date: %4&lt;/p&gt;</source>
         <translation>&lt;h3&gt;%1 &lt;span style=&apos;font-size: medium; font-weight: normal;&apos;&gt;v%2&lt;/span&gt;&lt;/h3&gt;&lt;p&gt;Founded by %3&lt;/p&gt;&lt;p&gt;Build Date: %4&lt;/p&gt;</translation>
     </message>
     <message>
-        <location line="+65"/>
+        <location line="+66"/>
         <source>Create First Collection</source>
         <translation>Create First Collection</translation>
     </message>
@@ -8093,17 +8093,17 @@ The app will still load, but please fix these — collections that share an iden
 <context>
     <name>MenuController</name>
     <message>
-        <location filename="../src/core/menucontroller.cpp" line="+261"/>
+        <location filename="../src/core/menucontroller.cpp" line="+267"/>
         <source>Collection Tree Position</source>
         <translation>Collection Tree Position</translation>
     </message>
     <message>
-        <location line="+55"/>
+        <location line="+49"/>
         <source>Support Kartend</source>
         <translation>Support Kartend</translation>
     </message>
     <message>
-        <location line="+131"/>
+        <location line="+153"/>
         <source>Fullscreen</source>
         <translation>Fullscreen</translation>
     </message>
@@ -8245,7 +8245,7 @@ The app will still load, but please fix these — collections that share an iden
         <translation>Details Pane Orientation</translation>
     </message>
     <message>
-        <location filename="../src/core/menucontroller.cpp" line="-438"/>
+        <location filename="../src/core/menucontroller.cpp" line="-454"/>
         <location filename="../src/core/menucontroller_dynamicmenus.cpp" line="+41"/>
         <source>Right</source>
         <translation>Right</translation>
@@ -9337,7 +9337,7 @@ The app will still load, but please fix these — collections that share an iden
 <context>
     <name>ScrapeResultDialogUnified</name>
     <message>
-        <location filename="../src/ui/dialogs/scraper/result/scraperesultdialogunified.cpp" line="+176"/>
+        <location filename="../src/ui/dialogs/scraper/result/scraperesultdialogunified.cpp" line="+181"/>
         <source>Collection info only — skip items</source>
         <translation>Collection info only — skip items</translation>
     </message>
@@ -9732,7 +9732,7 @@ The app will still load, but please fix these — collections that share an iden
 <context>
     <name>ScrapeResultSelectionModel</name>
     <message>
-        <location filename="../src/ui/dialogs/scraper/result/scraperesultselectionmodel.cpp" line="+87"/>
+        <location filename="../src/ui/dialogs/scraper/result/scraperesultselectionmodel.cpp" line="+92"/>
         <source>Select a collection to see its items.</source>
         <translation>Select a collection to see its items.</translation>
     </message>
@@ -11151,7 +11151,7 @@ Please remove shell metacharacters, backslashes, or other special characters.</t
 <context>
     <name>SettingsDialogController</name>
     <message>
-        <location filename="../src/ui/controllers/settingsdialogcontroller/settingsdialogcontroller.cpp" line="+696"/>
+        <location filename="../src/ui/controllers/settingsdialogcontroller/settingsdialogcontroller.cpp" line="+702"/>
         <source>Collection Added</source>
         <translation>Collection Added</translation>
     </message>
@@ -11177,7 +11177,7 @@ Please remove shell metacharacters, backslashes, or other special characters.</t
 <context>
     <name>ShortcutsDialog</name>
     <message>
-        <location filename="../src/ui/dialogs/shortcutsdialog.cpp" line="+26"/>
+        <location filename="../src/ui/dialogs/shortcutsdialog.cpp" line="+27"/>
         <source>Keyboard Shortcuts</source>
         <translation>Keyboard Shortcuts</translation>
     </message>
@@ -11252,7 +11252,12 @@ Please remove shell metacharacters, backslashes, or other special characters.</t
         <translation>Jump to Home view</translation>
     </message>
     <message>
-        <location line="+6"/>
+        <location line="+3"/>
+        <source>Show Collection Tree</source>
+        <translation type="unfinished">Show Collection Tree</translation>
+    </message>
+    <message>
+        <location line="+3"/>
         <source>Toggle collection tree panel</source>
         <translation>Toggle collection tree panel</translation>
     </message>
@@ -11419,12 +11424,12 @@ Please remove shell metacharacters, backslashes, or other special characters.</t
         <translation>Reset text zoom</translation>
     </message>
     <message>
-        <location line="+1"/>
+        <location line="+3"/>
         <source>Ctrl+Shift++</source>
         <translation>Ctrl+Shift++</translation>
     </message>
     <message>
-        <location line="+0"/>
+        <location line="+2"/>
         <source>Increase grid columns (smaller items)</source>
         <translation>Increase grid columns (smaller items)</translation>
     </message>
@@ -12974,6 +12979,19 @@ Continue?</translation>
         <location line="+5"/>
         <source>Look for artwork in subfolders matching the content structure</source>
         <translation>Look for artwork in subfolders matching the content structure</translation>
+    </message>
+</context>
+<context>
+    <name>ThirdPartyNotices</name>
+    <message>
+        <location filename="../src/utils/app/thirdpartynotices.cpp" line="+15"/>
+        <source>System icons in the sidebar, read from your RetroArch installation</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+10"/>
+        <source>Third-party material</source>
+        <translation type="unfinished"></translation>
     </message>
 </context>
 <context>
