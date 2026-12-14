@@ -32,6 +32,11 @@
 ///                rotate) — one row per MAME listxml machine, ROM-less
 ///                device/BIOS sets included (Kartend-tnt0l). Empty for
 ///                every non-MAME dialect.
+///   dat_machine_disks(machine_id FK, ordinal, name, sha1, status,
+///                     merge_name) — a MAME machine row's dumped <disk>s.
+///   dat_set_disks(source_id FK, ordinal, set_name, name, sha1, status,
+///                 merge_name) — a Logiqx / clrmamepro DAT's dumped <disk>s,
+///                 ordinal = position in the document (Kartend-xu36n).
 ///   indexes on (source_id, sha1|md5|crc) for hash-lookup speed, and on
 ///   dat_machines(source_id, set_name) for the set-name lookup.
 ///
@@ -66,6 +71,13 @@ struct CachedSource {
 struct CachedMachine {
   qint64 sourceId = -1;
   DatLookup::MameMachine machine;
+};
+
+/// One cached dumped disk plus the set it belongs to (Kartend-xu36n): the
+/// machine's set name for MAME listxml, the game name for Logiqx / clrmamepro.
+struct CachedDisk {
+  QString setName;
+  DatLookup::MameDisk disk;
 };
 
 /// Owns a sqlite connection backing the DAT cache. One instance per
@@ -137,6 +149,16 @@ public:
   /// an invalid source / query failure / unknown game.
   [[nodiscard]] QList<DatLookup::DatRecord> recordsForGame(const CachedSource &source,
                                                            const QString &gameName) const;
+
+  /// Stream every dumped disk of `source` to `callback` with its set name
+  /// (Kartend-xu36n), for all three dialects. Order is stable: for MAME, the
+  /// machines in DAT order and each machine's disks in DAT order; for Logiqx /
+  /// clrmamepro, the disks in document order. nodump disks were never stored.
+  /// Returns false on an invalid source, a closed store, or a query that fails
+  /// before or during the read (so a partial read is never reported as
+  /// complete); true otherwise, including a source without disks.
+  bool forEachDisk(const CachedSource &source,
+                   const std::function<void(const CachedDisk &)> &callback) const;
 
   /// The machine record for MAME set `setName` in each of `sources`, in the
   /// caller's order (Kartend-tnt0l). Matching is case-insensitive (ASCII —

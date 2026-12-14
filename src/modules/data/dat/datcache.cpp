@@ -40,7 +40,9 @@ namespace {
 //     wipe re-ingests every cached MAME DAT so its machine rows get populated.
 // v7: dat_machines.id + dat_machine_disks (Kartend-xu36n) — each machine row's
 //     own <disk> list; the wipe re-ingests every MAME DAT to populate it.
-constexpr int kSchemaVersion = 7;
+// v8: dat_set_disks (Kartend-xu36n) — the <disk> entries of Logiqx and
+//     clrmamepro DATs; the wipe re-ingests every cached DAT to populate them.
+constexpr int kSchemaVersion = 8;
 
 // Process-unique connection-name suffix so multiple Store instances
 // (tests + production) don't collide in QSqlDatabase's global
@@ -141,6 +143,22 @@ bool createSchema(QSqlDatabase &db) {
                                     "    ON DELETE CASCADE)")) &&
       execSimple(db, QStringLiteral("CREATE INDEX IF NOT EXISTS idx_dat_machine_disks_machine "
                                     "ON dat_machine_disks(machine_id, ordinal)")) &&
+      // The dumped <disk> entries of a Logiqx or clrmamepro DAT (Kartend-xu36n),
+      // keyed by source and game name. `ordinal` is the disk's position in the
+      // whole document, so two same-named games keep their own disks in order.
+      // MAME listxml disks stay in dat_machine_disks; this table is empty for it.
+      execSimple(db, QStringLiteral("CREATE TABLE IF NOT EXISTS dat_set_disks ("
+                                    "  source_id INTEGER NOT NULL,"
+                                    "  ordinal INTEGER NOT NULL,"
+                                    "  set_name TEXT NOT NULL,"
+                                    "  name TEXT NOT NULL,"
+                                    "  sha1 TEXT NOT NULL,"
+                                    "  status TEXT NOT NULL DEFAULT '',"
+                                    "  merge_name TEXT NOT NULL DEFAULT '',"
+                                    "  FOREIGN KEY(source_id) REFERENCES dat_sources(id) "
+                                    "    ON DELETE CASCADE)")) &&
+      execSimple(db, QStringLiteral("CREATE INDEX IF NOT EXISTS idx_dat_set_disks_source "
+                                    "ON dat_set_disks(source_id, ordinal)")) &&
       execSimple(db, QStringLiteral("PRAGMA user_version = %1").arg(kSchemaVersion));
   if (!ok) {
     return false; // guard dtor rolls back
@@ -165,6 +183,7 @@ bool migrateOrReset(QSqlDatabase &db) {
   // migration logic for a file we can always recreate by re-parsing
   // the user's DAT.
   if (current != 0) {
+    execSimple(db, QStringLiteral("DROP TABLE IF EXISTS dat_set_disks"));
     execSimple(db, QStringLiteral("DROP TABLE IF EXISTS dat_machine_disks"));
     execSimple(db, QStringLiteral("DROP TABLE IF EXISTS dat_machines"));
     execSimple(db, QStringLiteral("DROP TABLE IF EXISTS dat_records"));
@@ -282,9 +301,12 @@ ErrorUtils::Result<CachedSource> Store::openOrIngest(const QString &datPath) {
   const DatLookup::DatHeader header = DatLookup::probeHeader(bytes, dialect);
   // MAME listxml also yields the per-machine records (Kartend-tnt0l); its
   // `records` half is exactly what parseDat returns, so the per-rom rows below
-  // are unchanged. Every other dialect keeps the plain parseDat path.
+  // are unchanged. Logiqx and clrmamepro likewise go through their disk-aware
+  // parsers, whose `records` equal parseLogiqxDat / parseClrMameProDat on the
+  // same bytes (Kartend-xu36n). Anything else keeps the plain parseDat path.
   QList<DatLookup::DatRecord> records;
   QList<DatLookup::MameMachine> machines;
+  QList<DatLookup::DatSetDisks> setDisks;
   if (dialect == DatLookup::Dialect::Mame) {
     auto parsed = DatLookup::parseMameListXmlWithMachines(bytes);
     if (parsed.isError()) {
@@ -292,6 +314,15 @@ ErrorUtils::Result<CachedSource> Store::openOrIngest(const QString &datPath) {
     }
     records = parsed.value().records;
     machines = parsed.value().machines;
+  } else if (dialect == DatLookup::Dialect::Logiqx || dialect == DatLookup::Dialect::ClrMamePro) {
+    auto parsed = dialect == DatLookup::Dialect::Logiqx
+                      ? DatLookup::parseLogiqxDatWithDisks(bytes)
+                      : DatLookup::parseClrMameProDatWithDisks(bytes);
+    if (parsed.isError()) {
+      return parsed.error();
+    }
+    records = parsed.value().records;
+    setDisks = parsed.value().sets;
   } else {
     auto parsed = DatLookup::parseDat(bytes, dialect);
     if (parsed.isError()) {
@@ -449,6 +480,34 @@ ErrorUtils::Result<CachedSource> Store::openOrIngest(const QString &datPath) {
           const QString err = diskIns.lastError().text();
           return ErrorContext::error(ErrorCode::DatabaseQueryFailed,
                                      "Failed to insert DAT machine disk record",
+                                     "DatCache::Store::openOrIngest")
+              .withDetails(err);
+        }
+      }
+    }
+  }
+
+  // Logiqx / clrmamepro disks share the same transaction and cascade
+  // (Kartend-xu36n). A DAT without <disk> yields no sets and no rows.
+  if (!setDisks.isEmpty()) {
+    auto text = [](const QString &s) { return s.isNull() ? QStringLiteral("") : s; };
+    QSqlQuery ins(m_db);
+    ins.prepare(QStringLiteral("INSERT INTO dat_set_disks (source_id, ordinal, set_name, name, "
+                               "sha1, status, merge_name) VALUES (?, ?, ?, ?, ?, ?, ?)"));
+    qint64 ordinal = 0;
+    for (const DatLookup::DatSetDisks &set : setDisks) {
+      for (const DatLookup::MameDisk &d : set.disks) {
+        ins.bindValue(0, newId);
+        ins.bindValue(1, ordinal++);
+        ins.bindValue(2, text(set.setId));
+        ins.bindValue(3, text(d.name));
+        ins.bindValue(4, text(d.sha1));
+        ins.bindValue(5, text(d.status));
+        ins.bindValue(6, text(d.merge));
+        if (!ins.exec()) {
+          const QString err = ins.lastError().text();
+          return ErrorContext::error(ErrorCode::DatabaseQueryFailed,
+                                     "Failed to insert DAT disk record",
                                      "DatCache::Store::openOrIngest")
               .withDetails(err);
         }
@@ -672,6 +731,52 @@ QList<CachedMachine> Store::machinesForSet(const QList<CachedSource> &sources,
   return out;
 }
 
+bool Store::forEachDisk(const CachedSource &source,
+                        const std::function<void(const CachedDisk &)> &callback) const {
+  if (!isOpen() || !source.isValid() || !callback) return false;
+  QSqlDatabase &db = const_cast<Store *>(this)->m_db;
+  QSqlQuery q(db);
+  q.setForwardOnly(true);
+  // A source has rows in at most one of the two tables (MAME listxml disks
+  // hang off their machine row, Logiqx / clrmamepro disks off the source), so
+  // reading both covers every dialect. Order: MAME machines in DAT order, each
+  // machine's disks in DAT order; Logiqx / clrmamepro disks in document order.
+  q.prepare(QStringLiteral(
+      "SELECT set_name, name, sha1, status, merge_name FROM ("
+      "  SELECT m.set_name AS set_name, d.name AS name, d.sha1 AS sha1, d.status AS status,"
+      "         d.merge_name AS merge_name, 0 AS part, m.id AS k1, d.ordinal AS k2"
+      "  FROM dat_machine_disks d JOIN dat_machines m ON m.id = d.machine_id"
+      "  WHERE m.source_id = ?"
+      "  UNION ALL"
+      "  SELECT set_name, name, sha1, status, merge_name, 1, 0, ordinal"
+      "  FROM dat_set_disks WHERE source_id = ?"
+      ") ORDER BY part, k1, k2"));
+  q.addBindValue(source.id);
+  q.addBindValue(source.id);
+  if (!q.exec()) {
+    qWarning("DatCache: forEachDisk query failed for source %lld: %s", source.id,
+             qPrintable(q.lastError().text()));
+    return false;
+  }
+  while (q.next()) {
+    CachedDisk cd;
+    cd.setName = q.value(0).toString();
+    cd.disk.name = q.value(1).toString();
+    cd.disk.sha1 = q.value(2).toString();
+    cd.disk.status = q.value(3).toString();
+    cd.disk.merge = q.value(4).toString();
+    callback(cd);
+  }
+  // A step error ends next() early; report it so a partial read is not taken
+  // for a complete one.
+  if (q.lastError().isValid()) {
+    qWarning("DatCache: forEachDisk read failed for source %lld: %s", source.id,
+             qPrintable(q.lastError().text()));
+    return false;
+  }
+  return true;
+}
+
 bool Store::isHideableMachineSet(const QList<CachedSource> &sources, const QString &setName) const {
   // Only the explicit listxml flags decide; any supplied source carrying one is
   // enough. No set-name or hash heuristics.
@@ -683,6 +788,7 @@ bool Store::isHideableMachineSet(const QList<CachedSource> &sources, const QStri
 
 void Store::clearAll() {
   if (!isOpen()) return;
+  execSimple(m_db, QStringLiteral("DELETE FROM dat_set_disks"));
   execSimple(m_db, QStringLiteral("DELETE FROM dat_machine_disks"));
   execSimple(m_db, QStringLiteral("DELETE FROM dat_machines"));
   execSimple(m_db, QStringLiteral("DELETE FROM dat_records"));
