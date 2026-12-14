@@ -79,6 +79,11 @@ struct AuditRow {
   /// directory/symlink entries are not counted). Surfaced as the browser's
   /// ZipIndex column; -1 for whole-file rows (and Missing/catalogue-only rows).
   int zipIndex = -1;
+  /// A short, translated, user-facing reason for the status, when there is one
+  /// (Kartend-xu36n): set only on Corrupt rows for a .chd identified by its
+  /// header (an old CHD version that needs chdman conversion, a header that is
+  /// not valid, or a file that could not be read). Empty on every other row.
+  QString detail;
 };
 
 /// Per-source (per-DAT) completeness attribution (Kartend-m6qsb.15). One entry

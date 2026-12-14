@@ -182,6 +182,7 @@ private slots:
   void unmatchedChdIsUnknown();
   void zeroIdentityChdIsUnknownNotCorrupt();
   void v3AndTruncatedChdAreCorrupt();
+  void oldVersionChdsCarryTheirReason();
   void absentChdIsMissingAndSourceIncomplete();
   void nodumpDiskIsNotExpected();
   void chdWithoutDiskDatsIsWholeFileHashed();
@@ -254,6 +255,7 @@ void TestDatAuditChd::correctChdIsHaveFromHeaderOnly() {
     QVERIFY(row->md5.isEmpty());
     QCOMPARE(row->size, static_cast<qint64>(chd.size()));
     QCOMPARE(row->expectedName, QStringLiteral("gdl-0001.chd"));
+    QVERIFY(row->detail.isEmpty());
     QVERIFY(!missingNames(out).contains(QStringLiteral("gdl-0001.chd")));
 
     QSqlQuery q(db);
@@ -285,11 +287,13 @@ void TestDatAuditChd::renamedChdIsWrongName() {
   QCOMPARE(row->status, Status::WrongName);
   QCOMPARE(row->expectedName, QStringLiteral("gdl-0001.chd"));
   QCOMPARE(row->sha1, kDiskSha1);
+  QVERIFY(row->detail.isEmpty());
 
   const AuditRow *upper = rowByFile(out, QStringLiteral("EXTRA.CHD"));
   QVERIFY(upper != nullptr);
   QCOMPARE(upper->status, Status::WrongName);
   QCOMPARE(upper->sha1, kExtraSha1);
+  QVERIFY(upper->detail.isEmpty());
   QVERIFY(!missingNames(out).contains(QStringLiteral("gdl-0001.chd")));
 }
 
@@ -306,6 +310,7 @@ void TestDatAuditChd::unmatchedChdIsUnknown() {
   QVERIFY(row != nullptr);
   QCOMPARE(row->status, Status::Unknown);
   QCOMPARE(row->sha1, kStraySha1);
+  QVERIFY(row->detail.isEmpty());
   QVERIFY(missingNames(out).contains(QStringLiteral("gdl-0001.chd")));
 }
 
@@ -323,6 +328,7 @@ void TestDatAuditChd::zeroIdentityChdIsUnknownNotCorrupt() {
   QVERIFY(row != nullptr);
   QCOMPARE(row->status, Status::Unknown);
   QVERIFY(row->sha1.isEmpty());
+  QVERIFY(row->detail.isEmpty());
 }
 
 void TestDatAuditChd::v3AndTruncatedChdAreCorrupt() {
@@ -348,6 +354,63 @@ void TestDatAuditChd::v3AndTruncatedChdAreCorrupt() {
   }
   // A corrupt file does not satisfy the disk.
   QVERIFY(missingNames(out).contains(QStringLiteral("gdl-0001.chd")));
+
+  // Each Corrupt CHD row says why: the v3 one that chdman conversion fixes it,
+  // the damaged ones that the header is not valid — and the two differ.
+  const QString v3Detail = rowByFile(out, QStringLiteral("gdl-0001.chd"))->detail;
+  QCOMPARE(v3Detail,
+           QStringLiteral("Old CHD format version; needs converting with chdman")); // untranslated
+  const QString invalid = QStringLiteral(
+      "Not a valid CHD header (wrong tag, unsupported version, bad length or truncated)");
+  for (const QString &name :
+       {QStringLiteral("short.chd"), QStringLiteral("empty.chd"), QStringLiteral("tag.chd")}) {
+    const AuditRow *row = rowByFile(out, name);
+    QCOMPARE(row->detail, invalid);
+    QVERIFY2(row->detail != v3Detail, qPrintable(name));
+    QVERIFY2(!row->detail.contains(QStringLiteral("chdman")), qPrintable(name));
+  }
+}
+
+void TestDatAuditChd::oldVersionChdsCarryTheirReason() {
+  // v1 / v2 (unsupported) and a v3 header declaring a v5 length are not valid
+  // headers, not conversion candidates; a v4 header is matched directly.
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString dat = writeMameDat(dir);
+  const Catalogue cat = catalogueFor(dir, dat, nullptr);
+  const QString root = dir.filePath(QStringLiteral("roms"));
+  QByteArray v1 = chdPrefix(76, 1);
+  v1.append(QByteArray(76 - v1.size() + 512, '\x33'));
+  QByteArray v2 = chdPrefix(80, 2);
+  v2.append(QByteArray(80 - v2.size() + 512, '\x44'));
+  QByteArray v3Bad = chdPrefix(124, 3);
+  v3Bad.append(QByteArray(124 - v3Bad.size() + 512, '\x55'));
+  QVERIFY(writeBytes(root + QStringLiteral("/gdgame/v1.chd"), v1));
+  QVERIFY(writeBytes(root + QStringLiteral("/gdgame/v2.chd"), v2));
+  QVERIFY(writeBytes(root + QStringLiteral("/gdgame/v3bad.chd"), v3Bad));
+  // A v3 file with a longer name that contains the canonical one.
+  QVERIFY(writeBytes(root + QStringLiteral("/gdgame/gdl-0001.chd.chd"), chdV3()));
+
+  const AuditOutput out = audit(cat, root, dat);
+  const QString invalid = QStringLiteral(
+      "Not a valid CHD header (wrong tag, unsupported version, bad length or truncated)");
+  for (const QString &name :
+       {QStringLiteral("v1.chd"), QStringLiteral("v2.chd"), QStringLiteral("v3bad.chd")}) {
+    const AuditRow *row = rowByFile(out, name);
+    QVERIFY2(row != nullptr, qPrintable(name));
+    QVERIFY2(row->status == Status::Corrupt, qPrintable(name));
+    QCOMPARE(row->detail, invalid);
+  }
+  const AuditRow *longer = rowByFile(out, QStringLiteral("gdl-0001.chd.chd"));
+  QVERIFY(longer != nullptr);
+  QCOMPARE(longer->status, Status::Corrupt);
+  QCOMPARE(longer->detail, QStringLiteral("Old CHD format version; needs converting with chdman"));
+  // No Missing row carries a reason.
+  for (const AuditRow &r : out.rows) {
+    if (r.status == Status::Missing) {
+      QVERIFY2(r.detail.isEmpty(), qPrintable(r.expectedName));
+    }
+  }
 }
 
 void TestDatAuditChd::absentChdIsMissingAndSourceIncomplete() {
@@ -421,6 +484,9 @@ void TestDatAuditChd::chdWithoutDiskDatsIsWholeFileHashed() {
   QVERIFY(bad != nullptr);
   QCOMPARE(bad->status, Status::Unknown);
   QCOMPARE(bad->sha1, wholeSha1(chdTruncated()));
+  // Without disk DATs the header is never read, so no CHD reason either.
+  QVERIFY(bad->detail.isEmpty());
+  QVERIFY(row->detail.isEmpty());
 }
 
 QTEST_MAIN(TestDatAuditChd)

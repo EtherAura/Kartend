@@ -82,6 +82,11 @@ struct ScannedFile {
   /// Archive members only (Kartend-7iqhl.4): the member's index in its
   /// container's central directory; -1 for a whole-file (non-member) scan.
   int zipIndex = -1;
+  /// Why an unreadable file is Corrupt, when known (Kartend-xu36n): set by the
+  /// CHD header reader for a .chd it could not identify; classify() copies it
+  /// into the Corrupt row's AuditRow::detail. Empty otherwise, and ignored for
+  /// a file that read fine.
+  QString detail;
 };
 
 using ProgressFn = std::function<void(const AuditProgress &)>;
