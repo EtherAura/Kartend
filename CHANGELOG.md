@@ -20,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   collection on the way. The highlight still moves at once, and the collection opens when
   the highlight has rested for a moment, so stepping across several rows opens only the one
   you stop on. Clicking a row or confirming it still opens it straight away, on macOS too.
+- When Kartend unpacks an archive with the system's 7-Zip and that 7-Zip is older than
+  25.01, it now writes a warning to its log recommending 7-Zip 25.01 or newer, which
+  handles symbolic links in archives more safely. The archive is still unpacked as before.
 
 ### Fixed
 

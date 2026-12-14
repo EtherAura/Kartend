@@ -59,6 +59,51 @@ namespace ArchiveSafety {
 /// component (checked on both separator styles). Exposed for tests.
 [[nodiscard]] bool entryPathEscapes(const QString &entryName);
 
+/// A 7-Zip release number as printed in its banner ("24.09" -> 24, 9).
+/// Default-constructed (and every unparseable banner) is invalid.
+struct SevenZipVersion {
+  int major = -1;
+  int minor = -1;
+  [[nodiscard]] bool isValid() const { return major >= 0 && minor >= 0; }
+  /// "24.09" style, minor zero-padded to two digits; empty when invalid.
+  [[nodiscard]] QString toString() const;
+};
+
+/// 7-Zip 25.01 is the release whose changelog says its symbolic-link
+/// extraction code was changed for greater security. Older releases extract
+/// symlinks with the previous code, so Kartend warns (but still extracts)
+/// when the system's 7z predates it.
+inline constexpr SevenZipVersion kSevenZipSymlinkHardeningVersion{25, 1};
+
+/// Parse the version out of the banner 7-Zip prints first when run (with no
+/// arguments, or before any command's output). Handles the 7-Zip forms
+/// "7-Zip 24.09 (x64) : ...", "7-Zip (a) 23.01 (x64) : ...",
+/// "7-Zip (z) 25.01 (x64) : ..." and p7zip's "7-Zip [64] 16.02 : ...",
+/// including leading blank lines. Only the first few non-blank lines are
+/// considered and the banner must START the line. Anything else (empty
+/// input, garbage, a "7-Zip" line with no release number) is invalid.
+[[nodiscard]] SevenZipVersion parseSevenZipVersionBanner(const QString &output);
+
+/// True when @p version is valid and older than
+/// kSevenZipSymlinkHardeningVersion. An invalid version is NOT old: an
+/// unrecognised banner must not produce a warning.
+[[nodiscard]] bool sevenZipPredatesSymlinkHardening(const SevenZipVersion &version);
+
+/// Run the "7z" found on PATH with no arguments (no shell, stdin closed,
+/// short timeout, only the first few KiB of stdout read) and parse its
+/// banner. The result is cached per resolved executable path for the process
+/// lifetime. Callable from any thread: the cache is guarded by a mutex that
+/// is held across the probe, so concurrent callers for the same path spawn
+/// 7z once. Returns an invalid version when 7z is not on PATH, cannot be
+/// started, or prints no recognisable banner (logged at debug level).
+[[nodiscard]] SevenZipVersion probeSevenZipVersion();
+
+/// The log line extraction sites emit before running 7z: a message naming
+/// the detected version and recommending 7-Zip 25.01 or newer when the
+/// probed 7z predates kSevenZipSymlinkHardeningVersion; empty otherwise
+/// (newer, or version unknown). Advisory only — callers still extract.
+[[nodiscard]] QString outdatedSevenZipWarning();
+
 } // namespace ArchiveSafety
 
 #endif // ARCHIVESAFETY_H

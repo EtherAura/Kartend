@@ -2,10 +2,16 @@
 
 #include <QElapsedTimer>
 #include <QFileInfo>
+#include <QHash>
+#include <QLoggingCategory>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <QStringList>
+
+Q_LOGGING_CATEGORY(lcArchiveSafety, "kartend.archivesafety", QtWarningMsg)
 
 namespace ArchiveSafety {
 
@@ -316,6 +322,107 @@ ErrorUtils::Result<void> scanArchiveEntries(const QString &archivePath) {
     lastError = scan.error(); // tool couldn't list it — remember and try the next
   }
   return lastError;
+}
+
+QString SevenZipVersion::toString() const {
+  if (!isValid()) return {};
+  return QStringLiteral("%1.%2").arg(major).arg(minor, 2, 10, QLatin1Char('0'));
+}
+
+SevenZipVersion parseSevenZipVersionBanner(const QString &output) {
+  // "7-Zip", an optional build tag ("(a)", "(z)", p7zip's "[64]"), then the
+  // release number. Anchored at the start of the (trimmed) line so a usage
+  // text that merely mentions 7-Zip further down is never read as a banner,
+  // and the number must not run on into more digits or dots.
+  static const QRegularExpression kBanner(
+      QStringLiteral("^7-Zip(?:\\s+\\([A-Za-z]\\)|\\s+\\[\\d+\\])?\\s+(\\d{1,4})\\.(\\d{1,4})"
+                     "(?![\\d.])"));
+  // The banner is the first thing 7-Zip prints, after at most a blank line;
+  // looking a few non-blank lines deep tolerates a stray preamble without
+  // scanning the whole usage text.
+  constexpr int kMaxBannerLines = 3;
+  int nonBlank = 0;
+  const QStringList lines = output.split(QLatin1Char('\n'));
+  for (const QString &rawLine : lines) {
+    const QString line = rawLine.trimmed();
+    if (line.isEmpty()) continue;
+    if (++nonBlank > kMaxBannerLines) break;
+    const QRegularExpressionMatch m = kBanner.match(line);
+    if (!m.hasMatch()) continue;
+    bool majorOk = false;
+    bool minorOk = false;
+    const int major = m.captured(1).toInt(&majorOk);
+    const int minor = m.captured(2).toInt(&minorOk);
+    if (!majorOk || !minorOk) return {};
+    return SevenZipVersion{major, minor};
+  }
+  return {};
+}
+
+bool sevenZipPredatesSymlinkHardening(const SevenZipVersion &version) {
+  if (!version.isValid()) return false;
+  const SevenZipVersion &hardened = kSevenZipSymlinkHardeningVersion;
+  if (version.major != hardened.major) return version.major < hardened.major;
+  return version.minor < hardened.minor;
+}
+
+namespace {
+
+/// The banner is on the first line; usage text follows. Read no more than
+/// this from stdout.
+constexpr qint64 kBannerReadCapBytes = 4096;
+/// 7z with no arguments prints its usage and exits at once; anything slower
+/// is not worth holding up an extraction for.
+constexpr int kVersionProbeTimeoutMs = 3000;
+
+SevenZipVersion runSevenZipVersionProbe(const QString &executable) {
+  QProcess proc;
+  proc.setProcessChannelMode(QProcess::SeparateChannels);
+  proc.setStandardInputFile(QProcess::nullDevice());
+  proc.start(executable, QStringList());
+  if (!proc.waitForStarted(kVersionProbeTimeoutMs)) {
+    qCDebug(lcArchiveSafety) << "Could not start 7z for its version banner:" << executable
+                             << proc.errorString();
+    return {};
+  }
+  if (!proc.waitForFinished(kVersionProbeTimeoutMs)) {
+    proc.kill();
+    proc.waitForFinished(1000);
+    qCDebug(lcArchiveSafety) << "7z version probe timed out:" << executable;
+    return {};
+  }
+  const QByteArray head = proc.read(kBannerReadCapBytes);
+  const SevenZipVersion version = parseSevenZipVersionBanner(QString::fromUtf8(head));
+  if (!version.isValid()) {
+    qCDebug(lcArchiveSafety) << "Unrecognised 7z version banner from" << executable << ":"
+                             << QString::fromUtf8(head).left(200);
+  }
+  return version;
+}
+
+} // namespace
+
+SevenZipVersion probeSevenZipVersion() {
+  const QString executable = QStandardPaths::findExecutable(QStringLiteral("7z"));
+  if (executable.isEmpty()) return {};
+  static QMutex cacheMutex;
+  static QHash<QString, SevenZipVersion> cache;
+  // Held across the probe on purpose: concurrent extractions with the same
+  // 7z then spawn it once, and the probe is bounded by its timeout.
+  const QMutexLocker lock(&cacheMutex);
+  const auto it = cache.constFind(executable);
+  if (it != cache.constEnd()) return it.value();
+  const SevenZipVersion version = runSevenZipVersionProbe(executable);
+  cache[executable] = version;
+  return version;
+}
+
+QString outdatedSevenZipWarning() {
+  const SevenZipVersion version = probeSevenZipVersion();
+  if (!sevenZipPredatesSymlinkHardening(version)) return {};
+  return QStringLiteral("The system's 7-Zip is version %1, older than %2. 7-Zip %2 or newer is "
+                        "recommended for safe symbolic link handling during extraction.")
+      .arg(version.toString(), kSevenZipSymlinkHardeningVersion.toString());
 }
 
 } // namespace ArchiveSafety

@@ -657,16 +657,18 @@ RealBsdtarRun runReal7zExtraction(const QTemporaryDir &root, const QString &real
 }
 
 /// The run went through the wrapper exactly as production drives 7z: 7z was
-/// the only extractor on PATH (no bsdtar fallback), one pre-scan listing, then
-/// one forwarded extraction in the per-archive dir with the plain
-/// `x -y <archive>` argv (no -snld or other link-relaxing switch).
+/// the only extractor on PATH (no bsdtar fallback), one pre-scan listing, one
+/// argument-less version-banner probe, then one forwarded extraction in the
+/// per-archive dir with the plain `x -y <archive>` argv (no -snld or other
+/// link-relaxing switch).
 void verifyReal7zExtractionInvoked(const RealBsdtarRun &run) {
   QVERIFY2(run.setupError.isEmpty(), qPrintable(run.setupError));
   QCOMPARE(run.extractorsOnPath, QStringList{QStringLiteral("7z")});
-  QCOMPARE(run.invocations.size(), 2);
+  QCOMPARE(run.invocations.size(), 3);
   QCOMPARE(run.invocations.at(0).args,
            (QStringList{QStringLiteral("l"), QStringLiteral("-slt"), run.archivePath}));
-  const ToolInvocation &extraction = run.invocations.at(1);
+  QCOMPARE(run.invocations.at(1).args, QStringList());
+  const ToolInvocation &extraction = run.invocations.at(2);
   QCOMPARE(extraction.args,
            (QStringList{QStringLiteral("x"), QStringLiteral("-y"), run.archivePath}));
   QVERIFY2(!run.extractionParent.isEmpty(), "the extraction root was never created");
@@ -870,11 +872,14 @@ void TestLaunchFlow::testArchiveExtraction7zSafeArguments() {
   QVERIFY(root.isValid());
   const StubbedExtraction run = runStubbedExtraction(root, QStringLiteral("7z"));
 
-  // One listing (the ArchiveSafety pre-scan), then exactly one extraction.
-  QCOMPARE(run.invocations.size(), 2);
+  // One listing (the ArchiveSafety pre-scan), one argument-less run that reads
+  // 7-Zip's version banner (the old-7-Zip warning probe), then exactly one
+  // extraction.
+  QCOMPARE(run.invocations.size(), 3);
   QCOMPARE(run.invocations.at(0).args,
            (QStringList{QStringLiteral("l"), QStringLiteral("-slt"), run.archivePath}));
-  const ToolInvocation &extraction = run.invocations.at(1);
+  QCOMPARE(run.invocations.at(1).args, QStringList());
+  const ToolInvocation &extraction = run.invocations.at(2);
 
   // 7z's link-relaxing switches: -snld (and -snld20 etc.) lets extracted
   // symlinks point outside the target, -snl stores/restores links as links,
