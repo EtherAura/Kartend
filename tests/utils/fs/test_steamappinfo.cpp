@@ -22,6 +22,8 @@ private slots:
   void associationsFallbackAndToolType();
   void libraryAssetPathsExtracted();
   void rejectsUnknownMagic();
+  void rejectsTruncatedHeader_data();
+  void rejectsTruncatedHeader();
   void rejectsOverflowingStringTableOffset();
   void rejectsOversizedStringTableCount();
   void rejectsImplausiblyLargeFile();
@@ -190,6 +192,34 @@ void TestSteamAppInfo::rejectsUnknownMagic() {
   const QString path = writeFixture(QByteArrayLiteral("\x27\x44\x56\x07\x01\x00\x00\x00"));
   const auto parsed = SteamAppInfo::read(path, {});
   QVERIFY(parsed.isError());
+}
+
+void TestSteamAppInfo::rejectsTruncatedHeader_data() {
+  QTest::addColumn<QByteArray>("bytes");
+  QTest::newRow("empty-file") << QByteArray();
+  // V28 magic followed by only three of the four universe bytes.
+  QTest::newRow("partial-v28-common-header") << QByteArrayLiteral("\x28\x44\x56\x07\x01\x00\x00");
+  // Complete V29 common header followed by only seven of the eight offset bytes.
+  QTest::newRow("partial-v29-offset")
+      << QByteArrayLiteral("\x29\x44\x56\x07\x01\x00\x00\x00\x14\x00\x00\x00\x00\x00\x00");
+}
+
+void TestSteamAppInfo::rejectsTruncatedHeader() {
+  QFETCH(QByteArray, bytes);
+
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString path = dir.filePath(QStringLiteral("appinfo.vdf"));
+  {
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write(bytes), qint64(bytes.size()));
+    QVERIFY(file.flush());
+  }
+
+  const auto parsed = SteamAppInfo::read(path, {});
+  QVERIFY(parsed.isError());
+  QCOMPARE(parsed.error().code, ErrorUtils::ErrorCode::InvalidConfigValue);
 }
 
 // Security regression: appinfo.vdf is third-party data (Steam writes it, but
