@@ -70,8 +70,15 @@ struct AppMetadata {
 /// Parses the file and returns metadata keyed by appid (as a string, the
 /// same form SteamLibrary::Game::appId uses). When `wantedAppIds` is
 /// non-empty, other apps' records are skipped wholesale (cheap — records
-/// are length-prefixed). Errors only for an unreadable file or an unknown
-/// format version; a single malformed app record is skipped, not fatal.
+/// are length-prefixed).
+/// Returns `FileReadError` if the file cannot be opened and
+/// `ResourceLimitExceeded` if it exceeds 512 MiB. Returns
+/// `InvalidConfigValue` for a truncated header, an unsupported format
+/// version, or a V29 string table with an out-of-range offset or missing
+/// NUL terminators for its declared entries.
+/// A malformed record body with a usable length is skipped. A length
+/// smaller than the fixed record prelude or extending past the record
+/// section ends the scan and returns metadata collected so far.
 [[nodiscard]] ErrorUtils::Result<QHash<QString, AppMetadata>>
 read(const QString &appInfoPath, const QSet<QString> &wantedAppIds);
 
