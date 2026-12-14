@@ -547,6 +547,21 @@ if (Python3_Interpreter_FOUND)
   )
 endif()
 
+# KARTEND_LTO switch (Kartend-un6vh): configures the project twice into
+# temporary dirs (configure only) and checks that KARTEND_LTO=OFF leaves -flto
+# out of compile_commands.json while the default keeps it, plus build.sh's
+# validation of the KARTEND_LTO environment value. Skips only without cmake.
+if (Python3_Interpreter_FOUND)
+  add_test(NAME KartendLtoSwitch
+    COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/../.scripts/tests/test_kartend_lto_switch.py -v
+  )
+  set_tests_properties(KartendLtoSwitch PROPERTIES
+    LABELS "buildsystem"
+    TIMEOUT 900
+  )
+endif()
+
 # Qt Multimedia WAV API source guard (Kartend-z5nq2): fails when QSoundEffect,
 # QAudioDecoder, QSpatialSound or QAmbientSound (or their QML types) appears in
 # a C++, .ui or QML file under src/. A cmake -P script, so it needs no tool

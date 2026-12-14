@@ -44,7 +44,17 @@
 # flavour MUST agree across them — bitcode emitted for one flavour is not what
 # the other's link step expects — so it is deliberately not spelled out
 # separately at each site. MSVC ignores it (it uses /GL + /LTCG instead).
-if (APPLE)
+#
+# Kartend-un6vh: KARTEND_LTO=OFF leaves every LTO compile and link option out
+# (the flag below, MSVC /GL + /LTCG, the LTO-only -fuse-ld=lld and
+# KARTEND_LTO_LINK_OPTIONS) while keeping the rest of the Release flags. It
+# exists for test builds, where an LTO link per test binary dominates CPU time
+# and cannot be distributed. The default ON keeps release, package and CI code
+# generation unchanged.
+option(KARTEND_LTO "Link-time optimisation in Release/RelWithDebInfo" ON)
+if (NOT KARTEND_LTO)
+  set(KARTEND_LTO_FLAG)
+elseif (APPLE)
   set(KARTEND_LTO_FLAG -flto=thin)
 else()
   set(KARTEND_LTO_FLAG -flto=auto)
@@ -71,6 +81,10 @@ if (MSVC)
   # below so the integration-test exe picks it up too.
   set(RELEASE_PERF_COMPILE_OPTS /O2 /GL /DQT_NO_DEBUG)
   set(RELEASE_PERF_LINK_OPTS /LTCG /OPT:REF /OPT:ICF)
+  if (NOT KARTEND_LTO)
+    list(REMOVE_ITEM RELEASE_PERF_COMPILE_OPTS /GL)
+    list(REMOVE_ITEM RELEASE_PERF_LINK_OPTS /LTCG)
+  endif()
 else()
   # GCC/Clang. Stack protector is portable; -D_FORTIFY_SOURCE / -fPIE /
   # -Wl,-z,* / -pie are ELF-only — MinGW's ld rejects -z, and PIE has no
@@ -121,8 +135,9 @@ else()
 
   # lld is only compatible with Clang LTO objects; GCC LTO (GIMPLE) requires
   # the GNU linker or gold. Apple's default ld already handles Clang LTO, and
-  # -fuse-ld=lld is unsupported there, so skip it on macOS.
-  if (CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT APPLE)
+  # -fuse-ld=lld is unsupported there, so skip it on macOS. Without LTO the
+  # objects are plain ELF that the default linker reads, so lld is LTO-only.
+  if (CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND NOT APPLE AND KARTEND_LTO)
     list(PREPEND RELEASE_PERF_LINK_OPTS -fuse-ld=lld)
   endif()
 endif()
@@ -136,8 +151,10 @@ endif()
 # kartend_utils per the DAG in src/CMakeLists.txt, so any consumer linking
 # ANY area lib transitively inherits these flags. Tested under clang-18
 # Release where small test binaries link direct area-lib .o subsets
-# (Kartend-eyzv).
-if (MSVC)
+# (Kartend-eyzv). Empty with KARTEND_LTO=OFF: no LTO objects to read.
+if (NOT KARTEND_LTO)
+  set(KARTEND_LTO_LINK_OPTIONS)
+elseif (MSVC)
   # /GL is on the compile side via RELEASE_PERF_COMPILE_OPTS above; /LTCG
   # is the matching link-side flag and must propagate to every test exe
   # that consumes the LTO'd OBJECT libs.
