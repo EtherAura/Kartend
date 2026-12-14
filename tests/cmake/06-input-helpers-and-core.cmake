@@ -551,7 +551,10 @@ endif()
 # temporary dirs (configure only) and checks that KARTEND_LTO=OFF leaves -flto
 # out of compile_commands.json while the default keeps it, plus build.sh's
 # validation of the KARTEND_LTO environment value. Skips only without cmake.
-if (Python3_Interpreter_FOUND)
+# Not on Windows: it checks GCC/Clang's -flto in compile_commands.json and runs
+# the POSIX .scripts/build.sh, while MSVC uses /GL + /LTCG and the runners' bash
+# is the WSL launcher.
+if (Python3_Interpreter_FOUND AND NOT WIN32)
   add_test(NAME KartendLtoSwitch
     COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/../.scripts/tests/test_kartend_lto_switch.py -v
