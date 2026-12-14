@@ -227,18 +227,27 @@ struct FolderGamelistPlan {
 /// taken as they are — no XML path is resolved again here. When the gamelist
 /// lists one ROM more than once, the LAST record wins, as in ES-DE, and is
 /// chosen before hidden games are dropped: a final hidden record hides the game
-/// and a final visible one supplies its metadata. ROMs the gamelist does not
-/// list are not planned. The short name is the last component of `systemRoot`
-/// as given, trailing separators aside (a symlinked folder keeps its own name);
-/// an empty or unnamed root yields an empty plan, a missing folder a named
-/// slice with no games.
+/// and a final visible one supplies its metadata. After the gamelist's games
+/// (in document order) come the ROM files directly in the folder that no record
+/// names (EsdeLibrary::folderRomFiles: top level only, suffix in
+/// romExtensions()), ordered by file name, each titled by the file's
+/// completeBaseName with no art and no text metadata. Listed and unlisted ROMs
+/// are compared by resolved path, so a listed ROM is never planned twice and a
+/// ROM whose final record is hidden stays hidden though its file is there; an
+/// unlisted file resolving outside the folder is refused. A missing or empty
+/// gamelist therefore plans the folder's ROM files. The short name is the last
+/// component of `systemRoot` as given, trailing separators aside (a symlinked
+/// folder keeps its own name); an empty or unnamed root yields an empty plan, a
+/// missing folder a named slice with no games.
 [[nodiscard]] FolderGamelistPlan planFolderGamelist(const QString &systemRoot,
                                                     const QString &gamelistPath = QString());
 
 /// Plans every system folder directly inside the ROMs root `romsRoot`
 /// (Batocera's /userdata/roms, RetroPie's ~/RetroPie/roms): one
-/// planFolderGamelist plan per immediate subdirectory whose own gamelist.xml
-/// lists at least one importable game, ordered by folder name
+/// planFolderGamelist plan per immediate subdirectory holding at least one
+/// importable game by that rule — a visible gamelist entry or an unlisted ROM
+/// file, so a folder of ROMs without a gamelist.xml is a system too — ordered
+/// by folder name
 /// (case-insensitively, ties broken case-sensitively). Not recursive; hidden
 /// folders (natively hidden, or dot-named on every platform) are skipped, and a symlinked system
 /// folder that resolves outside the root is refused. A blank, missing or non-directory root plans
