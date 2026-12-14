@@ -16,6 +16,8 @@ class TestSteamLibrary : public QObject {
 private slots:
   void vdfParsesStringsAndNesting();
   void vdfHandlesEscapesCommentsConditionals();
+  void vdfDistinguishesQuotedDataFromBareConditionals();
+  void installedGameWithBracketedName();
   void runtimeToolFilter();
   void libraryFoldersIncludesSecondaryDrives();
   void installedGamesAcrossLibraries();
@@ -105,6 +107,33 @@ void TestSteamLibrary::vdfHandlesEscapesCommentsConditionals() {
   QCOMPARE(root.value("path").toString(), QStringLiteral("C:\\Games"));
   QCOMPARE(root.value("cond").toString(), QStringLiteral("win-only"));
   QCOMPARE(root.value("bareKey").toString(), QStringLiteral("bareValue"));
+}
+
+void TestSteamLibrary::vdfDistinguishesQuotedDataFromBareConditionals() {
+  const QVariantMap doc =
+      SteamLibrary::parseVdf(QStringLiteral("\"[$WIN32]\" \"[$WIN32]\" [$WIN32]\n"
+                                            "\"multiline\" \"[first\nsecond]\"\n"
+                                            "\"longer\" \"[$WIN32] edition\"\n"
+                                            "\"empty\" \"\"\n"
+                                            "\"missing\""));
+  QCOMPARE(doc.size(), 4);
+  QCOMPARE(doc.value("[$WIN32]").toString(), QStringLiteral("[$WIN32]"));
+  QCOMPARE(doc.value("multiline").toString(), QStringLiteral("[first\nsecond]"));
+  QCOMPARE(doc.value("longer").toString(), QStringLiteral("[$WIN32] edition"));
+  QVERIFY(doc.contains("empty"));
+  QVERIFY(doc.value("empty").toString().isEmpty());
+  QVERIFY(!doc.contains("missing"));
+}
+
+void TestSteamLibrary::installedGameWithBracketedName() {
+  const QString root = m_dir.filePath(QStringLiteral("bracketed-title"));
+  writeFile(root + QStringLiteral("/steamapps/appmanifest_220.acf"),
+            appManifest("220", "[Prototype]", "Prototype"));
+
+  const QList<SteamLibrary::Game> games = SteamLibrary::installedGames(root);
+  QCOMPARE(games.size(), 1);
+  QCOMPARE(games.first().appId, QStringLiteral("220"));
+  QCOMPARE(games.first().name, QStringLiteral("[Prototype]"));
 }
 
 void TestSteamLibrary::runtimeToolFilter() {
