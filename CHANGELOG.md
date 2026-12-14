@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Help → About now credits the RetroArch system icons shown in the sidebar
   (libretro's retroarch-assets, CC BY 4.0) with links to the icons and the licence.
+- Game platform details now show the console's memory (for example "4 MB") when
+  Wikidata records it, as a Memory row after GPU.
 
 ### Changed
 

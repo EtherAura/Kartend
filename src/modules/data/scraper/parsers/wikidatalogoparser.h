@@ -124,6 +124,8 @@ struct EntityData {
   QStringList partOfIds;    ///< P361 part of — ALL values; the provider keeps
                             ///< the one whose label names a console generation.
   QString unitsSold;        ///< P2664 quantity, raw digits ("49100000").
+  QString memory;           ///< P2928 quantity with a byte unit ("4 MB"); empty
+                            ///< when the unit is unknown or missing.
   QString publicationYear;  ///< P577 earliest year — release year for consoles.
   QString discontinuedYear; ///< P2669 year; composes the production span.
   QString photoFilename;    ///< P18 first image, validated like the logo.
@@ -133,6 +135,11 @@ struct EntityData {
   QString description; ///< The entity's own one-line English description.
   QString enwikiTitle; ///< enwiki sitelink title for the summary endpoint.
 };
+
+/// Display symbol ("MB", "KiB", …) for a Wikidata quantity unit IRI
+/// ("http://www.wikidata.org/entity/Q79758"). Empty for "1" (unitless), an
+/// empty value, or any unit not in the small byte-unit table.
+[[nodiscard]] QString memoryUnitSymbol(const QString &unitIri);
 
 /// wbgetentities for @p entityId with claims|sitelinks|descriptions, English
 /// only, enwiki sitelink only.

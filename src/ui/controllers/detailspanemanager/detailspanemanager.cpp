@@ -416,6 +416,7 @@ DetailsPane::CollectionSummary DetailsPaneManager::buildCollectionSummary(int co
       if (mediaType.isEmpty() || mediaType.contains(QLatin1String("game"))) {
         registry = {{EntityMetadataStore::kFieldCpu, tr("CPU"), false},
                     {EntityMetadataStore::kFieldGpu, tr("GPU"), false},
+                    {EntityMetadataStore::kFieldMemory, tr("Memory"), false},
                     {EntityMetadataStore::kFieldGeneration, tr("Generation"), false},
                     {EntityMetadataStore::kFieldUnitsSold, tr("Units sold"), true},
                     {EntityMetadataStore::kFieldPredecessor, tr("Predecessor"), false},

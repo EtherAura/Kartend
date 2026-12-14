@@ -293,6 +293,31 @@ QJsonValue firstClaimValue(const QJsonObject &claims, const QString &property) {
 
 } // namespace
 
+QString memoryUnitSymbol(const QString &unitIri) {
+  // Kartend-5b5r1: Wikidata unit items for digital-information sizes. Not
+  // checked against the live API when written (no network on that host).
+  static const QHash<QString, QString> kByteUnits = {
+      {QStringLiteral("Q8799"), QStringLiteral("B")},    // byte
+      {QStringLiteral("Q79735"), QStringLiteral("KB")},  // kilobyte
+      {QStringLiteral("Q79756"), QStringLiteral("KiB")}, // kibibyte
+      {QStringLiteral("Q79758"), QStringLiteral("MB")},  // megabyte
+      {QStringLiteral("Q79771"), QStringLiteral("MiB")}, // mebibyte
+      {QStringLiteral("Q79765"), QStringLiteral("GB")},  // gigabyte
+      {QStringLiteral("Q79781"), QStringLiteral("GiB")}, // gibibyte
+  };
+  static const QString kHttp = QStringLiteral("http://www.wikidata.org/entity/");
+  static const QString kHttps = QStringLiteral("https://www.wikidata.org/entity/");
+  QString id;
+  if (unitIri.startsWith(kHttp)) {
+    id = unitIri.mid(kHttp.size());
+  } else if (unitIri.startsWith(kHttps)) {
+    id = unitIri.mid(kHttps.size());
+  } else {
+    return {}; // "1" (unitless), empty, or not a Wikidata entity IRI
+  }
+  return kByteUnits.value(id);
+}
+
 QUrl buildEntityDataUrl(const QString &entityId) {
   if (entityId.isEmpty()) return {};
   QUrl url(QString::fromLatin1(WIKIDATA_API));
@@ -455,6 +480,24 @@ ErrorUtils::Result<EntityData> parseEntityData(const QByteArray &json) {
     if (!amount.isEmpty() && amount.count(QLatin1Char('-')) == 0 &&
         std::all_of(amount.cbegin(), amount.cend(), [](QChar c) { return c.isDigit(); })) {
       data.unitsSold = amount;
+    }
+  }
+  {
+    // P2928 memory capacity — a quantity with a unit. Same amount rule as
+    // units sold (first claim, sign stripped, digits only, never negative);
+    // the unit must be one of the byte units below or the value is dropped,
+    // so an unknown or missing unit never turns into a guessed one.
+    const QJsonObject quantity = firstClaimValue(claims, QStringLiteral("P2928")).toObject();
+    QString amount = quantity.value(QStringLiteral("amount")).toString();
+    amount.remove(QLatin1Char('+'));
+    const QString symbol = memoryUnitSymbol(quantity.value(QStringLiteral("unit")).toString());
+    if (!amount.isEmpty() && amount.count(QLatin1Char('-')) == 0 &&
+        std::all_of(amount.cbegin(), amount.cend(), [](QChar c) { return c.isDigit(); }) &&
+        std::any_of(amount.cbegin(), amount.cend(),
+                    [](QChar c) { return c != QLatin1Char('0'); }) &&
+        !symbol.isEmpty()) {
+      while (amount.size() > 1 && amount.startsWith(QLatin1Char('0'))) amount.remove(0, 1);
+      data.memory = amount + QLatin1Char(' ') + symbol;
     }
   }
   {
