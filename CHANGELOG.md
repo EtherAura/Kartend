@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Help → About now credits the RetroArch system icons shown in the sidebar
+  (libretro's retroarch-assets, CC BY 4.0) with links to the icons and the licence.
+
 ### Changed
 
 - Building from source now needs CMake 3.25 or later. An older CMake stops at configure

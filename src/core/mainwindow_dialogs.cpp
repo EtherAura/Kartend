@@ -58,6 +58,7 @@
 #include "searchpresetsdialog.h"
 #include "settingsdialogcontroller.h"
 #include "settingsutils.h"
+#include "thirdpartynotices.h"
 #include "ui_mainwindow.h"
 #include "uiconstants/dialog.h"
 #include "uiconstants/grid.h"
@@ -135,6 +136,7 @@ void MainWindow::showAbout() {
                          "<p>Founded by %3</p>"
                          "<p>Build Date: %4</p>")
                           .arg(appName, appVersion, appAuthor, buildDate);
+  aboutText += ThirdPartyNotices::aboutHtml();
 
   QMessageBox msgBox(this);
   msgBox.setWindowTitle(tr("About"));

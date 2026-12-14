@@ -410,6 +410,15 @@ per-OS locations, and honours the RetroArch path you may already have set
 under Settings → Launchers — the same one the libretro core picker uses, so
 you never point at your install twice.
 
+### Credit
+
+The icons are RetroArch's, from
+[libretro/retroarch-assets](https://github.com/libretro/retroarch-assets),
+licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+Kartend ships none of them: it reads them from your own RetroArch
+installation and shows them unchanged, scaled to the row. **Help → About**
+lists the same credit.
+
 ## Styling per-collection
 
 The sidebar inherits its colors from the collection's general theme by
