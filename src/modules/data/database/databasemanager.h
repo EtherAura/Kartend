@@ -113,15 +113,18 @@ public:
   loadItemMetadata(const QString &collectionUuid, const QString &path) const override;
 
   /// Batched WHERE-path-IN counterpart to loadItemMetadata. Cache-aware:
-  /// pulls cache hits first, issues a single chunked SELECT for the
-  /// remainder, and back-populates the cache with the rows that came back.
-  /// Paths without a row return as empty-but-keyed stubs.
+  /// pulls cache hits first, then loads the remaining paths with one SELECT
+  /// per chunk of up to 900 paths (ItemMetadataStore::loadBatch). Paths
+  /// without a row return as empty-but-keyed stubs, and every loaded result,
+  /// stubs included, is cached. On a database error (logged) every uncached
+  /// path returns as an empty-but-keyed stub and nothing is cached.
   [[nodiscard]] QHash<QString, ItemMetadataStore::ItemMetadata>
   loadItemMetadataBatch(const QString &collectionUuid, const QStringList &paths) const override;
 
   /// Persists extended metadata via the main-thread connection. Used by
-  /// user-driven editors (e.g. custom fields dialog,). Returns
-  /// true on success; logs the structured error and returns false otherwise.
+  /// user-driven editors (e.g. the custom fields dialog). On success drops
+  /// the item's cache entry and returns true; on failure logs the structured
+  /// error, emits errorOccurred and returns false.
   bool saveItemMetadata(const ItemMetadataStore::ItemMetadata &metadata) override;
   // Kartend-445su: entity_metadata wrappers (see EntityMetadataStore).
   bool saveEntityMetadata(const EntityMetadataStore::EntityMetadata &metadata) override;
@@ -159,12 +162,13 @@ public:
   /// name-based lookup rather than blanking any tile.
   [[nodiscard]] QHash<QString, QString> loadManualCoverPaths() const override;
 
-  /// External-writer cache invalidation hook. Drops the (uuid, path)
-  /// entry from `m_metadataCache`. Called from the main thread by the
-  /// BatchScrapeRunner write worker after its own connection commits a
-  /// per-item save — without this the sidebar would render stale data
-  /// for any item that had been touched by the cache before the scrape
-  /// rewrote it. Cheap and idempotent.
+  /// External-writer cache invalidation hook. Drops all three cached slots
+  /// (metadata, artwork, usage stats) for (uuid, path) from `m_metadataCache`.
+  /// Called on the main thread for each path written by a writer on its own
+  /// connection: the BatchScrapeRunner write worker, LibraryToolsController's
+  /// bulk edit and launcher import's metadata writes. Without it the
+  /// sidebar would render stale cached data for items those writers rewrote.
+  /// Cheap and idempotent.
   void invalidateMetadataCacheItem(const QString &collectionUuid, const QString &path) override;
 
   /// Relays to the query worker via requestInvalidateUsageSensitiveCaches
