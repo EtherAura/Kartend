@@ -38,6 +38,10 @@ constexpr qint64 kMaxRomSize = 1LL << 40;
 // before a full parse — a 256 KiB window is ample for the root element plus a
 // handful of entries (Kartend audit D-10).
 constexpr qint64 kProbeHeaderBytes = 256 * 1024;
+// Document-wide ceiling on kept `disk ( … )` entries, the same 4 million the
+// XML dialects use for records and disks (Kartend-xu36n; see kMaxRecords in
+// datlookup_xml.cpp).
+constexpr qsizetype kMaxDisks = 4000000;
 
 /// Decode raw DAT bytes to a QString with a UTF-8-then-Latin-1 fallback
 /// (Kartend-a3s01). clrmamepro DATs (notably TOSEC and older European
@@ -212,17 +216,66 @@ std::optional<DatRecord> cmpParseRom(const QList<CmpToken> &toks, int &i) {
   return r;
 }
 
+/// Parse a `disk ( … )` body (called with `i` just after the `(`); leaves `i`
+/// just past the matching `)` (Kartend-xu36n). Mirrors readMameDiskElement in
+/// datlookup_xml.cpp: nodump (from `status` or, as cmpParseRom reads it,
+/// `flags`) is skipped first since such a disk may carry no sha1; a dumped disk
+/// without a valid 40-digit sha1, or with an empty / over-long name or an
+/// over-long merge, is dropped.
+std::optional<MameDisk> cmpParseDisk(const QList<CmpToken> &toks, int &i) {
+  const int n = toks.size();
+  MameDisk d;
+  QString status;
+  bool nodump = false;
+  while (i < n && toks.at(i).kind != CmpToken::Close) {
+    if (toks.at(i).kind == CmpToken::Word) {
+      const QString key = toks.at(i).text.toLower();
+      ++i;
+      const QString val = cmpNextValue(toks, i);
+      if (key == QLatin1String("name")) {
+        d.name = val;
+      } else if (key == QLatin1String("sha1")) {
+        d.sha1 = normaliseHex(val);
+      } else if (key == QLatin1String("merge")) {
+        d.merge = val;
+      } else if (key == QLatin1String("status") || key == QLatin1String("flags")) {
+        const QString v = val.trimmed().toLower();
+        if (v == QLatin1String("nodump")) nodump = true;
+        if (key == QLatin1String("status")) status = v;
+      }
+      // else: md5 / region / index / … — not part of the disk record.
+    } else if (toks.at(i).kind == CmpToken::Open) {
+      ++i;
+      cmpSkipBlock(toks, i); // defensive: no nested blocks expected inside disk
+    } else {
+      ++i;
+    }
+  }
+  if (i < n) ++i; // consume the disk block's ')'
+  if (nodump) return std::nullopt;
+  if (d.name.isEmpty() || d.name.size() > kMaxNameLen || d.merge.size() > kMaxNameLen) {
+    return std::nullopt;
+  }
+  if (d.sha1.size() != 40) return std::nullopt;
+  d.status = status.size() > kMaxNameLen ? QString() : status;
+  return d;
+}
+
 /// Parse a `game ( … )` / `resource ( … )` body (called with `i` just after
 /// the `(`); appends its roms to `out` and leaves `i` past the matching `)`.
 /// The block's `name` becomes the gameName (matching the Logiqx parser, which
 /// uses the `<game name>` attribute); `description` and other fields are read
-/// past but unused here.
-void cmpParseGame(const QList<CmpToken> &toks, int &i, QList<DatRecord> &out) {
+/// past but unused here. With `disksOut` set, the block's kept `disk ( … )`
+/// entries go there (none when the game has no usable name); without it, disk
+/// blocks are skipped like every other nested block (Kartend-xu36n).
+void cmpParseGame(const QList<CmpToken> &toks, int &i, QList<DatRecord> &out,
+                  QString *gameNameOut = nullptr, QList<MameDisk> *disksOut = nullptr) {
   const int n = toks.size();
   QString gameName;
   QString cloneOf;      // cloneof, falling back to romof (Kartend-m6qsb.13)
   bool gameMia = false; // game-level `mia yes` (Kartend-34lab)
   QList<DatRecord> roms;
+  QList<MameDisk> disks;
   while (i < n && toks.at(i).kind != CmpToken::Close) {
     if (toks.at(i).kind == CmpToken::Word) {
       const QString key = toks.at(i).text.toLower();
@@ -232,6 +285,10 @@ void cmpParseGame(const QList<CmpToken> &toks, int &i, QList<DatRecord> &out) {
           ++i;
           if (auto r = cmpParseRom(toks, i)) roms.append(std::move(*r));
         }
+      } else if (disksOut && key == QLatin1String("disk") && i < n &&
+                 toks.at(i).kind == CmpToken::Open) {
+        ++i;
+        if (auto d = cmpParseDisk(toks, i)) disks.append(std::move(*d));
       } else if (i < n && toks.at(i).kind == CmpToken::Open) {
         // A nested block we don't index (disk / sample / archive / …).
         ++i;
@@ -258,6 +315,10 @@ void cmpParseGame(const QList<CmpToken> &toks, int &i, QList<DatRecord> &out) {
   // (Kartend-4bouw) — the name would otherwise reach every record's SQLite insert.
   if (gameName.size() > kMaxNameLen) {
     return;
+  }
+  if (disksOut && !gameName.isEmpty()) {
+    *gameNameOut = gameName;
+    *disksOut = std::move(disks);
   }
   for (auto &r : roms) {
     r.gameName = gameName;
@@ -444,7 +505,12 @@ DatHeader probeHeaderFromFile(const QString &path) {
   return probeHeader(head);
 }
 
-ErrorUtils::Result<QList<DatRecord>> parseClrMameProDat(const QByteArray &xml) {
+namespace {
+
+/// Shared clrmamepro walk. `disksOut` is null for the records-only entry point,
+/// so parseClrMameProDat skips disk blocks as it always has (Kartend-xu36n).
+ErrorUtils::Result<QList<DatRecord>> parseClrMameProDatImpl(const QByteArray &xml,
+                                                            QList<DatSetDisks> *disksOut) {
   const QList<CmpToken> toks = tokenizeClrMamePro(decodeDatText(xml));
   // Truncation guard, mirroring the XML dialects' closing-root-tag check
   // (Kartend-u4sdu): the tokeniser simply stops at EOF, so a partial download
@@ -475,6 +541,7 @@ ErrorUtils::Result<QList<DatRecord>> parseClrMameProDat(const QByteArray &xml) {
     }
   }
   QList<DatRecord> out;
+  qsizetype diskCount = 0; // kept disks across the whole document
   const int n = toks.size();
   int i = 0;
   while (i < n) {
@@ -488,12 +555,43 @@ ErrorUtils::Result<QList<DatRecord>> parseClrMameProDat(const QByteArray &xml) {
     ++i;                                                       // consume '('
     if (kind == QLatin1String("game") || kind == QLatin1String("machine") ||
         kind == QLatin1String("set") || kind == QLatin1String("resource")) {
-      cmpParseGame(toks, i, out);
+      if (!disksOut) {
+        cmpParseGame(toks, i, out);
+        continue;
+      }
+      QString setId;
+      QList<MameDisk> disks;
+      cmpParseGame(toks, i, out, &setId, &disks);
+      if (disks.isEmpty()) continue;
+      if (diskCount + disks.size() > kMaxDisks) {
+        return ErrorContext::error(ErrorCode::ResourceLimitExceeded,
+                                   "clrmamepro DAT declares too many disks to parse",
+                                   "DatLookup::parseClrMameProDatWithDisks")
+            .withDetails(QStringLiteral("exceeded %1 disks").arg(kMaxDisks));
+      }
+      diskCount += disks.size();
+      disksOut->append(DatSetDisks{std::move(setId), std::move(disks)});
     } else {
       cmpSkipBlock(toks, i); // header (clrmamepro/emulator) or anything else
     }
   }
   return out;
+}
+
+} // namespace
+
+ErrorUtils::Result<QList<DatRecord>> parseClrMameProDat(const QByteArray &xml) {
+  return parseClrMameProDatImpl(xml, nullptr);
+}
+
+ErrorUtils::Result<DatDiskParse> parseClrMameProDatWithDisks(const QByteArray &xml) {
+  DatDiskParse parsed;
+  auto records = parseClrMameProDatImpl(xml, &parsed.sets);
+  if (!records.isOk()) {
+    return records.error();
+  }
+  parsed.records = std::move(records.value());
+  return parsed;
 }
 
 } // namespace DatLookup

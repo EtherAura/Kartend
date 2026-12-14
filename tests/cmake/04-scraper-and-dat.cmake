@@ -454,6 +454,12 @@ kartend_add_test(NAME MameDiskParsing
   LINK kartend_data kartend_api kartend_utils
 )
 
+# Logiqx + clrmamepro <disk> parsing (Kartend-xu36n)
+kartend_add_test(NAME DatDiskParsing
+  SOURCES modules/dat/test_datdiskparsing.cpp
+  LINK kartend_data kartend_api kartend_utils
+)
+
 # DatCollectionMatch tests (pure DAT-to-collection match scoring)
 kartend_add_test(NAME DatCollectionMatch
   SOURCES modules/dat/test_datcollectionmatch.cpp
