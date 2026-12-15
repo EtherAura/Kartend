@@ -181,7 +181,8 @@ void VirtualContainerManager::positionContainer(const ContainerPositionParams &p
   // wrong beside the details pane and re-aligning made it visibly chase the
   // pane. With the lane gone the honest behaviour is the simple one — the
   // alignment setting means what it says, continuously.
-  const int contentInset = resolveContentInset(params.contentInset, m_lastContentInset);
+  const int contentInset =
+      params.isList ? 0 : resolveContentInset(params.contentInset, m_lastContentInset);
   const int containerX =
       calculateContainerPosition(availableWidth, contentWidth, align, contentInset);
   m_lastContentInset = contentInset;

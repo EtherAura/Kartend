@@ -552,17 +552,17 @@ void VirtualScrollEngine::calculateVirtualMetrics() {
       GridLayoutCalculator::calculateMetrics(m_owner->m_context.config, m_owner->m_totalItems,
                                              m_owner->m_sidebarShrinkingActive, viewport);
 
-  // List mode: set item width to fill available viewport (minus scrollbar and
-  // margins)
-  if (m_owner->m_context.config.viewType == ViewType::List && m_owner->m_mediaScrollArea) {
-    int viewportWidth = m_owner->m_mediaScrollArea->viewport()->width();
-    int scrollbarWidth = m_owner->getScrollbarWidth();
-    // Full width minus margins and scrollbar
-    m_owner->m_metrics.itemWidth =
-        viewportWidth - (m_owner->m_metrics.margins * 2) - scrollbarWidth;
-    m_owner->m_metrics.totalWidth = viewportWidth - scrollbarWidth;
-    m_owner->m_metrics.actualGridWidth =
-        m_owner->m_metrics.itemWidth + (m_owner->m_metrics.margins * 2);
+  if (m_owner->m_context.config.viewType == ViewType::List && m_owner->m_mediaScrollArea &&
+      m_owner->m_containerManager) {
+    // The viewport resize path recalculates these metrics when docked chrome
+    // changes width. Use the same usable width as container positioning.
+    const int width = m_owner->m_containerManager->getEffectiveViewportWidth();
+    m_owner->m_metrics.totalWidth = width;
+    m_owner->m_metrics.actualGridWidth = width;
+    m_owner->m_metrics.itemWidth = width - 2 * m_owner->m_metrics.margins;
+    if (m_owner->m_widgetFactory) {
+      m_owner->m_widgetFactory->setMetrics(m_owner->m_metrics);
+    }
   }
 
   // Shrink the virtual container width when the entire grid fits in a

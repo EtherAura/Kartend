@@ -1,26 +1,39 @@
 #include "test_scrollmanager.h"
 
+#include "applicationcontext.h"
 #include "applicationmanager.h"
 #include "artworkutils.h"
 #include "collection/collectioncontext.h"
+#include "collection/typehelpers.h"
 #include "filtermanager.h"
+#include "idatabasemanager.h"
 #include "itemwidget.h"
+#include "listheaderwidget.h"
 #include "mainwindow.h"
 #include "mainwindowfixture.h"
 #include "mocks/mockdatabasemanager.h"
 #include "mocks/mockedmainwindowfixture.h"
+#include "overlayscrollbars.h"
 #include "scrollmanager.h"
+#include "settingsmanager.h"
 
+#include <QDateTime>
+#include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QHBoxLayout>
+#include <QLabel>
+#include <QMouseEvent>
 #include <QPixmap>
 #include <QScopeGuard>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QSignalSpy>
 #include <QStackedWidget>
 #include <QStringList>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTreeWidget>
 
 void TestScrollManager::getTotalItems_isZeroOnFreshFixture() {
   KartendTest::MockedMainWindowFixture fixture;
@@ -295,6 +308,154 @@ void TestScrollManager::sidebarWidthRelayout_preservesVisibleArtwork() {
   // The pool can return the same widget after clearing its cover. Check the
   // stored artwork before the event loop can deliver any deferred reload.
   QVERIFY(tile->hasStoredArtwork());
+}
+
+void TestScrollManager::listHeaderTracksNavigationSidebar_data() {
+  QTest::addColumn<bool>("overlayScrollbar");
+  QTest::newRow("native") << false;
+  QTest::newRow("overlay") << true;
+}
+
+void TestScrollManager::listHeaderTracksNavigationSidebar() {
+  QFETCH(bool, overlayScrollbar);
+  QTemporaryDir media;
+  QVERIFY(media.isValid());
+  constexpr int clipCount = 50;
+  for (int i = 0; i < clipCount; ++i) {
+    QFile clip(media.filePath(QStringLiteral("Clip %1.mp4").arg(i, 2, 10, QLatin1Char('0'))));
+    QVERIFY(clip.open(QIODevice::WriteOnly));
+    QCOMPARE(clip.write("video"), 5);
+  }
+
+  CollectionConfig config;
+  config.name = QStringLiteral("Clips");
+  config.type = QStringLiteral("video");
+  config.mediaDirectory = media.path();
+  config.extensions = {QStringLiteral("mp4")};
+  config.viewType = ViewType::Grid;
+  config.horizontalAlignment = HorizontalAlignment::Left;
+  config.sidebar.sidebarVisible = false;
+  config.collectionTree.treeVisible = true;
+  config.collectionTree.treePosition = DetailsPanePosition::Left;
+  config.collectionTree.treeMode = DetailsPaneMode::Expand;
+  config.collectionTree.treeWidth = 170;
+  KartendTest::MainWindowFixture fixture([&] {
+    ApplicationContext context;
+    SettingsManager settings(&context);
+    GeneralSettings general;
+    settings.loadGeneralSettings(general);
+    general.view.scrollbarsOnHoverOnly = overlayScrollbar;
+    general.view.sortMode = SortMode::NameAscending;
+    if (settings.saveGeneralSettings(general).isError() ||
+        settings.saveCollections({config}).isError()) {
+      qFatal("failed to seed the List view fixture");
+    }
+  });
+
+  auto *window = fixture.window();
+  auto *db = window->getApplicationManager()->getDatabaseManager();
+  auto *scroll = window->getAppContext().scrollManager();
+  auto *area = window->findChild<QScrollArea *>(QStringLiteral("itemScrollArea"));
+  auto *panel = window->findChild<QWidget *>(QStringLiteral("collectionTreePanel"));
+  auto *tree = window->findChild<QTreeWidget *>(QStringLiteral("collectionTreeWidget"));
+  QVERIFY(db && scroll && area && panel && tree);
+  QSignalSpy scanCompleted(db, &IDatabaseManager::collectionScanCompleted);
+  QVERIFY(scanCompleted.isValid());
+  window->resize(1200, 720);
+  window->show();
+  const QString uuid = CollectionUtils::computeCollectionUuid(config);
+  const auto scanCommitted = [&] {
+    const QDateTime lastScanned = db->loadCollectionLastScanned(uuid);
+    return lastScanned.isValid() && lastScanned.toSecsSinceEpoch() > 0;
+  };
+  QTRY_VERIFY_WITH_TIMEOUT(scanCommitted(), 30000);
+  // Startup can enqueue follow-up scans after the first commit. Wait for a
+  // bounded quiet period before relying on the active rows for sorting.
+  const auto scanQuiet = [&] {
+    QElapsedTimer elapsed;
+    elapsed.start();
+    while (elapsed.elapsed() < 20000) {
+      if (!scanCompleted.wait(1500)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  QVERIFY(scanQuiet());
+  QTRY_COMPARE(scroll->getTotalItems(), clipCount);
+  QTRY_VERIFY(panel->isVisible());
+  QCOMPARE(panel->width(), 170);
+
+  QTest::keyClick(window, Qt::Key_2, Qt::ControlModifier);
+  auto *viewport = area->viewport();
+  const auto header = [&] { return viewport->findChild<ListHeaderWidget *>(); };
+  QTRY_VERIFY(header() && header()->isVisible());
+  const auto aligned = [&](int index) {
+    auto *row = scroll->getActiveWidgets().value(index);
+    auto *pinned = header();
+    if (!pinned || !pinned->isVisible() || !row || !row->isListMode()) return false;
+    const auto labels = pinned->findChildren<QLabel *>(QString(), Qt::FindDirectChildrenOnly);
+    auto *rowName = row->findChild<QLabel *>(QStringLiteral("nameLabel"));
+    if (labels.isEmpty() || !rowName) return false;
+    auto *name = labels.first();
+    const int nameX = name->mapTo(viewport, QPoint()).x();
+    return pinned->x() >= 0 && pinned->y() == 0 &&
+           pinned->x() + pinned->width() ==
+               viewport->width() - OverlayScrollbars::reservedGutter(area) &&
+           nameX == rowName->mapTo(viewport, QPoint()).x() && name->width() == rowName->width();
+  };
+
+  const int narrowSidebarViewportWidth = viewport->width();
+  auto *treeViewport = tree->viewport();
+  const QPoint grip(treeViewport->width() - 1, treeViewport->height() / 2);
+  const QPoint dragEnd = grip + QPoint(70, 0);
+  QTest::mousePress(treeViewport, Qt::LeftButton, Qt::NoModifier, grip);
+  QMouseEvent drag(QEvent::MouseMove, dragEnd, treeViewport->mapToGlobal(dragEnd), Qt::NoButton,
+                   Qt::LeftButton, Qt::NoModifier);
+  QCoreApplication::sendEvent(treeViewport, &drag);
+  QTest::mouseRelease(treeViewport, Qt::LeftButton, Qt::NoModifier, dragEnd);
+  QTRY_VERIFY(viewport->width() < narrowSidebarViewportWidth);
+  QCOMPARE(panel->width(), 240);
+  QVERIFY(panel->mapTo(window, QPoint(panel->width(), 0)).x() <=
+          viewport->mapTo(window, QPoint()).x());
+  QTRY_VERIFY(aligned(0));
+
+  const int sidebarViewportWidth = viewport->width();
+  QTest::keyClick(window, Qt::Key_F6);
+  QTRY_VERIFY(!panel->isVisible() && viewport->width() > sidebarViewportWidth);
+  QTRY_VERIFY(aligned(0));
+  QTest::keyClick(window, Qt::Key_F6);
+  QTRY_VERIFY(panel->isVisible() && panel->width() == 240 &&
+              viewport->width() < narrowSidebarViewportWidth);
+  QTRY_VERIFY(aligned(0));
+
+  const int previousWidth = viewport->width();
+  window->resize(window->width() + 120, window->height() - 80);
+  QTRY_VERIFY(viewport->width() > previousWidth);
+  auto *bar = area->verticalScrollBar();
+  const auto atBottom = [&] {
+    bar->setValue(bar->maximum());
+    return bar->maximum() > bar->minimum() && aligned(clipCount - 1);
+  };
+  QTRY_VERIFY(atBottom());
+
+  const auto rowFileName = [&](int index) {
+    auto *row = scroll->getActiveWidgets().value(index);
+    return row ? QFileInfo(row->getFilePath()).fileName() : QString();
+  };
+  const auto atTop = [&] {
+    bar->setValue(bar->minimum());
+    return aligned(0) && scroll->getActiveWidgets().value(1);
+  };
+  QTRY_VERIFY(atTop());
+  QTRY_COMPARE(rowFileName(0), QStringLiteral("Clip 00.mp4"));
+  QTRY_COMPARE(rowFileName(1), QStringLiteral("Clip 01.mp4"));
+
+  auto *name = header()->findChildren<QLabel *>(QString(), Qt::FindDirectChildrenOnly).first();
+  QTest::mouseClick(header(), Qt::LeftButton, Qt::NoModifier, name->geometry().center());
+  QTRY_VERIFY(atTop());
+  QTRY_COMPARE(rowFileName(0), QStringLiteral("Clip 49.mp4"));
+  QTRY_COMPARE(rowFileName(1), QStringLiteral("Clip 48.mp4"));
 }
 
 void TestScrollManager::applyFilter_shrinksLayoutExtentAndClearRestoresIt() {
