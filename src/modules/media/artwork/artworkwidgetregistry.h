@@ -103,15 +103,30 @@ public:
   void clearArtworkTypeOverrides();
 
 private:
+  /// A pending request plus the address of its widget, recorded while the
+  /// widget was alive. Teardown cleanup matches on the address so it never has
+  /// to read the request's QPointer<ItemWidget> (which downcasts) while the
+  /// widget is being destroyed.
+  struct PendingEntry {
+    ArtworkInfo info;
+    const QObject *key = nullptr;
+  };
+
+  /// Drop every entry whose widget address is @p key. Only compares addresses:
+  /// safe to call from QObject::destroyed, after ~ItemWidget has run.
+  void removeAllEntriesForAddress(const QObject *key);
+
   mutable QMutex m_mutex;
-  QList<QPointer<ItemWidget>> m_loaded;
+  // QPointer<QObject> rather than QPointer<ItemWidget>: data() then needs no
+  // downcast, so a widget half-way through destruction can still be compared.
+  QList<QPointer<QObject>> m_loaded;
   // O(1) membership mirror of m_loaded for isLoaded()/markLoaded(): the QList is
   // kept (its QPointers allow safe iteration in blockSignalsAndClearAll) and
-  // updated in lockstep. Raw ItemWidget* keys like m_widgetToPath —
+  // updated in lockstep. Address keys like m_widgetToPath —
   // removeAllEntriesFor (destroyed handler / pool recycling) keeps both clean.
-  QSet<ItemWidget *> m_loadedSet;
-  QHash<ItemWidget *, QString> m_widgetToPath;
-  QList<ArtworkInfo> m_pending;
+  QSet<const QObject *> m_loadedSet;
+  QHash<const QObject *, QString> m_widgetToPath;
+  QList<PendingEntry> m_pending;
   QHash<QString, QString> m_typeOverrides;
 };
 
