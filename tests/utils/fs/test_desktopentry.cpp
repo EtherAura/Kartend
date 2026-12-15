@@ -24,6 +24,7 @@ private slots:
   void execProgramHandlesQuotingAndFieldCodes();
   void execProgramHandlesQuotedEscapes();
   void iconLookupPrefersLargestRaster();
+  void iconLookupFallsBackToScalable();
   void shareRootsFollowXdgEnvironment();
   void shareRootsIgnoreRelativeXdgPaths();
   void refusesImplausiblyLargeFile();
@@ -225,6 +226,23 @@ void TestDesktopEntry::iconLookupPrefersLargestRaster() {
   const QString absolute = root + QStringLiteral("/pixmaps/oldgame.png");
   QCOMPARE(DesktopEntryFile::findIcon(absolute, {}), absolute);
   QVERIFY(DesktopEntryFile::findIcon(m_dir.filePath(QStringLiteral("none.png")), {}).isEmpty());
+}
+
+void TestDesktopEntry::iconLookupFallsBackToScalable() {
+  const QTemporaryDir share;
+  QVERIFY(share.isValid());
+  const QString root = share.path();
+  writeFile(share.filePath(QStringLiteral("icons/hicolor/scalable/apps/zipped.svgz")), "x");
+  writeFile(share.filePath(QStringLiteral("pixmaps/flat.svg")), "x");
+  writeFile(share.filePath(QStringLiteral("pixmaps/both.png")), "x");
+  writeFile(share.filePath(QStringLiteral("pixmaps/both.svg")), "x");
+
+  QVERIFY(DesktopEntryFile::findIcon(QStringLiteral("zipped"), {root})
+              .endsWith(QStringLiteral("scalable/apps/zipped.svgz")));
+  QVERIFY(DesktopEntryFile::findIcon(QStringLiteral("flat"), {root})
+              .endsWith(QStringLiteral("pixmaps/flat.svg")));
+  QVERIFY(DesktopEntryFile::findIcon(QStringLiteral("both"), {root})
+              .endsWith(QStringLiteral("pixmaps/both.png")));
 }
 
 void TestDesktopEntry::shareRootsFollowXdgEnvironment() {
