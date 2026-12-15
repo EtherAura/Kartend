@@ -115,6 +115,19 @@ QVariantMap parseBody(VdfLexer &lexer, int depth) {
   constexpr int kMaxDepth = 32;
   QVariantMap map;
   if (depth > kMaxDepth) {
+    // The caller consumed the opening brace. Skip through its matching close.
+    qsizetype nesting = 1;
+    while (nesting > 0) {
+      const Token tok = lexer.next();
+      if (tok.kind == Token::End) {
+        break;
+      }
+      if (tok.kind == Token::Open) {
+        ++nesting;
+      } else if (tok.kind == Token::Close) {
+        --nesting;
+      }
+    }
     return map;
   }
   QString pendingKey;

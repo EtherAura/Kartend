@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Steam libraries listed after a very deeply nested section are now detected.
 - Installed Steam games whose titles are in square brackets now appear in Installed import.
 - Fixed blank tiles at the end of a collection after launcher imports refreshed in the background.
 - Fixed an issue that could leave artwork missing from a newly created game tile after another tile was removed.
