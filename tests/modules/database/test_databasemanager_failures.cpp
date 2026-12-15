@@ -95,6 +95,7 @@ private slots:
   void cleanup();
 
   void directoryAsDbFile_openFailsAndQueriesDegrade();
+  void directoryAsDbFile_itemMetadataFacadesDegrade();
   void unreadableDbFile_openFailsAndQueriesDegrade();
   void garbageBytesDbFile_isQuarantinedAndRecreated();
   void clearCollection_droppedTableRollsBackTransaction();
@@ -133,13 +134,70 @@ void TestDatabaseManagerFailures::directoryAsDbFile_openFailsAndQueriesDegrade()
     QVERIFY(QSqlDatabase::contains(connName));
     QVERIFY(!QSqlDatabase::database(connName, /*open=*/false).isOpen());
 
-    // Every guarded API degrades to its empty/no-op contract instead of
-    // crashing on the dead connection.
+    // The collection path/scan/migration APIs degrade to their empty/no-op
+    // contract instead of crashing on the dead connection (the item-metadata
+    // facades are covered by directoryAsDbFile_itemMetadataFacadesDegrade).
     QVERIFY(db.loadAllItemPathsForCollection(QStringLiteral("any-uuid")).isEmpty());
     QVERIFY(db.loadCollectionLastScanned(QStringLiteral("any-uuid")).isNull());
     db.migrateCollectionUuid(QStringLiteral("a"), QStringLiteral("b"));
   }
   // Teardown must still deregister the never-opened connection.
+  QVERIFY(!QSqlDatabase::contains(connName));
+}
+
+void TestDatabaseManagerFailures::directoryAsDbFile_itemMetadataFacadesDegrade() {
+  // Same directory squat as above, aimed at the item-metadata facades: their
+  // store calls fail with "database not open", so the batch and single loads
+  // hand back keyed empty stubs and the save reports failure once.
+  removeMediaDbArtifact();
+  QVERIFY(QDir().mkpath(mediaDbPath()));
+
+  m_session = std::make_unique<SessionManager>();
+  QString connName;
+  {
+    auto appCtx = makeCtxWithSession(m_session.get());
+    DatabaseManager db(&appCtx);
+    connName = db.connectionName();
+
+    QVERIFY(QSqlDatabase::contains(connName));
+    QVERIFY(!QSqlDatabase::database(connName, /*open=*/false).isOpen());
+
+    const QString uuid = QStringLiteral("dead-conn-uuid");
+    const QString p1 = QStringLiteral("/roms/dead-conn/one.zip");
+    const QString p2 = QStringLiteral("/roms/dead-conn/two.zip");
+
+    // Batch load: one stub per requested path, keyed by that path.
+    const auto batch = db.loadItemMetadataBatch(uuid, {p1, p2});
+    QCOMPARE(batch.size(), 2);
+    QVERIFY(batch.contains(p1));
+    QVERIFY(batch.contains(p2));
+    for (const QString &p : {p1, p2}) {
+      const auto &stub = batch.value(p);
+      QCOMPARE(stub.collectionUuid, uuid);
+      QCOMPARE(stub.path, p);
+      QVERIFY(stub.title.isEmpty());
+    }
+
+    // Single load: a stub keyed to the request.
+    const auto single = db.loadItemMetadata(uuid, p1);
+    QCOMPARE(single.collectionUuid, uuid);
+    QCOMPARE(single.path, p1);
+    QVERIFY(single.title.isEmpty());
+
+    // Save: drain anything queued during construction first so the spy
+    // counts only the save's own errorOccurred.
+    QCoreApplication::processEvents();
+    ItemMetadataStore::ItemMetadata row;
+    row.collectionUuid = uuid;
+    row.path = p1;
+    row.title = QStringLiteral("Never Written");
+    QSignalSpy errorSpy(&db, &DatabaseManager::errorOccurred);
+    QVERIFY(errorSpy.isValid());
+    QVERIFY(!db.saveItemMetadata(row));
+    QCOMPARE(errorSpy.count(), 1);
+    const auto reported = errorSpy.at(0).at(0).value<ErrorUtils::ErrorContext>();
+    QCOMPARE(reported.code, ErrorUtils::ErrorCode::DatabaseNotOpen);
+  }
   QVERIFY(!QSqlDatabase::contains(connName));
 }
 
