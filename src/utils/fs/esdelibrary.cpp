@@ -141,10 +141,14 @@ QList<GamelistRecord> parseGamelistFile(const QString &gamelistPath) {
     }
     QString path;
     GamelistEntry entry;
-    while (
-        !(xml.tokenType() == QXmlStreamReader::EndElement && xml.name() == QLatin1String("game")) &&
-        !xml.atEnd() && !xml.hasError()) {
+    while (!xml.atEnd() && !xml.hasError()) {
       xml.readNext();
+      if (xml.isEndElement() && xml.name() == QLatin1String("game")) {
+        if (!path.isEmpty()) {
+          records.append({path, entry});
+        }
+        break;
+      }
       if (xml.tokenType() != QXmlStreamReader::StartElement) {
         continue;
       }
@@ -182,16 +186,13 @@ QList<GamelistRecord> parseGamelistFile(const QString &gamelistPath) {
         entry.image = text;
       }
     }
-    if (!path.isEmpty()) {
-      records.append({path, entry});
-    }
   }
   return records;
 }
 
 /// Parses `<dataDir>/gamelists/<system>/gamelist.xml` into a by-relative-path
-/// map. A missing or malformed file yields an empty map: the gamelist is an
-/// OVERLAY, so its absence must not hide the games themselves.
+/// map. A malformed file keeps the records completed before the error.
+/// A missing file yields an empty overlay, so games still come from the ROM directory.
 QHash<QString, GamelistEntry> readGamelist(const QString &dataDir, const QString &systemName) {
   QHash<QString, GamelistEntry> entries;
   const QList<GamelistRecord> records = parseGamelistFile(

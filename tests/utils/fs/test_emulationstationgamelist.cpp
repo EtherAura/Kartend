@@ -92,6 +92,9 @@ private slots:
   void driveDesignatorsAreRefusedOnEveryPlatform();
   void invalidMediaEmptiesOnlyThatSlot();
   void missingOrMalformedGamelistYieldsNothing();
+  void truncatedGamelistReturnsCompletedRecords();
+  void emptyGamelistYieldsNothing_data();
+  void emptyGamelistYieldsNothing();
 
 private:
   QTemporaryDir m_dir;
@@ -396,6 +399,43 @@ void TestEmulationStationGamelist::missingOrMalformedGamelistYieldsNothing() {
   QVERIFY(EsdeLibrary::readFolderGamelist(root + QStringLiteral("/gamelist.xml"),
                                           root + QStringLiteral("/nowhere"))
               .isEmpty());
+}
+
+void TestEmulationStationGamelist::truncatedGamelistReturnsCompletedRecords() {
+  const QString root = newTree();
+  const QString gamelist = root + QStringLiteral("/gamelist.xml");
+  write(root + QStringLiteral("/First.nes"), "rom");
+  write(root + QStringLiteral("/Second.nes"), "rom");
+  write(root + QStringLiteral("/Unfinished.nes"), "rom");
+  write(gamelist,
+        QByteArrayLiteral("<gameList>"
+                          "<game><path>./First.nes</path><name>First Game</name></game>"
+                          "<game><path>./Second.nes</path><name>Second Game</name></game>"
+                          "<game><path>./Unfinished.nes</path><name>Unfinished Game</name>"));
+
+  const QList<EsdeLibrary::FolderGamelistGame> games =
+      EsdeLibrary::readFolderGamelist(gamelist, root);
+  QCOMPARE(games.size(), 2);
+  QCOMPARE(games.at(0).name, QStringLiteral("First Game"));
+  QVERIFY(sameFile(games.at(0).romPath, root + QStringLiteral("/First.nes")));
+  QCOMPARE(games.at(1).name, QStringLiteral("Second Game"));
+  QVERIFY(sameFile(games.at(1).romPath, root + QStringLiteral("/Second.nes")));
+}
+
+void TestEmulationStationGamelist::emptyGamelistYieldsNothing_data() {
+  QTest::addColumn<QByteArray>("content");
+  QTest::newRow("zero-bytes") << QByteArray();
+  QTest::newRow("empty-root") << QByteArrayLiteral("<gameList/>");
+}
+
+void TestEmulationStationGamelist::emptyGamelistYieldsNothing() {
+  QFETCH(QByteArray, content);
+
+  const QString root = newTree();
+  const QString gamelist = root + QStringLiteral("/gamelist.xml");
+  write(root + QStringLiteral("/Game.nes"), "rom");
+  write(gamelist, content);
+  QVERIFY(EsdeLibrary::readFolderGamelist(gamelist, root).isEmpty());
 }
 
 QTEST_MAIN(TestEmulationStationGamelist)

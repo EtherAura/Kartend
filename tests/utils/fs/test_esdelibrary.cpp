@@ -27,6 +27,8 @@ class TestEsdeLibrary : public QObject {
 private slots:
   void gamesComeFromTheRomDirNotTheGamelist();
   void gamelistOverlaysMetadataAndHidesGames();
+  void truncatedGamelistKeepsOnlyCompletedOverlays_data();
+  void truncatedGamelistKeepsOnlyCompletedOverlays();
   void emptySettingValueMeansTheDefault();
   void systemsSkipDirectoriesWithoutGames();
   void mediaIsKeyedOnTheRomBaseName();
@@ -131,6 +133,41 @@ void TestEsdeLibrary::gamelistOverlaysMetadataAndHidesGames() {
   // Kept verbatim: converting ES-DE's basic ISO8601 belongs to the importer,
   // not the reader.
   QCOMPARE(game.releaseDate, QStringLiteral("19910623T000000"));
+}
+
+void TestEsdeLibrary::truncatedGamelistKeepsOnlyCompletedOverlays_data() {
+  QTest::addColumn<QByteArray>("gamelist");
+  QTest::addColumn<QString>("expectedTitle");
+
+  const QByteArray completed =
+      QByteArrayLiteral("<gameList><game><path>./Quest.sfc</path><name>The Quest</name>"
+                        "<hidden>false</hidden></game>");
+  QTest::newRow("unfinished-hidden-duplicate")
+      << completed + QByteArrayLiteral("<game><path>./Quest.sfc</path><hidden>true</hidden>")
+      << QStringLiteral("The Quest");
+  QTest::newRow("unfinished-first-record")
+      << QByteArrayLiteral("<gameList><game><path>./Quest.sfc</path><name>Unfinished Name</name>")
+      << QStringLiteral("Quest");
+  QTest::newRow("missing-outer-close") << completed << QStringLiteral("The Quest");
+}
+
+void TestEsdeLibrary::truncatedGamelistKeepsOnlyCompletedOverlays() {
+  QFETCH(QByteArray, gamelist);
+  QFETCH(QString, expectedTitle);
+
+  const QString dataDir = newTree();
+  const QString romDir = dataDir + QStringLiteral("/ROMs");
+  const QString romPath = romDir + QStringLiteral("/snes/Quest.sfc");
+  write(romPath, "rom");
+  write(dataDir + QStringLiteral("/gamelists/snes/gamelist.xml"), gamelist);
+
+  const QList<EsdeLibrary::System> systems = EsdeLibrary::systems(romDir);
+  QCOMPARE(systems.size(), 1);
+  const QList<EsdeLibrary::Game> games =
+      EsdeLibrary::games(systems.at(0), dataDir, EsdeLibrary::mediaDirectory(dataDir));
+  QCOMPARE(games.size(), 1);
+  QCOMPARE(games.at(0).romPath, romPath);
+  QCOMPARE(games.at(0).title, expectedTitle);
 }
 
 void TestEsdeLibrary::emptySettingValueMeansTheDefault() {
