@@ -59,20 +59,21 @@ void bindPlaylistItemRow(QSqlQuery &q, const QString &playlistId, int position,
 
 /// Load one `playlists` row by id. Returns a default-constructed row (empty
 /// id) when the playlist is unknown or the read fails.
-[[nodiscard]] PlaylistRow loadPlaylistRow(QSqlDatabase &db, const QString &id);
+[[nodiscard]] PlaylistRow loadPlaylistRow(const QSqlDatabase &db, const QString &id);
 
 /// DB half of PlaylistManager::exportToJson: validates, loads the playlist
 /// row, and feeds PlaylistSerializer::exportJson. @p items is supplied by the
 /// caller (PlaylistManager::loadItems) so this TU doesn't duplicate the item
 /// loader. Returns the count of items written on success.
-[[nodiscard]] ErrorUtils::Result<int> exportToJson(QSqlDatabase &db, const QString &playlistId,
+[[nodiscard]] ErrorUtils::Result<int> exportToJson(const QSqlDatabase &db,
+                                                   const QString &playlistId,
                                                    const QString &outPath,
                                                    const QList<PlaylistItemRef> &items);
 
 /// DB half of PlaylistManager::exportToM3U: validates and feeds
 /// PlaylistSerializer::exportM3U. Returns the count of items written on
 /// success.
-[[nodiscard]] ErrorUtils::Result<int> exportToM3U(QSqlDatabase &db, const QString &playlistId,
+[[nodiscard]] ErrorUtils::Result<int> exportToM3U(const QSqlDatabase &db, const QString &playlistId,
                                                   const QString &outPath,
                                                   const QList<PlaylistItemRef> &items);
 
