@@ -685,20 +685,13 @@ QString PlaylistManager::ensureFavoritesPlaylist(const QString &defaultName) {
 ErrorUtils::Result<int> PlaylistManager::exportToJson(const QString &playlistId,
                                                       const QString &outPath) const {
   assertOwnerThread();
-  // const_cast: PlaylistIo takes a non-const QSqlDatabase& because Qt's
-  // QSqlQuery constructor wants a mutable reference, but the operation is
-  // logically a read. Items are loaded eagerly — harmless on the validation
-  // failure paths (loadItems returns empty without logging when the db is
-  // closed or the id is empty).
-  return PlaylistIo::exportToJson(const_cast<QSqlDatabase &>(m_db), playlistId, outPath,
-                                  loadItems(playlistId));
+  return PlaylistIo::exportToJson(m_db, playlistId, outPath, loadItems(playlistId));
 }
 
 ErrorUtils::Result<int> PlaylistManager::exportToM3U(const QString &playlistId,
                                                      const QString &outPath) const {
   assertOwnerThread();
-  return PlaylistIo::exportToM3U(const_cast<QSqlDatabase &>(m_db), playlistId, outPath,
-                                 loadItems(playlistId));
+  return PlaylistIo::exportToM3U(m_db, playlistId, outPath, loadItems(playlistId));
 }
 
 ErrorUtils::Result<QString> PlaylistManager::importFromJson(const QString &inPath,

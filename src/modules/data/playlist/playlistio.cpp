@@ -67,7 +67,7 @@ void bindPlaylistItemRow(QSqlQuery &q, const QString &playlistId, int position,
   q.bindValue(4, addedAt);
 }
 
-PlaylistRow loadPlaylistRow(QSqlDatabase &db, const QString &id) {
+PlaylistRow loadPlaylistRow(const QSqlDatabase &db, const QString &id) {
   PlaylistRow row;
   QSqlQuery q(db);
   q.prepare("SELECT id, name, icon, parent_collection_uuid, reserved_kind, "
@@ -87,7 +87,7 @@ PlaylistRow loadPlaylistRow(QSqlDatabase &db, const QString &id) {
   return row;
 }
 
-ErrorUtils::Result<int> exportToJson(QSqlDatabase &db, const QString &playlistId,
+ErrorUtils::Result<int> exportToJson(const QSqlDatabase &db, const QString &playlistId,
                                      const QString &outPath, const QList<PlaylistItemRef> &items) {
   if (!db.isOpen()) {
     return ErrorContext::error(ErrorCode::DatabaseNotOpen, "Database not open",
@@ -107,7 +107,7 @@ ErrorUtils::Result<int> exportToJson(QSqlDatabase &db, const QString &playlistId
   return PlaylistSerializer::exportJson(row, items, outPath);
 }
 
-ErrorUtils::Result<int> exportToM3U(QSqlDatabase &db, const QString &playlistId,
+ErrorUtils::Result<int> exportToM3U(const QSqlDatabase &db, const QString &playlistId,
                                     const QString &outPath, const QList<PlaylistItemRef> &items) {
   if (!db.isOpen()) {
     return ErrorContext::error(ErrorCode::DatabaseNotOpen, "Database not open",
