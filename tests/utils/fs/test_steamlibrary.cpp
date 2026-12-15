@@ -17,6 +17,10 @@ private slots:
   void vdfParsesStringsAndNesting();
   void vdfHandlesEscapesCommentsConditionals();
   void vdfDistinguishesQuotedDataFromBareConditionals();
+  void vdfResumesAfterOverDepthSection_data();
+  void vdfResumesAfterOverDepthSection();
+  void vdfParsesAtDepthLimit();
+  void vdfPreservesEarlierFieldsAtOverDepthEof();
   void installedGameWithBracketedName();
   void runtimeToolFilter();
   void libraryFoldersIncludesSecondaryDrives();
@@ -123,6 +127,67 @@ void TestSteamLibrary::vdfDistinguishesQuotedDataFromBareConditionals() {
   QVERIFY(doc.contains("empty"));
   QVERIFY(doc.value("empty").toString().isEmpty());
   QVERIFY(!doc.contains("missing"));
+}
+
+void TestSteamLibrary::vdfResumesAfterOverDepthSection_data() {
+  QTest::addColumn<QString>("skippedFields");
+  QTest::newRow("balanced") << QStringLiteral("skipped ignored\n");
+  QTest::newRow("quoted-and-comment-braces")
+      << QStringLiteral("skipped \"contains { and }}\"\n// comment containing { and }}\n");
+}
+
+void TestSteamLibrary::vdfResumesAfterOverDepthSection() {
+  QFETCH(QString, skippedFields);
+  // The libraryfolders and 0 maps already account for two levels.
+  constexpr int kNestedLevels = 30;
+  constexpr int kSkippedLevels = 2048;
+  QString vdf = QStringLiteral(R"("libraryfolders" { "0" { )");
+  vdf += QStringLiteral("nested { ").repeated(kNestedLevels);
+  vdf += QStringLiteral("rejected { ") + skippedFields;
+  vdf += QStringLiteral("deeper { ").repeated(kSkippedLevels);
+  vdf += QStringLiteral("hidden value ");
+  vdf += QString(kSkippedLevels, QLatin1Char('}'));
+  vdf += QStringLiteral(" alsoSkipped value } retained yes ");
+  vdf += QString(kNestedLevels, QLatin1Char('}'));
+  vdf += QStringLiteral(R"(} "1" { "path" "/mnt/drive2/SteamLibrary" } })");
+
+  const QVariantMap doc = SteamLibrary::parseVdf(vdf);
+  const QVariantMap folders = doc.value("libraryfolders").toMap();
+  const QVariantMap secondary = folders.value("1").toMap();
+  QCOMPARE(secondary.value("path").toString(), QStringLiteral("/mnt/drive2/SteamLibrary"));
+
+  QVariantMap primary{{"rejected", QVariantMap{}}, {"retained", QStringLiteral("yes")}};
+  for (int i = 0; i < kNestedLevels; ++i) {
+    primary = QVariantMap{{"nested", primary}};
+  }
+  const QVariantMap expectedSecondary{{"path", QStringLiteral("/mnt/drive2/SteamLibrary")}};
+  const QVariantMap expectedFolders{{"0", primary}, {"1", expectedSecondary}};
+  const QVariantMap expectedDoc{{"libraryfolders", expectedFolders}};
+  QCOMPARE(doc, expectedDoc);
+}
+
+void TestSteamLibrary::vdfParsesAtDepthLimit() {
+  constexpr int kDepthLimit = 32;
+  const QString vdf = QStringLiteral("nested { ").repeated(kDepthLimit) +
+                      QStringLiteral("key value") + QString(kDepthLimit, QLatin1Char('}'));
+  QVariantMap node = SteamLibrary::parseVdf(vdf);
+  for (int i = 0; i < kDepthLimit; ++i) {
+    node = node.value("nested").toMap();
+  }
+  QCOMPARE(node.value("key").toString(), QStringLiteral("value"));
+}
+
+void TestSteamLibrary::vdfPreservesEarlierFieldsAtOverDepthEof() {
+  constexpr int kDepthLimit = 32;
+  const QString vdf = QStringLiteral("nested { ").repeated(kDepthLimit) +
+                      QStringLiteral("retained \"before\nEOF\" rejected { child { hidden \"");
+  QVariantMap node = SteamLibrary::parseVdf(vdf);
+  for (int i = 0; i < kDepthLimit; ++i) {
+    node = node.value("nested").toMap();
+  }
+  const QVariantMap expected{{"retained", QStringLiteral("before\nEOF")},
+                             {"rejected", QVariantMap{}}};
+  QCOMPARE(node, expected);
 }
 
 void TestSteamLibrary::installedGameWithBracketedName() {
