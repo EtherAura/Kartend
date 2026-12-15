@@ -27,6 +27,8 @@ class TestEsdeLibrary : public QObject {
 private slots:
   void gamesComeFromTheRomDirNotTheGamelist();
   void gamelistOverlaysMetadataAndHidesGames();
+  void gamelistIgnoresAbsentEmptyAndStalePaths();
+  void lastGamelistDuplicateDeterminesVisibilityAndMetadata();
   void truncatedGamelistKeepsOnlyCompletedOverlays_data();
   void truncatedGamelistKeepsOnlyCompletedOverlays();
   void emptySettingValueMeansTheDefault();
@@ -133,6 +135,70 @@ void TestEsdeLibrary::gamelistOverlaysMetadataAndHidesGames() {
   // Kept verbatim: converting ES-DE's basic ISO8601 belongs to the importer,
   // not the reader.
   QCOMPARE(game.releaseDate, QStringLiteral("19910623T000000"));
+}
+
+void TestEsdeLibrary::gamelistIgnoresAbsentEmptyAndStalePaths() {
+  const QString dataDir = newTree();
+  const QString romDir = dataDir + QStringLiteral("/ROMs");
+  const QString romPath = romDir + QStringLiteral("/snes/Quest.sfc");
+  write(romPath, "rom");
+  write(
+      dataDir + QStringLiteral("/gamelists/snes/gamelist.xml"),
+      QByteArrayLiteral("<gameList>\n"
+                        "<game><path>./Quest.sfc</path><name>The Quest</name>"
+                        "<desc>Top-level adventure</desc></game>\n"
+                        "<game><name>Absent Path</name></game>\n"
+                        "<game><path></path><name>Empty Path</name></game>\n"
+                        "<game><path>./Missing.sfc</path><name>Missing ROM</name></game>\n"
+                        "<game><path>./MissingDir/Quest.sfc</path><name>Missing Subdirectory</name>"
+                        "<desc>Stale adventure</desc></game>\n"
+                        "</gameList>\n"));
+
+  const QList<EsdeLibrary::System> systems = EsdeLibrary::systems(romDir);
+  QCOMPARE(systems.size(), 1);
+  const QList<EsdeLibrary::Game> games =
+      EsdeLibrary::games(systems.at(0), dataDir, EsdeLibrary::mediaDirectory(dataDir));
+  for (const EsdeLibrary::Game &game : games) {
+    QVERIFY(game.title != QStringLiteral("Absent Path"));
+    QVERIFY(game.title != QStringLiteral("Empty Path"));
+    QVERIFY(game.title != QStringLiteral("Missing ROM"));
+    QVERIFY(game.title != QStringLiteral("Missing Subdirectory"));
+  }
+  QCOMPARE(games.size(), 1);
+  QCOMPARE(games.at(0).romPath, romPath);
+  QCOMPARE(games.at(0).title, QStringLiteral("The Quest"));
+  QCOMPARE(games.at(0).description, QStringLiteral("Top-level adventure"));
+}
+
+void TestEsdeLibrary::lastGamelistDuplicateDeterminesVisibilityAndMetadata() {
+  const QString dataDir = newTree();
+  const QString romDir = dataDir + QStringLiteral("/ROMs");
+  const QString questPath = romDir + QStringLiteral("/snes/Quest.sfc");
+  write(questPath, "rom");
+  write(romDir + QStringLiteral("/snes/Secret.sfc"), "rom");
+  write(dataDir + QStringLiteral("/gamelists/snes/gamelist.xml"),
+        QByteArrayLiteral("<gameList>\n"
+                          "<game><path>Quest.sfc</path><name>Old Quest</name>"
+                          "<desc>Old adventure</desc><developer>Old Studio</developer>"
+                          "<hidden>true</hidden></game>\n"
+                          "<game><path>./Quest.sfc</path><name>New Quest</name>"
+                          "<desc>New adventure</desc><hidden>false</hidden></game>\n"
+                          "<game><path>./Secret.sfc</path><name>Public Secret</name>"
+                          "<hidden>false</hidden></game>\n"
+                          "<game><path>Secret.sfc</path><name>Hidden Secret</name>"
+                          "<hidden>true</hidden></game>\n"
+                          "</gameList>\n"));
+
+  const QList<EsdeLibrary::System> systems = EsdeLibrary::systems(romDir);
+  QCOMPARE(systems.size(), 1);
+  QCOMPARE(systems.at(0).gameCount, 2);
+  const QList<EsdeLibrary::Game> games =
+      EsdeLibrary::games(systems.at(0), dataDir, EsdeLibrary::mediaDirectory(dataDir));
+  QCOMPARE(games.size(), 1);
+  QCOMPARE(games.at(0).romPath, questPath);
+  QCOMPARE(games.at(0).title, QStringLiteral("New Quest"));
+  QCOMPARE(games.at(0).description, QStringLiteral("New adventure"));
+  QVERIFY(games.at(0).developer.isEmpty());
 }
 
 void TestEsdeLibrary::truncatedGamelistKeepsOnlyCompletedOverlays_data() {
