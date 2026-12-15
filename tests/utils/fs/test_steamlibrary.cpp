@@ -24,6 +24,7 @@ private slots:
   void installedGameWithBracketedName();
   void runtimeToolFilter();
   void libraryFoldersIncludesSecondaryDrives();
+  void libraryFoldersKeepsFirstLegacyRootSpelling();
   void installedGamesAcrossLibraries();
   void artworkBothLayouts();
   void artworkRequiresRegularFiles();
@@ -217,6 +218,46 @@ void TestSteamLibrary::libraryFoldersIncludesSecondaryDrives() {
   QCOMPARE(roots.size(), 2);
   QVERIFY(roots.contains(steamRoot()));
   QVERIFY(roots.contains(secondLibrary()));
+}
+
+void TestSteamLibrary::libraryFoldersKeepsFirstLegacyRootSpelling() {
+  QTemporaryDir fixture;
+  QVERIFY(fixture.isValid());
+  const QString root = fixture.filePath(QStringLiteral("steam"));
+  const QString library = fixture.filePath(QStringLiteral("Steam Library A"));
+  const QString legacyPath = fixture.filePath(QStringLiteral("./Steam Library A"));
+  const QString fileRoot = fixture.filePath(QStringLiteral("file-root"));
+  const QString fileSteamapps = fileRoot + QStringLiteral("/steamapps");
+  QVERIFY(QDir().mkpath(root + QStringLiteral("/steamapps")));
+  QVERIFY(QDir().mkpath(library + QStringLiteral("/steamapps")));
+  writeFile(fileSteamapps, "x");
+  QVERIFY(QFileInfo(fileSteamapps).isFile());
+
+  QString entries = QStringLiteral("\"LibraryFolders\"\n{\n"
+                                   "  \"1\" \"%1\"\n"
+                                   "  \"3\" { \"label\" \"Missing path\" }\n"
+                                   "  \"4\" { \"path\" \"%2\" }\n")
+                        .arg(legacyPath, fileRoot);
+#ifdef Q_OS_UNIX
+  // QFile::link creates Windows shortcuts instead of filesystem symlinks there.
+  const QString alias = fixture.filePath(QStringLiteral("library-alias"));
+  QVERIFY(QFile::link(library, alias));
+  QVERIFY(QDir(alias + QStringLiteral("/steamapps")).exists());
+
+  const QString danglingRoot = fixture.filePath(QStringLiteral("dangling-root"));
+  const QString danglingSteamapps = danglingRoot + QStringLiteral("/steamapps");
+  QVERIFY(QDir().mkpath(danglingRoot));
+  QVERIFY(QFile::link(fixture.filePath(QStringLiteral("missing")), danglingSteamapps));
+  QVERIFY(QFileInfo(danglingSteamapps).isSymLink());
+  QVERIFY(!QFileInfo::exists(danglingSteamapps));
+  entries += QStringLiteral("  \"2\" { \"path\" \"%1\" }\n"
+                            "  \"5\" { \"path\" \"%2\" }\n")
+                 .arg(alias, danglingRoot);
+#endif
+  writeFile(root + QStringLiteral("/steamapps/libraryfolders.vdf"),
+            (entries + QStringLiteral("}\n")).toUtf8());
+  const QStringList expected{root, legacyPath};
+  QCOMPARE(SteamLibrary::libraryFolders(root), expected);
 }
 
 void TestSteamLibrary::installedGamesAcrossLibraries() {
