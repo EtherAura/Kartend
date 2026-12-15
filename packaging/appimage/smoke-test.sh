@@ -20,7 +20,9 @@
 #   3. The start used the AppImage's own Qt plugins: the offscreen platform
 #      and the SQLite driver were loaded from inside it, nothing was loaded
 #      from a Qt on this system, and a QT_PLUGIN_PATH pointing elsewhere is
-#      ignored.
+#      ignored. That start must also run as the process kartend
+#      (/proc/<pid>/comm), not as AppRun.wrapped; offscreen-owner.py (Python 3,
+#      standard library) starts it and checks that.
 #   4. With --probe: the probe that build-appimage.sh writes next to the
 #      AppImage is run inside the unpacked AppImage, against its Qt. It
 #      creates a SQLite database, asks Qt for a working TLS backend, checks
@@ -306,7 +308,7 @@ if ((CHECK_EXTRACT_CACHE_GIVEN)); then
   exit 1
 fi
 
-for tool in ldd find timeout grep; do
+for tool in ldd find timeout grep python3; do
   command -v "$tool" >/dev/null 2>&1 || die "'$tool' is not installed"
 done
 
@@ -468,12 +470,37 @@ check_plugins() {
   fi
 }
 
-if run_unpacked "$WORK/offscreen.log" QT_QPA_PLATFORM=offscreen; then
-  check_plugins "$WORK/offscreen.log" "headless start (offscreen)" libqoffscreen.so libqsqlite.so
-else
-  show_log "$WORK/offscreen.log"
-  fail "headless start of the unpacked app ended with an error"
-fi
+# The offscreen start runs under offscreen-owner.py: it starts AppRun in a
+# session of its own, waits for Qt's line that the offscreen plugin loaded,
+# and fails unless the process AppRun left running is named kartend
+# (/proc/<pid>/comm) and runs the AppImage's own usr/bin/kartend. On a
+# timeout or an interrupt it ends the whole launch.
+offscreen_status=0
+"${app_env[@]}" QT_DEBUG_PLUGINS=1 "QT_PLUGIN_PATH=$WORK/foreign-plugins" \
+  "KARTEND_SMOKE_TEST_EXIT_MS=$RUN_MS" QT_QPA_PLATFORM=offscreen \
+  python3 -I "$HERE/offscreen-owner.py" --log "$WORK/offscreen.log" --timeout 180 \
+  --expect-comm kartend --expect-exe "$ROOT/usr/bin/kartend" -- "$ROOT/AppRun" || offscreen_status=$?
+case "$offscreen_status" in
+  0)
+    pass "headless start (offscreen): the app ran as the process kartend and exited with status 0"
+    check_plugins "$WORK/offscreen.log" "headless start (offscreen)" libqoffscreen.so libqsqlite.so
+    ;;
+  3)
+    show_log "$WORK/offscreen.log"
+    fail "headless start (offscreen): the app does not run as the process kartend (see above)"
+    ;;
+  124)
+    show_log "$WORK/offscreen.log"
+    fail "headless start (offscreen): the app did not end within 180 s"
+    ;;
+  143)
+    fail "headless start (offscreen): interrupted"
+    ;;
+  *)
+    show_log "$WORK/offscreen.log"
+    fail "headless start of the unpacked app ended with exit status $offscreen_status"
+    ;;
+esac
 
 # --- 4. the probe ------------------------------------------------------------------
 if [ -n "$PROBE" ]; then

@@ -34,6 +34,14 @@ the XDG desktop portal theme lands at usr/plugins/platformthemes, a plugin the
 selected Qt lacks stops the staging instead of being taken from a host Qt, and
 the post-bundling check notices a lost one.
 
+TestOffscreenOwner runs packaging/appimage/offscreen-owner.py, which
+smoke-test.sh uses for its offscreen start, on private fixtures (a tiny ELF
+that prints Qt's offscreen-plugin line, sleeps and exits, under names such as
+kartend, AppRun.wrapped or one with a newline; launchers that exec it or not):
+the name check compares the whole comm record, readiness does not depend on
+the caller's QT_MESSAGE_PATTERN, and on early exit, normal exit, timeout and
+interrupt the owner ends the whole launch and leaves no process running.
+
 No AppImage is built, mounted or run here.
 
 stdlib unittest — pytest is not available in CI. Run directly
@@ -42,6 +50,7 @@ stdlib unittest — pytest is not available in CI. Run directly
 """
 from __future__ import annotations
 
+import importlib.util
 import os
 import pathlib
 import platform
@@ -123,6 +132,40 @@ def tiny_elf() -> bytes:
         + bytes.fromhex("0f05")  # syscall
         + bytes.fromhex("b822000000" "0f05" "ebf7")  # mov eax, 34 (pause); syscall; jmp back
         + READY
+    )
+    header_size, phdr_size = 64, 56
+    total = header_size + phdr_size + len(code)
+    ident = b"\x7fELF\x02\x01\x01" + b"\x00" * 9
+    header = struct.pack(
+        "<16sHHIQQQIHHHHHH",
+        ident, 2, 0x3E, 1, base + header_size + phdr_size, header_size, 0, 0,
+        header_size, phdr_size, 1, 0, 0, 0,
+    )
+    phdr = struct.pack("<IIQQQQQQ", 1, 5, 0, base, base, total, total, 0x1000)
+    return header + phdr + code
+
+
+def sleeper_elf(message: bytes, seconds: int, status: int = 0) -> bytes:
+    """A static x86_64 executable that writes message to stdout, sleeps `seconds`, then exits with `status`.
+
+    SIGTERM and SIGINT keep their default action (end it) unless the caller ignored them.
+    """
+    base = 0x400000
+    code = (
+        bytes.fromhex("b801000000")  # 0: mov eax, 1 (write)
+        + bytes.fromhex("bf01000000")  # 5: mov edi, 1 (stdout)
+        + bytes.fromhex("488d3533000000")  # 10: lea rsi, [rip + 51] (the message, at 68)
+        + bytes.fromhex("ba") + struct.pack("<I", len(message))  # 17: mov edx, len(message)
+        + bytes.fromhex("0f05")  # 22: syscall
+        + bytes.fromhex("b823000000")  # 24: mov eax, 35 (nanosleep)
+        + bytes.fromhex("488d3d10000000")  # 29: lea rdi, [rip + 16] (the timespec, at 52)
+        + bytes.fromhex("31f6")  # 36: xor esi, esi
+        + bytes.fromhex("0f05")  # 38: syscall
+        + bytes.fromhex("b83c000000")  # 40: mov eax, 60 (exit)
+        + bytes.fromhex("bf") + struct.pack("<I", status)  # 45: mov edi, status
+        + bytes.fromhex("0f05")  # 50: syscall
+        + struct.pack("<qq", seconds, 0)  # 52: struct timespec
+        + message  # 68
     )
     header_size, phdr_size = 64, 56
     total = header_size + phdr_size + len(code)
@@ -423,6 +466,314 @@ class TestAppImageLauncherProcess(unittest.TestCase):
         self.assertLess(handoff, checks)
         self.assertEqual(text.count("apprun-handoff.py"), 2)  # the call and its comment
         self.assertIn(f"grep -qxF '{NEW_EXEC}' \"$APPDIR/AppRun\"", text)
+
+
+OWNER =APPIMAGE_DIR / "offscreen-owner.py"
+SMOKE_TEST = APPIMAGE_DIR / "smoke-test.sh"
+SMOKE_CONTAINER = APPIMAGE_DIR / "smoke-test-in-container.sh"
+QT_BODY = b'"/opt/kartend/usr/plugins/platforms/libqoffscreen.so" loaded library'
+# Qt's line for the loaded offscreen plugin, in its default message pattern and as the bare message.
+QT_READY_LINE = b"qt.core.library: " + QT_BODY + b"\n"
+QT_BODY_LINE = QT_BODY + b"\n"
+# A payload that formats the readiness line with QT_MESSAGE_PATTERN as Qt does (enough of it for this test).
+PATTERN_PAYLOAD = f"""#!{sys.executable} -I
+import os, sys, time
+pattern = os.environ.get("QT_MESSAGE_PATTERN", "%{{if-category}}%{{category}}: %{{endif}}%{{message}}")
+for field, value in (("%{{if-category}}", ""), ("%{{endif}}", ""), ("%{{category}}", "qt.core.library"),
+                     ("%{{type}}", "debug"), ("%{{function}}", "")):
+    pattern = pattern.replace(field, value)
+if os.environ.get("QT_LOGGING_RULES"):  # stands for rules that silence the plugin loader
+    pattern = "(filtered)"
+sys.stdout.write(pattern.replace("%{{message}}", {QT_BODY.decode()!r}) + "\\n")
+sys.stdout.flush()
+time.sleep(1)
+"""
+NON_EXEC_APPRUN = """#!/usr/bin/env bash
+this_dir="$(readlink -f "$(dirname "$0")")"
+{trap}"$this_dir/usr/bin/kartend" "$@"
+"""
+STRAGGLER_APPRUN = """#!/usr/bin/env bash
+this_dir="$(readlink -f "$(dirname "$0")")"
+( sleep 2; exec "$this_dir/usr/bin/kartend" ) &
+exit 0
+"""
+
+
+def load_owner():
+    spec = importlib.util.spec_from_file_location("offscreen_owner", OWNER)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def processes_under(root: str) -> list[str]:
+    """Live processes whose executable or command line lies under root (zombies have neither)."""
+    found = []
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            exe = os.readlink(f"/proc/{entry}/exe")
+        except OSError:
+            exe = ""
+        try:
+            with open(f"/proc/{entry}/cmdline", "rb") as handle:
+                cmdline = handle.read()
+        except OSError:
+            cmdline = b""
+        if exe.startswith(root) or root.encode() in cmdline:
+            found.append(f"{entry}: {exe or cmdline!r}")
+    return found
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "reads /proc; Linux only")
+@unittest.skipUnless(platform.machine() == "x86_64", "the fixture ELF is x86_64, like the AppImage")
+class TestOffscreenOwner(unittest.TestCase):
+    """packaging/appimage/offscreen-owner.py, which smoke-test.sh runs for its offscreen start.
+
+    Every launched process is a private fixture under a temporary directory;
+    after each run no process of it may be left.
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="kartend-owner-")
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = pathlib.Path(self._tmp.name).resolve()
+        self.runs = 0
+
+    def assert_nothing_left(self) -> None:
+        self.assertEqual(processes_under(str(self.tmp)), [], "a process of the launch is still running")
+
+    def payload(self, name: str, data: bytes | str) -> pathlib.Path:
+        path = self.tmp / name
+        if isinstance(data, str):
+            path.write_text(data, encoding="utf-8")
+        else:
+            path.write_bytes(data)
+        path.chmod(0o755)
+        return path
+
+    def appdir(self, payload: bytes | str, apprun: str = GENERATED_APPRUN, handoff: bool = True) -> pathlib.Path:
+        """An AppDir as build-appimage.sh leaves it; with handoff, AppRun rewritten by apprun-handoff.py."""
+        appdir = self.tmp / "AppDir"
+        (appdir / "usr" / "bin").mkdir(parents=True)
+        (appdir / "apprun-hooks").mkdir()
+        self.payload("AppDir/usr/bin/kartend", payload)
+        os.symlink("usr/bin/kartend", appdir / "AppRun.wrapped")
+        (appdir / "apprun-hooks" / HOOK_NAME).write_text(builder_hook_text(), encoding="utf-8")
+        (appdir / "AppRun").write_text(apprun, encoding="utf-8")
+        (appdir / "AppRun").chmod(0o755)
+        if handoff:
+            result = subprocess.run(
+                [sys.executable, "-I", str(HANDOFF), str(appdir)],
+                capture_output=True, text=True, check=False, timeout=DEADLINE,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+        return appdir
+
+    def owner_argv(self, command: pathlib.Path, timeout: float, expect_exe, grace: float) -> tuple[list[str], pathlib.Path]:
+        self.runs += 1
+        log = self.tmp / f"launch-{self.runs}.log"
+        argv = [sys.executable, "-I", str(OWNER), "--log", str(log), "--timeout", str(timeout),
+                "--expect-comm", "kartend", "--grace", str(grace)]
+        if expect_exe is not None:
+            argv += ["--expect-exe", str(expect_exe)]
+        return [*argv, "--", str(command), "an argument"], log
+
+    def owner(self, command: pathlib.Path, timeout: float = DEADLINE, expect_exe=None, grace: float = 1.0,
+              env: dict | None = None) -> tuple[subprocess.CompletedProcess, bytes]:
+        argv, log = self.owner_argv(command, timeout, expect_exe, grace)
+        result = subprocess.run(argv, env=env, capture_output=True, text=True, check=False,
+                                timeout=timeout + grace + 30)
+        self.assert_nothing_left()
+        return result, log.read_bytes() if log.exists() else b""
+
+    # -- the healthy start and the readiness signal (fault A) --------------------------------
+
+    def test_healthy_launch_through_the_changed_launcher_passes(self) -> None:
+        appdir = self.appdir(sleeper_elf(QT_READY_LINE, 1))
+        result, log = self.owner(appdir / "AppRun", expect_exe=appdir / "usr" / "bin" / "kartend")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(QT_READY_LINE, log)
+        self.assertIn("ready; it runs", result.stderr)
+        self.assertIn("under the name b'kartend\\n'", result.stderr)
+
+    def test_caller_message_pattern_does_not_hide_readiness(self) -> None:
+        appdir = self.appdir(PATTERN_PAYLOAD)
+        # The fixture really follows the caller's pattern: started directly, it hides Qt's message.
+        direct = subprocess.run([str(appdir / "usr" / "bin" / "kartend")], capture_output=True, check=False,
+                                timeout=DEADLINE, env={**os.environ, "QT_MESSAGE_PATTERN": "[%{type}]"})
+        self.assertEqual(direct.stdout, b"[debug]\n")
+        for pattern in ("%{message}", "[%{type}] %{function}", ""):
+            with self.subTest(QT_MESSAGE_PATTERN=pattern):
+                result, log = self.owner(appdir / "AppRun", env={**os.environ, "QT_MESSAGE_PATTERN": pattern})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(QT_READY_LINE, log)
+        with self.subTest(QT_LOGGING_RULES="qt.*=false"):
+            result, log = self.owner(appdir / "AppRun", env={**os.environ, "QT_LOGGING_RULES": "qt.*=false"})
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_bare_message_body_counts_as_ready(self) -> None:
+        other_order = b'loaded library "/opt/kartend/usr/plugins/platforms/libqoffscreen.so"\n'
+        for line in (QT_BODY_LINE, other_order):
+            with self.subTest(line=line):
+                directory = pathlib.Path(tempfile.mkdtemp(dir=self.tmp))
+                path = directory / "kartend"
+                path.write_bytes(sleeper_elf(line, 1))
+                path.chmod(0o755)
+                result, _ = self.owner(path, expect_exe=path)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_other_lines_do_not_count_as_ready(self) -> None:
+        for line in (b'"/opt/k/usr/plugins/platforms/libqxcb.so" loaded library\n',
+                     b'"/opt/k/libqoffscreen.so" cannot load: missing\n', b"libqoffscreen.so loaded library"):
+            with self.subTest(line=line):
+                directory = pathlib.Path(tempfile.mkdtemp(dir=self.tmp))
+                path = directory / "kartend"
+                path.write_bytes(sleeper_elf(line, 0))
+                path.chmod(0o755)
+                result, _ = self.owner(path)
+                self.assertEqual(result.returncode, 4, result.stderr)
+
+    # -- the name check (fault B and the old name) ------------------------------------
+
+    def test_old_launcher_name_fails(self) -> None:
+        appdir = self.appdir(sleeper_elf(QT_READY_LINE, 30), handoff=False)
+        result, _ = self.owner(appdir / "AppRun", expect_exe=appdir / "usr" / "bin" / "kartend")
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn("b'AppRun.wrapped\\n'", result.stderr)
+
+    def test_name_must_match_the_whole_comm_record(self) -> None:
+        elf = sleeper_elf(QT_READY_LINE, 1)
+        for name in ("kartend\nother", "kartend2", "xkartend", "kartend "):
+            with self.subTest(name=name):
+                result, _ = self.owner(self.payload(name, elf))
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertIn(repr((name + "\n").encode()), result.stderr)
+        result, _ = self.owner(self.payload("kartend", elf))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_other_executable_fails(self) -> None:
+        other = self.payload("other", b"")
+        result, _ = self.owner(self.payload("kartend", sleeper_elf(QT_READY_LINE, 30)), expect_exe=other)
+        self.assertEqual(result.returncode, 3, result.stderr)
+
+    def test_unobservable_process_fails(self) -> None:
+        owner = load_owner()
+        process = subprocess.Popen([str(self.payload("kartend", sleeper_elf(b"", 0)))])
+        try:
+            os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)  # exited, not reaped
+            ok, message = owner.observe(process.pid, b"kartend", None)
+        finally:
+            process.wait(timeout=DEADLINE)
+        self.assertFalse(ok)
+        self.assertIn("could not be observed", message)
+
+    # -- ownership of the launch: early exit, normal exit, timeout, interrupt (fault C) ----------
+
+    def test_early_exit_status_is_propagated(self) -> None:
+        result, _ = self.owner(self.payload("kartend", sleeper_elf(b"", 0, status=7)))
+        self.assertEqual(result.returncode, 7, result.stderr)
+
+    def test_exit_without_readiness_fails(self) -> None:
+        result, _ = self.owner(self.payload("kartend", sleeper_elf(b"started\n", 0)))
+        self.assertEqual(result.returncode, 4, result.stderr)
+        self.assertIn("without the line", result.stderr)
+
+    def test_leader_exit_ends_what_it_left_in_its_group(self) -> None:
+        appdir = self.appdir(sleeper_elf(QT_READY_LINE, 30), apprun=STRAGGLER_APPRUN, handoff=False)
+        result, _ = self.owner(appdir / "AppRun")
+        self.assertEqual(result.returncode, 4, result.stderr)
+        self.assertIn("left in its group", result.stderr)
+
+    def test_timeout_ends_the_launch(self) -> None:
+        for message in (QT_READY_LINE, b""):
+            with self.subTest(ready=bool(message)):
+                result, log = self.owner(self.payload_in_dir(message), timeout=1.5)
+                self.assertEqual(result.returncode, 124, result.stderr)
+                self.assertIn(message, log)
+
+    def payload_in_dir(self, message: bytes) -> pathlib.Path:
+        directory = pathlib.Path(tempfile.mkdtemp(dir=self.tmp))
+        path = directory / "kartend"
+        path.write_bytes(sleeper_elf(message, 3600))
+        path.chmod(0o755)
+        return path
+
+    def test_interrupt_ends_the_launch(self) -> None:
+        for signum in (signal.SIGTERM, signal.SIGINT):
+            with self.subTest(signal=signum.name):
+                argv, log = self.owner_argv(self.payload_in_dir(QT_READY_LINE), DEADLINE, None, 1.0)
+                process = subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                try:
+                    deadline = time.monotonic() + DEADLINE
+                    while not (log.exists() and QT_READY_LINE in log.read_bytes()):
+                        self.assertLess(time.monotonic(), deadline, "the launch never became ready")
+                        time.sleep(0.05)
+                    process.send_signal(signum)
+                    _, stderr = process.communicate(timeout=DEADLINE + 30)
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                        process.communicate()
+                self.assertEqual(process.returncode, 143, stderr)
+                self.assertIn(f"interrupted by {signum.name}", stderr)
+                self.assert_nothing_left()
+
+    # -- a launcher that does not exec the payload (fault D) ----------------------------
+
+    def test_non_exec_launcher_fails_and_leaves_nothing(self) -> None:
+        appdir = self.appdir(sleeper_elf(QT_READY_LINE, 3600), apprun=NON_EXEC_APPRUN.format(trap=""), handoff=False)
+        result, _ = self.owner(appdir / "AppRun", expect_exe=appdir / "usr" / "bin" / "kartend")
+        self.assertEqual(result.returncode, 3, result.stderr)
+
+    def test_non_exec_launcher_ignoring_sigterm_is_killed(self) -> None:
+        apprun = NON_EXEC_APPRUN.format(trap="trap '' TERM\n")
+        appdir = self.appdir(sleeper_elf(QT_READY_LINE, 3600), apprun=apprun, handoff=False)
+        result, _ = self.owner(appdir / "AppRun")
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn("the name b'bash\\n'", result.stderr)  # env re-executes bash for the launcher
+        self.assertIn("sending SIGKILL", result.stderr)
+
+    def test_non_exec_launcher_that_never_gets_ready_times_out(self) -> None:
+        appdir = self.appdir(sleeper_elf(b"", 3600), apprun=NON_EXEC_APPRUN.format(trap=""), handoff=False)
+        result, _ = self.owner(appdir / "AppRun", timeout=1.5)
+        self.assertEqual(result.returncode, 124, result.stderr)
+
+    # -- its inputs ------------------------------------------------------------------
+
+    def test_log_through_a_symlink_is_refused_and_nothing_starts(self) -> None:
+        target = self.tmp / "target"
+        target.write_text("kept\n", encoding="utf-8")
+        argv, log = self.owner_argv(self.payload("kartend", sleeper_elf(QT_READY_LINE, 1)), DEADLINE, None, 1.0)
+        os.symlink(target, log)
+        result = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=DEADLINE)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(target.read_text(encoding="utf-8"), "kept\n")
+        self.assertNotIn("started", result.stderr)
+
+    def test_bad_arguments_are_refused(self) -> None:
+        missing = self.tmp / "missing"
+        result, _ = self.owner(missing)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        for name in ("kartend\n", "", "a-name-longer-than-15"):
+            with self.subTest(name=name):
+                result = subprocess.run(
+                    [sys.executable, "-I", str(OWNER), "--log", str(self.tmp / "unused.log"), "--timeout", "1",
+                     "--expect-comm", name, "--", "/bin/true"],
+                    capture_output=True, text=True, check=False, timeout=DEADLINE,
+                )
+                self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertFalse((self.tmp / "unused.log").exists())
+
+    def test_smoke_test_runs_its_offscreen_start_through_the_owner(self) -> None:
+        text = SMOKE_TEST.read_text(encoding="utf-8")
+        self.assertIn('python3 -I "$HERE/offscreen-owner.py"', text)
+        self.assertIn('--expect-comm kartend --expect-exe "$ROOT/usr/bin/kartend" -- "$ROOT/AppRun"', text)
+        self.assertRegex(text, r"for tool in [^;\n]*\bpython3\b")
+        container = SMOKE_CONTAINER.read_text(encoding="utf-8")
+        self.assertRegex(container, r"(?m)^apt_extra=\([^)]*\bpython3\b")
+        self.assertRegex(container, r"(?m)^dnf_extra=\([^)]*\bpython3\b")
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "the AppImage is built on Linux")

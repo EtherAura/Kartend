@@ -140,9 +140,10 @@ for soname in "${KARTEND_APPIMAGE_HOST_LIBRARIES[@]}"; do
   dnf_packages+=("$soname()(64bit)")
 done
 # What smoke-test.sh itself calls, and (on request) the display servers. The
-# Mesa drivers give Xvfb and Weston a software renderer.
-apt_extra=()
-dnf_extra=(findutils gawk grep sed coreutils)
+# Mesa drivers give Xvfb and Weston a software renderer. python3 runs only
+# smoke-test.sh's offscreen-owner.py (standard library); Kartend needs none.
+apt_extra=(python3)
+dnf_extra=(findutils gawk grep sed coreutils python3)
 if ((WANT_X11)); then
   apt_extra+=(xvfb xauth libgl1-mesa-dri)
   dnf_extra+=(xorg-x11-server-Xvfb xorg-x11-xauth mesa-dri-drivers)
