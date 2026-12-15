@@ -39,6 +39,8 @@ private slots:
   void resyncIsIdempotent();
   void removesOnlyOwnedStaleStubs();
   void collisionNumberingIsStable();
+  void collisionPreservesExistingStubs_data();
+  void collisionPreservesExistingStubs();
   void artworkFillMissingNeverOverwrites();
   void makeCollectionConfigShape();
   void multiCollectionSourceKeepsSlicesApart();
@@ -239,6 +241,105 @@ void TestLauncherImportService::collisionNumberingIsStable() {
       LauncherImportService::syncEntries(reversed, QStringLiteral("steam"), stubDir, artworkDir);
   QCOMPARE(second.written, 0);
   QCOMPARE(second.unchanged, 2);
+}
+
+void TestLauncherImportService::collisionPreservesExistingStubs_data() {
+  QTest::addColumn<QByteArray>("stubBytes");
+  QTest::addColumn<bool>("extraBlockers");
+  QTest::newRow("source absent") << QByteArrayLiteral(R"({"target":"/manual/game"})") << false;
+  QTest::newRow("source empty") << QByteArrayLiteral(R"({"target":"/manual/game","source":""})")
+                                << false;
+  QTest::newRow("foreign launcher")
+      << QByteArrayLiteral(R"({"target":"org.example.Game","source":"flatpak"})") << false;
+  QTest::newRow("source substring")
+      << QByteArrayLiteral(R"({"target":"/manual/game","source":"steam-other"})") << false;
+  QTest::newRow("source with newline")
+      << QByteArrayLiteral(R"({"target":"/manual/game","source":"steam\n"})") << false;
+  QTest::newRow("missing target") << QByteArrayLiteral(R"({"source":"steam"})") << false;
+  QTest::newRow("malformed JSON") << QByteArrayLiteral("{invalid") << true;
+}
+
+void TestLauncherImportService::collisionPreservesExistingStubs() {
+  QFETCH(QByteArray, stubBytes);
+  QFETCH(bool, extraBlockers);
+  QVERIFY(m_dir.isValid());
+  QString stubDir;
+  QString artworkDir;
+  freshDirs(stubDir, artworkDir);
+  const QString frontDir = artworkDir + QStringLiteral("/front");
+  QVERIFY(QDir().mkpath(stubDir));
+  QVERIFY(QDir().mkpath(frontDir));
+
+  const QString originalStub = stubDir + QStringLiteral("/Same Name.kartlink");
+  const QString originalCover = frontDir + QStringLiteral("/Same Name.jpg");
+  const QByteArray originalCoverBytes = QByteArrayLiteral("existing-cover");
+  const QByteArray launcherCoverBytes = QByteArrayLiteral("launcher-cover");
+  GameEntry game = entry(QStringLiteral("Same/Name"), QStringLiteral("steam://rungameid/7"));
+  game.coverPath = stubDir + QStringLiteral("/launcher-cover.jpg");
+  game.coverUrl = QStringLiteral("https://example.com/cover.jpg");
+  const auto stage = [](const QString &path, const QByteArray &bytes) {
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.flush();
+  };
+  QVERIFY(stage(originalStub, stubBytes));
+  QVERIFY(stage(originalCover, originalCoverBytes));
+  QVERIFY(stage(game.coverPath, launcherCoverBytes));
+
+  int suffix = 2;
+  const QString directoryBlocker = stubDir + QStringLiteral("/Same Name (2).kartlink");
+  const QString linkBlocker = stubDir + QStringLiteral("/Same Name (3).kartlink");
+  const QString missingTarget = stubDir + QStringLiteral("/missing.kartlink");
+  if (extraBlockers) {
+    QVERIFY(QDir().mkdir(directoryBlocker));
+    ++suffix;
+#ifdef Q_OS_UNIX
+    QVERIFY(QFile::link(missingTarget, linkBlocker));
+    ++suffix;
+#endif
+  }
+  const QString importedBase = QStringLiteral("Same Name (%1)").arg(suffix);
+  const QString importedStub =
+      stubDir + QLatin1Char('/') + importedBase + QStringLiteral(".kartlink");
+  const QString importedCover = frontDir + QLatin1Char('/') + importedBase + QStringLiteral(".jpg");
+  const QString source = QStringLiteral("steam");
+
+  const auto first = LauncherImportService::syncEntries({game}, source, stubDir, artworkDir);
+  QVERIFY(first.errors.isEmpty());
+  QCOMPARE(first.written, 1);
+  QCOMPARE(first.removed, 0);
+  QCOMPARE(first.artworkCopied, 1);
+  QCOMPARE(first.syncedStubs.size(), 1);
+  QCOMPARE(first.syncedStubs.front().pendingCoverUrl, game.coverUrl);
+  const auto parsed = KartLink::read(importedStub);
+  QVERIFY(!parsed.isError());
+  QCOMPARE(parsed.value().source, source);
+  QCOMPARE(parsed.value().target, game.target);
+
+  const auto second = LauncherImportService::syncEntries({game}, source, stubDir, artworkDir);
+  QVERIFY(second.errors.isEmpty());
+  QCOMPARE(second.written, 0);
+  QCOMPARE(second.unchanged, 1);
+  QCOMPARE(second.removed, 0);
+  QCOMPARE(second.artworkCopied, 0);
+  QCOMPARE(second.syncedStubs.size(), 1);
+  QVERIFY(second.syncedStubs.front().pendingCoverUrl.isEmpty());
+
+  QFile stub(originalStub);
+  QVERIFY(stub.open(QIODevice::ReadOnly));
+  QCOMPARE(stub.readAll(), stubBytes);
+  QFile oldCover(originalCover);
+  QVERIFY(oldCover.open(QIODevice::ReadOnly));
+  QCOMPARE(oldCover.readAll(), originalCoverBytes);
+  QFile newCover(importedCover);
+  QVERIFY(newCover.open(QIODevice::ReadOnly));
+  QCOMPARE(newCover.readAll(), launcherCoverBytes);
+  if (extraBlockers) {
+    QVERIFY(QFileInfo(directoryBlocker).isDir());
+#ifdef Q_OS_UNIX
+    QVERIFY(QFileInfo(linkBlocker).isSymLink());
+    QVERIFY(!QFileInfo::exists(missingTarget));
+#endif
+  }
 }
 
 void TestLauncherImportService::artworkFillMissingNeverOverwrites() {
