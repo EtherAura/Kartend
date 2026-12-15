@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Help → About now credits the RetroArch system icons shown in the sidebar
   (libretro's retroarch-assets, CC BY 4.0) with links to the icons and the licence.
+- Game platform details now show the console's memory (for example "4 MB") when
+  Wikidata records it, as a Memory row after GPU.
 - The DAT Audit now checks the CHD disk images a MAME DAT lists. A `.chd` file is
   identified from its header alone, so even multi-gigabyte disks are checked in an instant
   instead of being read in full. A disk shows as present, misnamed, unknown or missing like

@@ -33,11 +33,14 @@ inline constexpr char kFieldDeveloper[] = "developer";
 inline constexpr char kFieldPublisher[] = "publisher";
 inline constexpr char kFieldGenre[] = "genre";
 // Kartend-5b5r1: the game-platform spec sheet (Wikidata property ids
-// verified live 2026-08-23: P880/P2560/P2664/P361/P155/P156). Memory and
-// display resolution are NOT structured claims on console entities — the
-// registry leaves room if another source appears.
+// verified live 2026-08-23: P880/P2560/P2664/P361/P155/P156). Memory comes
+// from P2928 (memory capacity) where an entity carries it with a known byte
+// unit; many console entities do not, so it is often absent. Display
+// resolution is not a structured claim on console entities — the registry
+// leaves room if another source appears.
 inline constexpr char kFieldCpu[] = "cpu";
 inline constexpr char kFieldGpu[] = "gpu";
+inline constexpr char kFieldMemory[] = "memory";
 inline constexpr char kFieldUnitsSold[] = "unitsSold";
 inline constexpr char kFieldGeneration[] = "generation";
 inline constexpr char kFieldPredecessor[] = "predecessor";

@@ -11,6 +11,8 @@
 // does not know fails the test. Fixture names and entity ids are generic
 // placeholders.
 #include <QByteArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QObject>
 #include <QString>
 #include <QTest>
@@ -81,6 +83,12 @@ private slots:
   void gpuOnlyEntityStaysNotFound();
   void cpuWithPhotoKeepsPhoto_data();
   void cpuWithPhotoKeepsPhoto();
+  void memoryOnlyEntityIsRetained_data();
+  void memoryOnlyEntityIsRetained();
+  void unusableMemoryGivesNoField_data();
+  void unusableMemoryGivesNoField();
+  void unusableMemoryOnlyEntityIsNotFound_data();
+  void unusableMemoryOnlyEntityIsNotFound();
 };
 
 void TestWikidataPlatformSpecs::cleanup() {
@@ -247,6 +255,119 @@ void TestWikidataPlatformSpecs::cpuWithPhotoKeepsPhoto() {
   QCOMPARE(item.media.first().type, QStringLiteral("photo"));
   // Ordinary (non-CPU-only) results keep the full upsert.
   QVERIFY(!item.cpuOnlyEntityMetadata);
+}
+
+namespace {
+
+/// A P2928 memory-capacity claim with the given amount and unit members (raw
+/// JSON, so a test can leave either out).
+QByteArray memoryClaim(const QByteArray &quantityMembers) {
+  return R"("P2928":[{"mainsnak":{"datavalue":{"value":{)" + quantityMembers + "}}}}]";
+}
+
+const QString kMemoryKey = QLatin1String(EntityMetadataStore::kFieldMemory);
+
+/// The members of a Wikidata quantity value as recorded JSON, built with
+/// QJsonObject so the fixtures need no raw-string literal inside a macro
+/// (moc mis-reads those). A null @p amount or @p unit leaves that member out.
+QByteArray quantity(const char *amount, const char *unit) {
+  QJsonObject value;
+  if (amount != nullptr) value.insert(QStringLiteral("amount"), QString::fromUtf8(amount));
+  if (unit != nullptr) value.insert(QStringLiteral("unit"), QString::fromUtf8(unit));
+  const QByteArray json = QJsonDocument(value).toJson(QJsonDocument::Compact);
+  return json.mid(1, json.size() - 2); // drop the enclosing braces
+}
+
+constexpr const char *kMegabyte = "http://www.wikidata.org/entity/Q79758";
+
+void addUnusableMemoryRows() {
+  QTest::addColumn<QByteArray>("quantity");
+  QTest::newRow("unknown unit (metre)") << quantity("+4", "http://www.wikidata.org/entity/Q11573");
+  QTest::newRow("unitless amount") << quantity("+4", "1");
+  QTest::newRow("unit missing") << quantity("+4", nullptr);
+  QTest::newRow("empty unit") << quantity("+4", "");
+  QTest::newRow("bare Q-id without IRI") << quantity("+4", "Q79758");
+  QTest::newRow("longer Q-id containing a known one")
+      << quantity("+4", "http://www.wikidata.org/entity/Q797580");
+  QTest::newRow("unit IRI with trailing newline")
+      << quantity("+4", "http://www.wikidata.org/entity/Q79758\n");
+  QTest::newRow("negative amount") << quantity("-4", kMegabyte);
+  QTest::newRow("zero amount") << quantity("+0", kMegabyte);
+  QTest::newRow("decimal amount") << quantity("+0.5", kMegabyte);
+  QTest::newRow("newline in amount") << quantity("+4\n", kMegabyte);
+  QTest::newRow("amount missing") << quantity(nullptr, kMegabyte);
+  QTest::newRow("empty amount") << quantity("", kMegabyte);
+}
+
+} // namespace
+
+// Memory slice: a P2928 memory-capacity claim with a known byte unit becomes
+// one display string, and on its own it admits the entity the way units sold
+// does (an ordinary success, not a CPU-only partial save).
+void TestWikidataPlatformSpecs::memoryOnlyEntityIsRetained_data() {
+  QTest::addColumn<QByteArray>("quantity");
+  QTest::addColumn<QString>("expected");
+  QTest::newRow("megabytes") << quantity("+4", kMegabyte) << QStringLiteral("4 MB");
+  QTest::newRow("kibibytes") << quantity("+512", "http://www.wikidata.org/entity/Q79756")
+                             << QStringLiteral("512 KiB");
+  QTest::newRow("bytes, leading zero")
+      << quantity("+0128", "http://www.wikidata.org/entity/Q8799") << QStringLiteral("128 B");
+  QTest::newRow("gigabytes, https IRI")
+      << quantity("+8", "https://www.wikidata.org/entity/Q79765") << QStringLiteral("8 GB");
+}
+
+void TestWikidataPlatformSpecs::memoryOnlyEntityIsRetained() {
+  QFETCH(QByteArray, quantity);
+  QFETCH(QString, expected);
+  installFetch(R"("claims":{)" + memoryClaim(quantity) + "}");
+
+  const auto result = runFetch();
+  QVERIFY(result.has_value());
+  QVERIFY2(result->isOk(), qPrintable(result->isError() ? result->error().message : QString()));
+  const Scraper::ScrapedItem &item = result->value();
+  QCOMPARE(item.sourceProviderId, QStringLiteral("wikidata"));
+  QCOMPARE(item.customFields.value(kMemoryKey), expected);
+  QCOMPARE(item.customFields.size(), 1);
+  QVERIFY(item.description.isEmpty());
+  QVERIFY(item.media.isEmpty());
+  QVERIFY(!item.cpuOnlyEntityMetadata);
+}
+
+// An unusable memory claim beside other data: the entity still succeeds on
+// that data, and no memory field is written (no guessed unit).
+void TestWikidataPlatformSpecs::unusableMemoryGivesNoField_data() {
+  addUnusableMemoryRows();
+}
+
+void TestWikidataPlatformSpecs::unusableMemoryGivesNoField() {
+  QFETCH(QByteArray, quantity);
+  installFetch(R"("descriptions":{"en":{"value":"home video game console"}},)"
+               R"("claims":{"P2664":[{"mainsnak":{"datavalue":{"value":{"amount":"+1000"}}}}],)" +
+               memoryClaim(quantity) + "}");
+
+  const auto result = runFetch();
+  QVERIFY(result.has_value());
+  QVERIFY2(result->isOk(), qPrintable(result->isError() ? result->error().message : QString()));
+  const Scraper::ScrapedItem &item = result->value();
+  QVERIFY(!item.customFields.contains(kMemoryKey));
+  QCOMPARE(item.customFields.value(kUnitsSoldKey), QStringLiteral("1000"));
+  QCOMPARE(item.description, QStringLiteral("home video game console"));
+}
+
+// An entity whose only claim is an unusable memory quantity has nothing
+// usable and stays not-found, like a rejected units-sold quantity.
+void TestWikidataPlatformSpecs::unusableMemoryOnlyEntityIsNotFound_data() {
+  addUnusableMemoryRows();
+}
+
+void TestWikidataPlatformSpecs::unusableMemoryOnlyEntityIsNotFound() {
+  QFETCH(QByteArray, quantity);
+  installFetch(R"("claims":{)" + memoryClaim(quantity) + "}");
+
+  const auto result = runFetch();
+  QVERIFY(result.has_value());
+  QVERIFY(result->isError());
+  QCOMPARE(result->error().code, ErrorUtils::ErrorCode::RemoteResourceNotFound);
 }
 
 QTEST_MAIN(TestWikidataPlatformSpecs)
