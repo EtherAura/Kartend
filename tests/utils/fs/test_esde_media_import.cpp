@@ -20,6 +20,8 @@
 #include <QTemporaryDir>
 #include <QTest>
 
+#include <filesystem>
+
 #include "esdelibrary.h"
 #include "launcherimportservice.h"
 #include "videoutils.h"
@@ -30,6 +32,8 @@ class TestEsdeMediaImport : public QObject {
 private slots:
   void webpCoverIsImported();
   void existingFormatStillWinsOverWebp();
+  void coverCandidateMustBeAFile_data();
+  void coverCandidateMustBeAFile();
   void gameWithoutMediaHasNoCover();
   void videosDoNotFillImageSlots();
   void mp4VideoIsDiscovered();
@@ -157,6 +161,76 @@ void TestEsdeMediaImport::existingFormatStillWinsOverWebp() {
   QCOMPARE(games.at(0).coverPath, png);
   // WebP alone in its folder is still found.
   QCOMPARE(games.at(0).logoPath, marquee);
+}
+
+void TestEsdeMediaImport::coverCandidateMustBeAFile_data() {
+  QTest::addColumn<bool>("pngIsDirectory");
+  QTest::addColumn<bool>("pngIsSymlink");
+  QTest::addColumn<bool>("hasJpg");
+  QTest::addColumn<QString>("expectedExtension");
+
+  QTest::newRow("directory-falls-through-to-jpg")
+      << true << false << true << QStringLiteral(".jpg");
+  QTest::newRow("directory-symlink-falls-through-to-jpg")
+      << true << true << true << QStringLiteral(".jpg");
+  QTest::newRow("file-symlink-wins-over-jpg") << false << true << true << QStringLiteral(".png");
+  QTest::newRow("only-a-directory-leaves-cover-empty") << true << false << false << QString();
+}
+
+void TestEsdeMediaImport::coverCandidateMustBeAFile() {
+  QFETCH(bool, pngIsDirectory);
+  QFETCH(bool, pngIsSymlink);
+  QFETCH(bool, hasJpg);
+  QFETCH(QString, expectedExtension);
+
+  const Tree tree = newTree();
+  write(tree.romDir + QStringLiteral("/nes/Game.nes"), "rom");
+  const QString stem = tree.mediaDir + QStringLiteral("/nes/covers/Game");
+  const QString png = stem + QStringLiteral(".png");
+  const QByteArray pngBytes = QByteArrayLiteral("png cover");
+  const QByteArray jpgBytes = QByteArrayLiteral("jpg cover");
+  if (hasJpg) {
+    write(stem + QStringLiteral(".jpg"), jpgBytes);
+  }
+  if (pngIsSymlink) {
+    const QString target = stem + QStringLiteral("-target");
+    std::error_code error;
+    if (pngIsDirectory) {
+      QVERIFY(QDir().mkpath(target));
+      std::filesystem::create_directory_symlink(target.toStdU16String(), png.toStdU16String(),
+                                                error);
+    } else {
+      write(target, pngBytes);
+      std::filesystem::create_symlink(target.toStdU16String(), png.toStdU16String(), error);
+    }
+    QVERIFY2(!error, error.message().c_str());
+    QVERIFY(QFileInfo(png).isSymbolicLink());
+  } else {
+    QVERIFY(QDir().mkpath(png));
+  }
+
+  const QString expectedCover = expectedExtension.isEmpty() ? QString() : stem + expectedExtension;
+  const QList<EsdeLibrary::Game> games = readGames(tree);
+  QCOMPARE(games.size(), 1);
+  QCOMPARE(games.at(0).coverPath, expectedCover);
+  const QList<LauncherImportService::GameEntry> entries =
+      LauncherImportService::esdeGames(tree.dataDir, QStringLiteral("nes"));
+  QCOMPARE(entries.size(), 1);
+  QCOMPARE(entries.at(0).coverPath, expectedCover);
+
+  const QString stubDir = tree.dataDir + QStringLiteral("/import/games");
+  const QString artworkDir = tree.dataDir + QStringLiteral("/import/artwork");
+  const LauncherImportService::SyncResult result = LauncherImportService::syncEntries(
+      entries, QLatin1String(LauncherImportService::kSourceEsde), stubDir, artworkDir);
+  QVERIFY2(result.errors.isEmpty(), qPrintable(result.errors.join(QLatin1Char('\n'))));
+  QCOMPARE(result.written, 1);
+  if (expectedExtension.isEmpty()) {
+    QCOMPARE(result.artworkCopied, 0);
+  } else {
+    QCOMPARE(result.artworkCopied, 1);
+    QCOMPARE(readAll(artworkDir + QStringLiteral("/front/Game") + expectedExtension),
+             expectedExtension == QStringLiteral(".jpg") ? jpgBytes : pngBytes);
+  }
 }
 
 void TestEsdeMediaImport::gameWithoutMediaHasNoCover() {
