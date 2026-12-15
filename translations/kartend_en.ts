@@ -4102,6 +4102,24 @@ Please remove shell metacharacters, backslashes, or other special characters.</t
     </message>
 </context>
 <context>
+    <name>DatAuditRunner</name>
+    <message>
+        <location filename="../src/modules/data/dataudit/datauditrunner.cpp" line="+148"/>
+        <source>Old CHD format version; needs converting with chdman</source>
+        <translation>Old CHD format version; needs converting with chdman</translation>
+    </message>
+    <message>
+        <location line="+5"/>
+        <source>Not a valid CHD header (wrong tag, unsupported version, bad length or truncated)</source>
+        <translation>Not a valid CHD header (wrong tag, unsupported version, bad length or truncated)</translation>
+    </message>
+    <message>
+        <location line="+6"/>
+        <source>The file could not be read</source>
+        <translation>The file could not be read</translation>
+    </message>
+</context>
+<context>
     <name>DatLibraryReviewDialog</name>
     <message>
         <location filename="../src/ui/dialogs/dataudit/datlibraryreviewdialog.cpp" line="+19"/>

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 
+#include <QCoreApplication>
 #include <QDirIterator>
 #include <QFileInfo>
 #include <QHash>
@@ -126,9 +127,9 @@ ScannedFile hashToScanned(const QString &path, const CancelToken &cancel) {
 
 // A .chd identified by its fixed header only (Kartend-xu36n). Ok carries the
 // combined SHA-1 as the file's sole hash; a v3 header (needs chdman
-// conversion), a wrong tag / short header or an unreadable file is Corrupt; a
-// complete header without an identity reads fine but matches nothing by
-// content.
+// conversion), a wrong tag / short header or an unreadable file is Corrupt,
+// each with its own user-facing reason in `detail`; a complete header without
+// an identity reads fine but matches nothing by content.
 ScannedFile chdToScanned(const QString &path, qint64 size) {
   ScannedFile sf;
   sf.path = path;
@@ -143,9 +144,19 @@ ScannedFile chdToScanned(const QString &path, qint64 size) {
     sf.readOk = true;
     break;
   case ChdHeaderStatus::NeedsConversion:
+    sf.readOk = false;
+    sf.detail = QCoreApplication::translate("DatAuditRunner",
+                                            "Old CHD format version; needs converting with chdman");
+    break;
   case ChdHeaderStatus::Malformed:
+    sf.readOk = false;
+    sf.detail = QCoreApplication::translate(
+        "DatAuditRunner",
+        "Not a valid CHD header (wrong tag, unsupported version, bad length or truncated)");
+    break;
   case ChdHeaderStatus::Unreadable:
     sf.readOk = false;
+    sf.detail = QCoreApplication::translate("DatAuditRunner", "The file could not be read");
     break;
   }
   return sf;
@@ -265,6 +276,7 @@ AuditOutput classify(const Catalogue &catalogue, const QList<ScannedFile> &files
 
     if (!f.readOk) {
       row.status = Status::Corrupt;
+      row.detail = f.detail; // the CHD reason, empty for any other file
       out.rows.append(row);
       continue;
     }
