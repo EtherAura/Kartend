@@ -793,6 +793,13 @@ ErrorUtils::Result<QString> PlaylistManager::importFromM3U(const QString &inPath
     return paths.error();
   }
 
+  int skipped = 0;
+  int ambiguous = 0;
+  const auto resolved = PlaylistIo::resolveM3UEntries(m_db, paths.value(), skipped, ambiguous);
+  if (resolved.isError()) {
+    return resolved.error();
+  }
+
   const QString name = playlistName.trimmed().isEmpty() ? QFileInfo(inPath).completeBaseName()
                                                         : playlistName.trimmed();
   auto created = createPlaylist(name);
@@ -801,17 +808,9 @@ ErrorUtils::Result<QString> PlaylistManager::importFromM3U(const QString &inPath
   }
   const QString &newId = created.value();
 
-  // Path→collection resolution and the single-transaction insert live in
-  // PlaylistIo (resolve everything FIRST, then insert once — Kartend-k695z);
-  // this method keeps the CRUD and the playlistsChanged emission. On insert
-  // failure the transaction has already rolled back inside PlaylistIo before
-  // deletePlaylist drops the freshly created (now-empty) playlist.
-  int skipped = 0;
-  int ambiguous = 0;
-  const QList<PlaylistIo::ResolvedM3UEntry> resolved =
-      PlaylistIo::resolveM3UEntries(m_db, paths.value(), skipped, ambiguous);
-
-  const auto insertFailure = PlaylistIo::insertResolvedM3UItems(m_db, newId, resolved);
+  // On insert failure PlaylistIo rolls back before deletePlaylist drops the
+  // freshly created playlist.
+  const auto insertFailure = PlaylistIo::insertResolvedM3UItems(m_db, newId, resolved.value());
   if (insertFailure) {
     (void)deletePlaylist(newId);
     return *insertFailure;

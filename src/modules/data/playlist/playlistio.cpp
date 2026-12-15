@@ -193,8 +193,8 @@ insertImportedJsonItems(QSqlDatabase &db, const QString &playlistId,
   return std::nullopt;
 }
 
-QList<ResolvedM3UEntry> resolveM3UEntries(QSqlDatabase &db, const QStringList &paths, int &skipped,
-                                          int &ambiguous) {
+ErrorUtils::Result<QList<ResolvedM3UEntry>>
+resolveM3UEntries(QSqlDatabase &db, const QStringList &paths, int &skipped, int &ambiguous) {
   // Resolve each path via the live items table — playlist_items is keyed by
   // (source_collection_uuid, source_path), so we have to know which source
   // collection owns the path to round-trip correctly. Paths the items table
@@ -209,8 +209,16 @@ QList<ResolvedM3UEntry> resolveM3UEntries(QSqlDatabase &db, const QStringList &p
   // decide, and we log the ambiguity so the round-trip's lossiness is visible
   // rather than silent.
   QSqlQuery resolve(db);
-  resolve.prepare("SELECT collection_uuid FROM items WHERE path = ? ORDER BY collection_uuid");
+  const auto lookupError = [&resolve]() {
+    auto err =
+        ErrorContext::error(ErrorCode::DatabaseQueryFailed, "Failed to look up M3U playlist item",
+                            "PlaylistIo::resolveM3UEntries")
+            .withDetails(resolve.lastError().text());
+    ErrorUtils::logError(err);
+    return err;
+  };
 
+  bool prepared = false;
   QList<ResolvedM3UEntry> resolved;
   resolved.reserve(paths.size());
   QSet<QString> seen;
@@ -227,8 +235,21 @@ QList<ResolvedM3UEntry> resolveM3UEntries(QSqlDatabase &db, const QStringList &p
                                .withDetails(QStringLiteral("path length: %1").arg(line.length())));
       continue;
     }
+    if (!prepared) {
+      if (!resolve.prepare(
+              "SELECT collection_uuid FROM items WHERE path = ? ORDER BY collection_uuid")) {
+        return lookupError();
+      }
+      prepared = true;
+    }
     resolve.bindValue(0, line);
-    if (!resolve.exec() || !resolve.next()) {
+    if (!resolve.exec()) {
+      return lookupError();
+    }
+    if (!resolve.next()) {
+      if (resolve.lastError().isValid()) {
+        return lookupError();
+      }
       ++skipped;
       continue;
     }
@@ -241,6 +262,8 @@ QList<ResolvedM3UEntry> resolveM3UEntries(QSqlDatabase &db, const QStringList &p
                                 "disambiguate, using the lowest collection uuid",
                                 "PlaylistIo::resolveM3UEntries")
               .withDetails(line));
+    } else if (resolve.lastError().isValid()) {
+      return lookupError();
     }
     // Reproduce addItem's idempotent (uuid, path) de-duplication in memory.
     const QString dedupKey = uuid + QLatin1Char('\x1f') + line;

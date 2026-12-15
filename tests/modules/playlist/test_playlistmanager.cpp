@@ -55,6 +55,9 @@ private slots:
   void exportToM3U_writesExtendedFormatWithBasenameTitles();
   void importFromM3U_skipsUnresolvableEntries();
   void importFromM3U_resolvesMultiCollectionPathDeterministically();
+  void importFromM3U_lookupFailureLeavesPlaylistsUnchanged_data();
+  void importFromM3U_lookupFailureLeavesPlaylistsUnchanged();
+  void importFromM3U_skipsLookupWhenNoPathIsEligible();
   void importFromJson_rejectsMissingVersion();
   void importFromJson_isAtomicAndDedupsDuplicates();
   void createSmartPlaylist_persistsFlagAndFilter();
@@ -680,6 +683,89 @@ void TestPlaylistManager::importFromM3U_resolvesMultiCollectionPathDeterministic
   const auto items = m_pm->loadItems(created.value());
   QCOMPARE(items.size(), 1);
   QCOMPARE(items[0].sourceCollectionUuid, QString("uuid-alpha")); // lowest uuid wins, deterministic
+}
+
+void TestPlaylistManager::importFromM3U_lookupFailureLeavesPlaylistsUnchanged_data() {
+  QTest::addColumn<bool>("failAtExec");
+  QTest::newRow("missing-items-table") << false;
+  QTest::newRow("sqlite-execution-error") << true;
+}
+
+void TestPlaylistManager::importFromM3U_lookupFailureLeavesPlaylistsUnchanged() {
+  QFETCH(bool, failAtExec);
+  const auto existing = m_pm->createPlaylist("Existing");
+  QVERIFY(existing.isOk());
+  QVERIFY(m_pm->addItem(existing.value(), "uuid-existing", "/games/existing.rom"));
+
+  QSqlQuery q(openSharedConnection());
+  QVERIFY(q.exec("DROP TABLE IF EXISTS items"));
+  if (failAtExec) {
+    // SQLite accepts the view at prepare time, then raises integer overflow when queried.
+    QVERIFY(q.exec("CREATE VIEW items AS SELECT '/games/lookup.rom' AS path, "
+                   "abs(-9223372036854775808) AS collection_uuid"));
+  }
+
+  const QString countRows = "SELECT (SELECT COUNT(*) FROM playlists), "
+                            "(SELECT COUNT(*) FROM playlist_items)";
+  QVERIFY(q.exec(countRows));
+  QVERIFY(q.next());
+  const int playlistCount = q.value(0).toInt();
+  const int itemCount = q.value(1).toInt();
+  q.finish();
+  QCOMPARE(playlistCount, 1);
+  QCOMPARE(itemCount, 1);
+
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  const QString m3uPath = tmp.filePath("lookup.m3u");
+  QFile f(m3uPath);
+  QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Text));
+  const QByteArray contents = "#EXTM3U\n/games/lookup.rom\n";
+  QCOMPARE(f.write(contents), contents.size());
+  QVERIFY(f.flush());
+  f.close();
+
+  QSignalSpy changed(m_pm, &PlaylistManager::playlistsChanged);
+  int skipped = -1;
+  int ambiguous = -1;
+  const auto result = m_pm->importFromM3U(m3uPath, "Imported", &skipped, &ambiguous);
+  QVERIFY(result.isError());
+  QCOMPARE(result.error().code, ErrorUtils::ErrorCode::DatabaseQueryFailed);
+  QCOMPARE(skipped, 0);
+  QCOMPARE(ambiguous, 0);
+  QCOMPARE(changed.count(), 0);
+
+  QVERIFY(q.exec(countRows));
+  QVERIFY(q.next());
+  QCOMPARE(q.value(0).toInt(), playlistCount);
+  QCOMPARE(q.value(1).toInt(), itemCount);
+}
+
+void TestPlaylistManager::importFromM3U_skipsLookupWhenNoPathIsEligible() {
+  QSqlQuery q(openSharedConnection());
+  QVERIFY(q.exec("DROP TABLE IF EXISTS items"));
+
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  const QString m3uPath = tmp.filePath("playlist.m3u");
+  const QByteArray header = "#EXTM3U\n\n";
+  const QList<QByteArray> entries = {QByteArray(), "/" + QByteArray(4096, 'a') + '\n'};
+  for (const auto &entry : entries) {
+    QFile f(m3uPath);
+    QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Text));
+    const QByteArray contents = header + entry;
+    QCOMPARE(f.write(contents), contents.size());
+    QVERIFY(f.flush());
+    f.close();
+
+    int skipped = -1;
+    int ambiguous = -1;
+    const auto result = m_pm->importFromM3U(m3uPath, QString(), &skipped, &ambiguous);
+    QVERIFY(result.isOk());
+    QCOMPARE(skipped, entry.isEmpty() ? 0 : 1);
+    QCOMPARE(ambiguous, 0);
+    QVERIFY(m_pm->loadItems(result.value()).isEmpty());
+  }
 }
 
 void TestPlaylistManager::importFromJson_rejectsMissingVersion() {
