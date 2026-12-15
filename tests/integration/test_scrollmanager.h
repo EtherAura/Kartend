@@ -36,6 +36,8 @@ private slots:
   // and clearing it must restore the original extent.
   void setupVirtualScrolling_populatedItemsProduceScrollableLayout();
   void sidebarWidthRelayout_preservesVisibleArtwork();
+  void listHeaderTracksNavigationSidebar_data();
+  void listHeaderTracksNavigationSidebar();
   void applyFilter_shrinksLayoutExtentAndClearRestoresIt();
 
   // Kartend-2hzy pilot: gridLayoutChanged → ScrollManager::onGridLayoutChanged

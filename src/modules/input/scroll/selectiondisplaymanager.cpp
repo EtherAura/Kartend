@@ -101,10 +101,11 @@ void SelectionDisplayManager::updateListHeader() {
     m_listHeader->setCollectionColumnWidth(m_collectionColumnWidth);
     m_listHeader->setArtworkColumnWidth(m_artworkColumnWidth);
 
-    // Position header at top of viewport - calculate x position based on
-    // container position
-    int headerWidth = m_metrics->itemWidth + (m_metrics->margins * 2);
-    int containerX = m_virtualContainer ? m_virtualContainer->x() : 0;
+    // Keep the header pinned vertically while sharing the rows' horizontal
+    // origin in viewport coordinates.
+    const int headerWidth = m_metrics->totalWidth;
+    const int containerX =
+        m_virtualContainer ? m_virtualContainer->mapTo(viewport, QPoint()).x() : 0;
     m_listHeader->setGeometry(containerX, 0, headerWidth, UIConstants::ListView::HEADER_HEIGHT);
     m_listHeader->show();
     m_listHeader->raise(); // Keep above scrolling content

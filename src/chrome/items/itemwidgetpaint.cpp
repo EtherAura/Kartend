@@ -364,16 +364,15 @@ void ItemWidget::applyDimensions() {
   // label catches that move. This sync covers the paths where nothing moves.
   syncSelectionRingGeometry();
 
+  // List columns are positioned explicitly below. The tile layout would
+  // otherwise reposition the fixed-width Name label on a later layout pass.
+  if (layout()) {
+    layout()->setEnabled(!m_isListMode);
+  }
+
   // List mode: horizontal layout with name, collection, and artwork icon
   if (m_isListMode) {
     m_artworkSize = 0; // No artwork display in list mode (icon only)
-
-    // Remove layout margins in list mode for proper vertical centering
-    if (layout()) {
-      layout()->setContentsMargins(UIConstants::ListView::TEXT_LEFT_PADDING, 0,
-                                   UIConstants::ListView::TEXT_RIGHT_PADDING, 0);
-      layout()->setSpacing(0);
-    }
 
     if (imageLabel) {
       imageLabel->setVisible(false);
