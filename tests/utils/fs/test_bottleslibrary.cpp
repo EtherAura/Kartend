@@ -6,6 +6,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QObject>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -23,6 +24,8 @@ private slots:
   void rejectsMalformedEscapes();
   void refusesShapesItDoesNotUnderstand();
   void listsProgramsAcrossBottles();
+  void discoversDefaultDataDir_data();
+  void discoversDefaultDataDir();
   void launchArgumentsMirrorBottlesOwnInvocation();
 
 private:
@@ -268,6 +271,101 @@ void TestBottlesLibrary::listsProgramsAcrossBottles() {
   QCOMPARE(programs.at(1).name, QStringLiteral("Zed Game"));
 
   QVERIFY(BottlesLibrary::installedPrograms(QString()).isEmpty());
+}
+
+void TestBottlesLibrary::discoversDefaultDataDir_data() {
+  QTest::addColumn<QString>("xdgDataHome");
+  QTest::addColumn<bool>("absolute");
+  QTest::addColumn<QString>("expectedBottle");
+
+  const QString native = QStringLiteral("Native");
+  const QString flatpak = QStringLiteral("Flatpak");
+  QTest::newRow("relative") << QStringLiteral("share") << false << native;
+  QTest::newRow("empty") << QStringLiteral("") << false << native;
+  QTest::newRow("unset") << QString() << false << native;
+  QTest::newRow("absolute-with-spaces")
+      << QStringLiteral("custom share") << true << QStringLiteral("Custom");
+  QTest::newRow("absolute-with-file") << QStringLiteral("blocked") << true << flatpak;
+  QTest::newRow("absolute-with-missing-directory")
+      << QStringLiteral("custom share extra") << true << flatpak;
+#ifndef Q_OS_WIN
+  QTest::newRow("absolute-with-newline")
+      << QStringLiteral("custom\nshare") << true << QStringLiteral("Newline");
+  QTest::newRow("absolute-with-link-to-file") << QStringLiteral("linked") << true << flatpak;
+#endif
+}
+
+void TestBottlesLibrary::discoversDefaultDataDir() {
+  QFETCH(QString, xdgDataHome);
+  QFETCH(bool, absolute);
+  QFETCH(QString, expectedBottle);
+
+  const QTemporaryDir home;
+  const QTemporaryDir workingDir;
+  QVERIFY(home.isValid());
+  QVERIFY(workingDir.isValid());
+
+  const auto saveEnvironment = [](const char *name) {
+    const bool wasSet = qEnvironmentVariableIsSet(name);
+    const QByteArray value = qgetenv(name);
+    return qScopeGuard([name, wasSet, value] {
+      const bool restored = wasSet ? qputenv(name, value) : qunsetenv(name);
+      QVERIFY(restored);
+    });
+  };
+  const auto restoreHome = saveEnvironment("HOME");
+  const auto restoreDataHome = saveEnvironment("XDG_DATA_HOME");
+#ifdef Q_OS_WIN
+  const auto restoreUserProfile = saveEnvironment("USERPROFILE");
+  QVERIFY(qputenv("USERPROFILE", QFile::encodeName(home.path())));
+#endif
+  const auto restoreWorkingDir =
+      qScopeGuard([original = QDir::currentPath()] { QVERIFY(QDir::setCurrent(original)); });
+  QVERIFY(qputenv("HOME", QFile::encodeName(home.path())));
+  QVERIFY(QDir::setCurrent(workingDir.path()));
+
+  const auto stage = [this](const QString &dataDir, const QString &name) {
+    return stageBottle(dataDir, name,
+                       QByteArrayLiteral("External_Programs:\n"
+                                         "    id-1:\n"
+                                         "        name: Game\n"
+                                         "Name: ") +
+                           name.toUtf8() + '\n');
+  };
+  const QString native =
+      stage(home.filePath(QStringLiteral(".local/share/bottles")), QStringLiteral("Native"));
+  const QString flatpak =
+      stage(home.filePath(QStringLiteral(".var/app/com.usebottles.bottles/data/bottles")),
+            QStringLiteral("Flatpak"));
+  stage(workingDir.filePath(QStringLiteral("share/bottles")), QStringLiteral("WorkingDir"));
+  stage(home.filePath(QStringLiteral("custom share/bottles")), QStringLiteral("Custom"));
+  const QString file = home.filePath(QStringLiteral("blocked/bottles/bottles"));
+  writeFile(file, "not a directory");
+  QVERIFY(QFileInfo(file).isFile());
+#ifndef Q_OS_WIN
+  stage(home.filePath(QStringLiteral("custom\nshare/bottles")), QStringLiteral("Newline"));
+  QVERIFY(QDir(home.path()).mkpath(QStringLiteral("linked/bottles")));
+  QVERIFY(QFile::link(file, home.filePath(QStringLiteral("linked/bottles/bottles"))));
+#endif
+
+  if (xdgDataHome.isNull()) {
+    QVERIFY(qunsetenv("XDG_DATA_HOME"));
+  } else {
+    const QString value = absolute ? home.filePath(xdgDataHome) : xdgDataHome;
+    QVERIFY(qputenv("XDG_DATA_HOME", QFile::encodeName(value)));
+  }
+
+  QString expectedDir = native;
+  if (expectedBottle == QStringLiteral("Flatpak")) {
+    expectedDir = flatpak;
+  } else if (absolute) {
+    expectedDir = home.filePath(xdgDataHome + QStringLiteral("/bottles"));
+  }
+  const QString selectedDir = BottlesLibrary::defaultDataDir();
+  QCOMPARE(selectedDir, expectedDir);
+  const auto bottles = BottlesLibrary::bottles(selectedDir);
+  QCOMPARE(bottles.size(), 1);
+  QCOMPARE(bottles.first().name, expectedBottle);
 }
 
 void TestBottlesLibrary::launchArgumentsMirrorBottlesOwnInvocation() {

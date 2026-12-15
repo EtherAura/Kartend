@@ -296,12 +296,13 @@ auto defaultDataDir() -> QString {
   const QString dataHome =
       QProcessEnvironment::systemEnvironment().value(QStringLiteral("XDG_DATA_HOME"));
   const QStringList candidates = {
-      (dataHome.isEmpty() ? QDir::homePath() + QStringLiteral("/.local/share") : dataHome) +
+      (QDir::isAbsolutePath(dataHome) ? dataHome
+                                      : QDir::homePath() + QStringLiteral("/.local/share")) +
           QStringLiteral("/bottles"),
       QDir::homePath() + QStringLiteral("/.var/app/com.usebottles.bottles/data/bottles"),
   };
   for (const QString &dir : candidates) {
-    if (QDir(dir + QStringLiteral("/bottles")).exists()) {
+    if (QFileInfo(dir + QStringLiteral("/bottles")).isDir()) {
       return dir;
     }
   }
