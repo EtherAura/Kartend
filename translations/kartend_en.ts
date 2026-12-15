@@ -4696,6 +4696,11 @@ Please remove shell metacharacters, backslashes, or other special characters.</t
     </message>
     <message>
         <location line="+1"/>
+        <source>Memory</source>
+        <translation>Memory</translation>
+    </message>
+    <message>
+        <location line="+1"/>
         <source>Generation</source>
         <translation>Generation</translation>
     </message>

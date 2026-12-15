@@ -123,13 +123,14 @@ void WikidataLogoProvider::fetchEntity(const Scraper::EntityScrapeTarget &target
           const WikidataLogoParser::EntityData &data = dataResult.value();
           if (data.logoFilename.isEmpty() && data.photoFilename.isEmpty() &&
               data.description.isEmpty() && data.manufacturerId.isEmpty() &&
-              data.enwikiTitle.isEmpty() && data.unitsSold.isEmpty()) {
+              data.enwikiTitle.isEmpty() && data.unitsSold.isEmpty() && data.memory.isEmpty()) {
             // The entity resolved but carries nothing usable — art OR
             // text. Only now is not-found honest; a logo-less entity
             // with a description is a metadata-only success, and one
             // whose only claim is the P18 photo still has art to retain
-            // (Kartend-5b5r1). The parsed units-sold quantity counts too:
-            // it needs no label hop and lands in customFields as is.
+            // (Kartend-5b5r1). The parsed units-sold quantity and memory
+            // capacity count too: neither needs a label hop and each lands
+            // in customFields as is.
             if (data.cpuId.isEmpty()) {
               callback(notFound("logo or descriptive data"));
               return;
@@ -278,6 +279,9 @@ void WikidataLogoProvider::finishEntityWithData(const QString &name, const QStri
     }
     if (!data.unitsSold.isEmpty()) {
       item.customFields.insert(QLatin1String(EntityMetadataStore::kFieldUnitsSold), data.unitsSold);
+    }
+    if (!data.memory.isEmpty()) {
+      item.customFields.insert(QLatin1String(EntityMetadataStore::kFieldMemory), data.memory);
     }
     if (!data.websiteUrl.isEmpty()) {
       item.customFields.insert(QLatin1String(EntityMetadataStore::kFieldWebsite), data.websiteUrl);
