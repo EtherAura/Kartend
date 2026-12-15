@@ -8,6 +8,7 @@
 #include <QMutexLocker>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QSet>
 #include <QStandardPaths>
 #include <QStringList>
 
@@ -400,10 +401,8 @@ SevenZipVersion runSevenZipVersionProbe(const QString &executable) {
   return version;
 }
 
-} // namespace
-
-SevenZipVersion probeSevenZipVersion() {
-  const QString executable = QStandardPaths::findExecutable(QStringLiteral("7z"));
+/// Cached probe of one resolved 7z path (see probeSevenZipVersion()).
+SevenZipVersion probeSevenZipVersionFor(const QString &executable) {
   if (executable.isEmpty()) return {};
   static QMutex cacheMutex;
   static QHash<QString, SevenZipVersion> cache;
@@ -417,12 +416,41 @@ SevenZipVersion probeSevenZipVersion() {
   return version;
 }
 
-QString outdatedSevenZipWarning() {
-  const SevenZipVersion version = probeSevenZipVersion();
+QString outdatedWarningFor(const SevenZipVersion &version) {
   if (!sevenZipPredatesSymlinkHardening(version)) return {};
   return QStringLiteral("The system's 7-Zip is version %1, older than %2. 7-Zip %2 or newer is "
                         "recommended for safe symbolic link handling during extraction.")
       .arg(version.toString(), kSevenZipSymlinkHardeningVersion.toString());
+}
+
+} // namespace
+
+SevenZipVersion probeSevenZipVersion() {
+  return probeSevenZipVersionFor(QStandardPaths::findExecutable(QStringLiteral("7z")));
+}
+
+QString outdatedSevenZipWarning() {
+  return outdatedWarningFor(probeSevenZipVersion());
+}
+
+bool claimSevenZipWarning(const QString &key) {
+  static QMutex claimedMutex;
+  static QSet<QString> claimed;
+  const QMutexLocker lock(&claimedMutex);
+  if (claimed.contains(key)) return false;
+  claimed.insert(key);
+  return true;
+}
+
+QString outdatedSevenZipWarningOnce() {
+  // Resolve once so the probed path and the claimed key are the same file.
+  const QString executable = QStandardPaths::findExecutable(QStringLiteral("7z"));
+  if (executable.isEmpty()) return {};
+  // The probe runs under its own cache mutex only; the claim mutex is taken
+  // afterwards and never held across a process spawn.
+  const QString warning = outdatedWarningFor(probeSevenZipVersionFor(executable));
+  if (warning.isEmpty()) return {};
+  return claimSevenZipWarning(executable) ? warning : QString();
 }
 
 } // namespace ArchiveSafety

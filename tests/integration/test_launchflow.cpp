@@ -845,13 +845,19 @@ void TestLaunchFlow::testArchiveExtractionBsdtarSafeArguments() {
   // bsdtar's default extract refuses ".." and absolute paths and will not
   // write through a symlink; -P (--absolute-paths) disables all three, and
   // --insecure is its long-standing alias. A short-option cluster carrying P
-  // (e.g. -xPf) relaxes it just the same.
+  // (e.g. -xPf) relaxes it just the same. -U (--unlink-first, also spelled
+  // --unlink) removes an existing file or symlink before writing, so it must
+  // never be passed either, alone or in a short cluster (e.g. -xUf).
   for (const QString &arg : extraction.args) {
     QVERIFY2(arg != QLatin1String("--absolute-paths") && arg != QLatin1String("--insecure"),
+             qPrintable(QStringLiteral("unsafe bsdtar extraction switch: ") + arg));
+    QVERIFY2(arg != QLatin1String("--unlink-first") && arg != QLatin1String("--unlink"),
              qPrintable(QStringLiteral("unsafe bsdtar extraction switch: ") + arg));
     const bool shortCluster =
         arg.startsWith(QLatin1Char('-')) && !arg.startsWith(QLatin1String("--"));
     QVERIFY2(!(shortCluster && arg.contains(QLatin1Char('P'))),
+             qPrintable(QStringLiteral("unsafe bsdtar extraction switch: ") + arg));
+    QVERIFY2(!(shortCluster && arg.contains(QLatin1Char('U'))),
              qPrintable(QStringLiteral("unsafe bsdtar extraction switch: ") + arg));
   }
   QCOMPARE(extraction.args, (QStringList{QStringLiteral("-xf"), run.archivePath}));

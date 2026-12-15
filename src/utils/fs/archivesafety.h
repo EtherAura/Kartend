@@ -104,6 +104,21 @@ inline constexpr SevenZipVersion kSevenZipSymlinkHardeningVersion{25, 1};
 /// (newer, or version unknown). Advisory only — callers still extract.
 [[nodiscard]] QString outdatedSevenZipWarning();
 
+/// Process-wide "log this once" latch: true only for the first call with a
+/// given @p key (compared exactly; an empty key is a key like any other),
+/// false for every later call with that key. Thread-safe: the check and the
+/// insert happen under one mutex, so of any number of concurrent first
+/// claims exactly one returns true.
+[[nodiscard]] bool claimSevenZipWarning(const QString &key);
+
+/// outdatedSevenZipWarning() at most once per process per resolved 7z
+/// executable: returns the identical warning text on the first call that
+/// finds that executable outdated, and empty afterwards (and whenever
+/// outdatedSevenZipWarning() would be empty). The version probe runs before
+/// the claim and outside its mutex. Extraction sites log this one so a user
+/// with an old 7-Zip sees the advice once, not on every extraction.
+[[nodiscard]] QString outdatedSevenZipWarningOnce();
+
 } // namespace ArchiveSafety
 
 #endif // ARCHIVESAFETY_H
