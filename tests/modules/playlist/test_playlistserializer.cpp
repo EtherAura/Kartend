@@ -10,6 +10,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJsonValue>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -30,6 +31,10 @@ private slots:
   void testJsonExport_omitsReservedKind();
   void testJsonExport_preservesGivenItemOrderInFile();
   void testParseJson_v1DocumentFallsBackToStatic();
+  void testParseJson_version_data();
+  void testParseJson_version();
+  void testParseJson_itemsField_data();
+  void testParseJson_itemsField();
   void testParseJson_missingVersionIsError();
   void testParseJson_malformedJsonIsError();
   void testParseJson_nonObjectRootIsError();
@@ -292,6 +297,69 @@ void TestPlaylistSerializer::testParseJson_v1DocumentFallsBackToStatic() {
   QCOMPARE(parsed.value().isSmart, false);
   QVERIFY(parsed.value().smartFilterJson.isEmpty());
   QCOMPARE(parsed.value().items.size(), 1);
+}
+
+void TestPlaylistSerializer::testParseJson_version_data() {
+  QTest::addColumn<QJsonValue>("version");
+  QTest::addColumn<bool>("expectError");
+
+  QTest::newRow("v1") << QJsonValue(1) << false;
+  QTest::newRow("v2") << QJsonValue(2) << false;
+  QTest::newRow("future-v3") << QJsonValue(3) << true;
+  QTest::newRow("fractional") << QJsonValue(2.9) << true;
+  QTest::newRow("string") << QJsonValue(QStringLiteral("2")) << true;
+}
+
+void TestPlaylistSerializer::testParseJson_version() {
+  QFETCH(QJsonValue, version);
+  QFETCH(bool, expectError);
+
+  const QString in = path(QStringLiteral("version.json"));
+  const QJsonObject doc{{QStringLiteral("kartend_playlist_version"), version},
+                        {QStringLiteral("items"), QJsonArray{}}};
+  const QByteArray json = QJsonDocument(doc).toJson();
+  QFile f(in);
+  QVERIFY(f.open(QIODevice::WriteOnly));
+  QCOMPARE(f.write(json), json.size());
+  QVERIFY(f.flush());
+  f.close();
+
+  const auto parsed = PlaylistSerializer::parseJsonFile(in);
+  QCOMPARE(parsed.isError(), expectError);
+}
+
+void TestPlaylistSerializer::testParseJson_itemsField_data() {
+  QTest::addColumn<QJsonValue>("items");
+  QTest::addColumn<bool>("expectError");
+
+  QTest::newRow("object") << QJsonValue(QJsonObject{}) << true;
+  QTest::newRow("string") << QJsonValue(QStringLiteral("[]")) << true;
+  QTest::newRow("missing") << QJsonValue(QJsonValue::Undefined) << false;
+  QTest::newRow("null") << QJsonValue(QJsonValue::Null) << false;
+  QTest::newRow("empty-array") << QJsonValue(QJsonArray{}) << false;
+}
+
+void TestPlaylistSerializer::testParseJson_itemsField() {
+  QFETCH(QJsonValue, items);
+  QFETCH(bool, expectError);
+
+  const QString in = path(QStringLiteral("items.json"));
+  QJsonObject doc{{QStringLiteral("kartend_playlist_version"), 2}};
+  if (!items.isUndefined()) {
+    doc.insert(QStringLiteral("items"), items);
+  }
+  const QByteArray json = QJsonDocument(doc).toJson();
+  QFile f(in);
+  QVERIFY(f.open(QIODevice::WriteOnly));
+  QCOMPARE(f.write(json), json.size());
+  QVERIFY(f.flush());
+  f.close();
+
+  const auto parsed = PlaylistSerializer::parseJsonFile(in);
+  QCOMPARE(parsed.isError(), expectError);
+  if (!expectError) {
+    QVERIFY(parsed.value().items.isEmpty());
+  }
 }
 
 void TestPlaylistSerializer::testParseJson_missingVersionIsError() {
