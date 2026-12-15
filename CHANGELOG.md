@@ -40,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A cut-off ES-DE gamelist no longer hides a game or replaces its title with unfinished metadata.
 - Artwork lookups can run alongside background cache warming without triggering
   spurious lock warnings under ThreadSanitizer. Concurrent lookups also update
   the optional debug log counter safely.
