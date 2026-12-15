@@ -1,6 +1,8 @@
 // ItchLibrary reads against a real on-disk butler.db staged per test (no DB
 // mocking, per CONTRIBUTING): the caves→games join, the classification filter,
 // schema tolerance, and the launch URI (Kartend-4cff2).
+#include <algorithm>
+
 #include <QDir>
 #include <QObject>
 #include <QSqlDatabase>
@@ -18,6 +20,7 @@ private slots:
   void cavesSchema_data();
   void cavesSchema();
   void readsInstalledCavesWithTitles();
+  void skipsMalformedCavesAndKeepsSeparateInstalls();
   void toleratesMissingGamesTable();
   void launchUriUsesCaveId();
   void launchUriPercentEncodesCaveId();
@@ -141,6 +144,43 @@ void TestItchLibrary::readsInstalledCavesWithTitles() {
   QCOMPARE(result.value().at(0).title, QStringLiteral("A Free Game"));
   QCOMPARE(result.value().at(0).caveId, QStringLiteral("cave-celeste"));
   QCOMPARE(result.value().at(1).title, QStringLiteral("orphaned-folder"));
+}
+
+void TestItchLibrary::skipsMalformedCavesAndKeepsSeparateInstalls() {
+  const QString configDir = createDatabase([](QSqlQuery &query) {
+    return query.exec(QStringLiteral("CREATE TABLE games (id INTEGER PRIMARY KEY, title TEXT, "
+                                     "classification TEXT)")) &&
+           query.exec(QStringLiteral("INSERT INTO games VALUES (1, 'Shared Game', 'game'), "
+                                     "(2, NULL, 'game'), (3, '', 'game')")) &&
+           query.exec(QStringLiteral("CREATE TABLE caves (id TEXT PRIMARY KEY, game_id INTEGER, "
+                                     "install_folder_name TEXT)")) &&
+           query.exec(QStringLiteral(
+               "INSERT INTO caves VALUES ('cave-shared', 1, 'first-install'), "
+               "(NULL, 1, 'null-id'), ('', 1, 'empty-id'), "
+               "('cave-null-title-and-folder', 2, NULL), ('cave-empty-title-and-folder', 3, ''), "
+               "('cave-fallback', 2, 'fallback\nfolder'), "
+               "('cave-shared-second', 1, 'second-install')"));
+  });
+  QVERIFY(!configDir.isEmpty());
+  const auto result = ItchLibrary::installedGames(configDir);
+  QVERIFY(!result.isError());
+
+  auto games = result.value();
+  QCOMPARE(games.size(), 3);
+  // Both installs have the same title, so their relative order is unspecified.
+  std::sort(games.begin(), games.end(),
+            [](const auto &a, const auto &b) { return a.caveId < b.caveId; });
+  QCOMPARE(games.at(0).caveId, QStringLiteral("cave-fallback"));
+  QCOMPARE(games.at(0).title, QStringLiteral("fallback\nfolder"));
+  QCOMPARE(ItchLibrary::launchUri(games.at(0)),
+           QStringLiteral("itch://caves/cave-fallback/launch"));
+  QCOMPARE(games.at(1).caveId, QStringLiteral("cave-shared"));
+  QCOMPARE(games.at(1).title, QStringLiteral("Shared Game"));
+  QCOMPARE(ItchLibrary::launchUri(games.at(1)), QStringLiteral("itch://caves/cave-shared/launch"));
+  QCOMPARE(games.at(2).caveId, QStringLiteral("cave-shared-second"));
+  QCOMPARE(games.at(2).title, QStringLiteral("Shared Game"));
+  QCOMPARE(ItchLibrary::launchUri(games.at(2)),
+           QStringLiteral("itch://caves/cave-shared-second/launch"));
 }
 
 void TestItchLibrary::toleratesMissingGamesTable() {
