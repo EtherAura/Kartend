@@ -53,6 +53,10 @@ Build options:
   --cmake-arg=ARG   Extra argument for the CMake configure step (repeatable;
                     later mode-derived flags still win on conflicts)
   --no-ccache       Disable ccache launcher even if installed
+  --no-lto          Configure with -DKARTEND_LTO=OFF: Release/RelWithDebInfo
+                    flags without link-time optimisation (faster test
+                    builds; releases keep the default ON). Same as
+                    KARTEND_LTO=OFF in the environment
   --clang           Force Clang/LLD toolchain for release builds (default:
                     use the system compiler; maintenance and PGO modes
                     require Clang and set this implicitly)
@@ -75,6 +79,13 @@ Maintenance-only:
                      pair it with KARTEND_TIDY_ONLY_FILES); 'off' = skip all
                      three (CI push-to-main runs the enforcing curated-check
                      clang-tidy gate in the workflow instead)
+
+Environment:
+  KARTEND_LTO=ON|OFF
+                    Link-time optimisation for every build mode (default ON;
+                    1/0/true/false/yes/no accepted, any case; unset or empty
+                    means ON; --no-lto overrides it). An existing build dir
+                    is re-configured with the new value.
 
 Environment (maintenance-only):
   KARTEND_TIDY_ONLY_FILES=PATH

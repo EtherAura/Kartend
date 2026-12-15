@@ -64,6 +64,10 @@ build_jobs=""
 #                   curated-check clang-tidy gate in the workflow instead;
 #                   the full advisory sweep runs nightly)
 analysis_mode="full"
+# Kartend-un6vh: --no-lto (or KARTEND_LTO=OFF in the environment) configures
+# with -DKARTEND_LTO=OFF; otherwise -DKARTEND_LTO=ON is passed explicitly so a
+# build dir configured OFF earlier goes back to LTO.
+no_lto_flag=false
 for arg in "$@"; do
   case "$arg" in
     -h|--help) usage; exit 0 ;;
@@ -94,6 +98,7 @@ for arg in "$@"; do
     --keep-builds) keep_builds=true ;;
     --cmake-arg=*) user_cmake_args+=("${arg#--cmake-arg=}") ;;
     --no-ccache)   use_ccache=false ;;
+    --no-lto)      no_lto_flag=true ;;
     --clang)       force_clang=true ;;
     --analysis=*)  analysis_mode="${arg#--analysis=}" ;;
     *)
@@ -184,6 +189,23 @@ if $run_tests && ! $build_tests; then
   exit 1
 fi
 
+# KARTEND_LTO (optional env): ON/OFF, case-insensitive, also 1/0/true/false/
+# yes/no. Unset or empty means the default (ON). --no-lto wins over the env.
+# The value is validated even with --no-lto so a typo never passes silently.
+lto_value="ON"
+lto_env="${KARTEND_LTO:-}"
+case "${lto_env,,}" in
+  ""|on|1|true|yes) ;;
+  off|0|false|no) lto_value="OFF" ;;
+  *)
+    printf "Error: KARTEND_LTO must be ON or OFF (also 1/0/true/false/yes/no), got '%s'.\n" "$lto_env" >&2
+    exit 2
+    ;;
+esac
+if $no_lto_flag; then
+  lto_value="OFF"
+fi
+
 # Kartend-z4ev0: KARTEND_TIDY_ONLY_FILES (optional env) scopes the
 # --maintenance clang-tidy pass to a newline-delimited list of .cpp paths
 # (see do_clang_tidy in lib/quality.sh). Validate it up front so a typo'd
@@ -231,7 +253,11 @@ fi
 # but before the flags derived from other CLI options (--tests, --coverage,
 # --no-ccache, sanitizers), which therefore still win over a conflicting
 # --cmake-arg. Add future cross-cutting args here.
-extra_cmake_args=()
+# -DKARTEND_LTO comes first, so an explicit --cmake-arg=-DKARTEND_LTO=... still
+# wins. It is passed on every configure (ON included): cmake re-runs on each
+# build.sh call, so a changed value rewrites the cached one and an incremental
+# build regenerates with it instead of keeping the old setting.
+extra_cmake_args=("-DKARTEND_LTO=$lto_value")
 if [ -n "$install_prefix" ]; then
   extra_cmake_args+=(-DCMAKE_INSTALL_PREFIX="$install_prefix")
 fi
