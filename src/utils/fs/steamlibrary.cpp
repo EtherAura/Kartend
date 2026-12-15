@@ -185,7 +185,7 @@ bool hasKeyInsensitive(const QVariantMap &node, QLatin1String key) {
 
 QString firstExistingFile(const QStringList &candidates) {
   for (const QString &path : candidates) {
-    if (QFileInfo::exists(path)) {
+    if (QFileInfo(path).isFile()) {
       return path;
     }
   }

@@ -26,6 +26,7 @@ private slots:
   void libraryFoldersIncludesSecondaryDrives();
   void installedGamesAcrossLibraries();
   void artworkBothLayouts();
+  void artworkRequiresRegularFiles();
   void traversingAppIdYieldsNoArtwork();
   void playedAppIdsReadsPlayRecords();
   void playedAppIdsMergesAccountsAndToleratesCasing();
@@ -247,6 +248,39 @@ void TestSteamLibrary::artworkBothLayouts() {
 
   const SteamLibrary::Artwork none = SteamLibrary::artworkFor(steamRoot(), "999");
   QVERIFY(none.cover.isEmpty());
+}
+
+void TestSteamLibrary::artworkRequiresRegularFiles() {
+  QTemporaryDir root;
+  QVERIFY(root.isValid());
+  const QString appId = QStringLiteral("220");
+  const QString cache = root.filePath(QStringLiteral("appcache/librarycache/"));
+  const QString appCache = cache + appId + QLatin1Char('/');
+  const QString portrait = appCache + QStringLiteral("library_600x900.jpg");
+  const QString fallback = appCache + QStringLiteral("library_600x900.png");
+  const QString hero = appCache + QStringLiteral("library_hero.jpg");
+
+  QVERIFY(QDir().mkpath(portrait));
+  QVERIFY(QDir().mkpath(hero));
+  writeFile(fallback, "x");
+  const auto artwork = SteamLibrary::artworkFor(root.path(), appId);
+  QCOMPARE(artwork.cover, fallback);
+  QVERIFY(artwork.hero.isEmpty());
+
+#ifdef Q_OS_UNIX
+  // QFile::link creates Windows shortcuts instead of filesystem symlinks there.
+  QVERIFY(QDir().rmdir(portrait));
+  QVERIFY(QFile::link(hero, portrait));
+  QCOMPARE(SteamLibrary::artworkFor(root.path(), appId).cover, fallback);
+
+  QVERIFY(QFile::remove(portrait));
+  QVERIFY(QFile::link(fallback, portrait));
+  QCOMPARE(SteamLibrary::artworkFor(root.path(), appId).cover, portrait);
+
+  QVERIFY(QFile::remove(fallback));
+  QVERIFY(QFileInfo(portrait).isSymLink());
+  QVERIFY(SteamLibrary::artworkFor(root.path(), appId).cover.isEmpty());
+#endif
 }
 
 // Kartend-9guwj: appId is read from the .acf VDF and interpolated BOTH as a
