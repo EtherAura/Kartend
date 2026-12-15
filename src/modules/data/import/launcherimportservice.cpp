@@ -866,8 +866,8 @@ auto syncEntries(const QList<GameEntry> &entries, const QString &sourceId, const
     result.errors.append(QStringLiteral("Cannot create artwork directory %1").arg(artworkDir));
   }
 
-  // Assign suffixes in a stable (title, target) order, reserving names occupied
-  // by files we don't own and reusing names occupied by our own stubs.
+  // Keep existing paths before assigning new names in stable (title, target)
+  // order. Metadata and artwork are looked up using those paths.
   QList<GameEntry> sorted = entries;
   std::sort(sorted.begin(), sorted.end(), [](const GameEntry &a, const GameEntry &b) {
     if (const int byTitle = a.title.compare(b.title); byTitle != 0) {
@@ -878,7 +878,22 @@ auto syncEntries(const QList<GameEntry> &entries, const QString &sourceId, const
 
   const QString dotExtension = QStringLiteral(".") + QLatin1String(KartLink::kExtension);
   const QDir stubs(stubDir);
-  const auto reserved = [&stubs, &sourceId](const QString &fileName) {
+  const QStringList stubFilter = {QStringLiteral("*") + dotExtension};
+  const auto isOwned = [&sourceId](const auto &parsed) {
+    return !sourceId.isEmpty() && !parsed.isError() && parsed.value().source == sourceId;
+  };
+  QHash<QString, QStringList> ownedNamesByTarget;
+  if (!sourceId.isEmpty()) {
+    for (const QString &fileName :
+         stubs.entryList(stubFilter, QDir::Files | QDir::NoSymLinks, QDir::Name)) {
+      const auto parsed = KartLink::read(stubs.filePath(fileName));
+      if (isOwned(parsed)) {
+        ownedNamesByTarget[parsed.value().target].append(fileName);
+      }
+    }
+  }
+
+  const auto reserved = [&stubs, &sourceId, &isOwned](const QString &fileName) {
     const QFileInfo candidate(stubs.filePath(fileName));
     if (candidate.isSymLink()) {
       return true;
@@ -886,20 +901,47 @@ auto syncEntries(const QList<GameEntry> &entries, const QString &sourceId, const
     if (!candidate.exists()) {
       return false;
     }
-    if (!candidate.isFile() || sourceId.isEmpty()) {
-      return true;
-    }
-    const auto parsed = KartLink::read(candidate.filePath());
-    return parsed.isError() || parsed.value().source != sourceId;
+    return !candidate.isFile() || sourceId.isEmpty() ||
+           !isOwned(KartLink::read(candidate.filePath()));
   };
   QHash<QString, GameEntry> desired; // stub file name → entry
+  QList<const GameEntry *> needsName;
   for (const GameEntry &entry : sorted) {
     const QString base = sanitizeStubBaseName(entry.title);
+    const QString prefix = base + QStringLiteral(" (");
+    const QString suffix = QStringLiteral(")") + dotExtension;
+    const auto names = ownedNamesByTarget.constFind(entry.target);
+    if (names != ownedNamesByTarget.constEnd()) {
+      const auto match = std::ranges::find_if(names.value(), [&](const QString &fileName) {
+        if (desired.contains(fileName)) {
+          return false;
+        }
+        if (fileName == base + dotExtension) {
+          return true;
+        }
+        if (!fileName.startsWith(prefix) || !fileName.endsWith(suffix)) {
+          return false;
+        }
+        const QString number =
+            fileName.mid(prefix.size(), fileName.size() - prefix.size() - suffix.size());
+        const int n = number.toInt();
+        return n >= 2 && number == QString::number(n);
+      });
+      if (match != names.value().constEnd()) {
+        desired.insert(*match, entry);
+        continue;
+      }
+    }
+    needsName.append(&entry);
+  }
+
+  for (const GameEntry *entry : needsName) {
+    const QString base = sanitizeStubBaseName(entry->title);
     QString fileName = base + dotExtension;
     for (int n = 2; desired.contains(fileName) || reserved(fileName); ++n) {
       fileName = base + QStringLiteral(" (%1)").arg(n) + dotExtension;
     }
-    desired.insert(fileName, entry);
+    desired.insert(fileName, *entry);
   }
 
   for (auto it = desired.constBegin(); it != desired.constEnd(); ++it) {
@@ -938,15 +980,14 @@ auto syncEntries(const QList<GameEntry> &entries, const QString &sourceId, const
   // Remove stale stubs — but only ones this source wrote (see the ownership
   // contract in the header): a hand-made stub or another source's stubs
   // sharing the folder must survive a sync.
-  QDirIterator stale(stubDir, {QStringLiteral("*.") + QLatin1String(KartLink::kExtension)},
-                     QDir::Files | QDir::NoSymLinks);
+  QDirIterator stale(stubDir, stubFilter, QDir::Files | QDir::NoSymLinks);
   while (stale.hasNext()) {
     const QString stubPath = stale.next();
     if (desired.contains(QFileInfo(stubPath).fileName()) || sourceId.isEmpty()) {
       continue;
     }
     const auto parsed = KartLink::read(stubPath);
-    if (parsed.isError() || parsed.value().source != sourceId) {
+    if (!isOwned(parsed)) {
       continue;
     }
     if (QFile::remove(stubPath)) {

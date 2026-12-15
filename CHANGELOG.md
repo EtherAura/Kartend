@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Imported launcher games keep their numbered shortcut and their artwork when
+  another game with the same shortcut name disappears.
 - Launcher imports use a numbered filename when a game would otherwise overwrite
   an existing shortcut from outside the import. The shortcut and its artwork are preserved.
 

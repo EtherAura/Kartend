@@ -39,6 +39,9 @@ private slots:
   void resyncIsIdempotent();
   void removesOnlyOwnedStaleStubs();
   void collisionNumberingIsStable();
+  void collisionSurvivorKeepsPathAndCover();
+  void keepsOnlyMatchingStubNames_data();
+  void keepsOnlyMatchingStubNames();
   void collisionPreservesExistingStubs_data();
   void collisionPreservesExistingStubs();
   void artworkFillMissingNeverOverwrites();
@@ -241,6 +244,116 @@ void TestLauncherImportService::collisionNumberingIsStable() {
       LauncherImportService::syncEntries(reversed, QStringLiteral("steam"), stubDir, artworkDir);
   QCOMPARE(second.written, 0);
   QCOMPARE(second.unchanged, 2);
+}
+
+void TestLauncherImportService::collisionSurvivorKeepsPathAndCover() {
+  QVERIFY(m_dir.isValid());
+  QString stubDir;
+  QString artworkDir;
+  freshDirs(stubDir, artworkDir);
+  const QString source = QStringLiteral("steam");
+  GameEntry first = entry(QStringLiteral("Same Name"), QStringLiteral("steam://rungameid/1"));
+  GameEntry survivor = entry(QStringLiteral("Same/Name"), QStringLiteral("steam://rungameid/2"));
+  first.coverPath = m_dir.filePath(QStringLiteral("first.jpg"));
+  survivor.coverPath = m_dir.filePath(QStringLiteral("survivor.jpg"));
+  const QByteArray firstCover = QByteArrayLiteral("first-cover");
+  const QByteArray survivorCover = QByteArrayLiteral("survivor-cover");
+  const auto stage = [](const QString &path, const QByteArray &bytes) {
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.flush();
+  };
+  const auto read = [](const QString &path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
+  };
+  QVERIFY(stage(first.coverPath, firstCover));
+  QVERIFY(stage(survivor.coverPath, survivorCover));
+
+  const QString firstPath = stubDir + QStringLiteral("/Same Name.kartlink");
+  const QString survivorPath = stubDir + QStringLiteral("/Same Name (2).kartlink");
+  const QString firstCoverPath = artworkDir + QStringLiteral("/front/Same Name.jpg");
+  const QString survivorCoverPath = artworkDir + QStringLiteral("/front/Same Name (2).jpg");
+  const auto initial =
+      LauncherImportService::syncEntries({first, survivor}, source, stubDir, artworkDir);
+  QVERIFY(initial.errors.isEmpty());
+  QCOMPARE(initial.written, 2);
+  QCOMPARE(initial.artworkCopied, 2);
+  const QByteArray firstBytes = read(firstPath);
+  const QByteArray survivorBytes = read(survivorPath);
+  QVERIFY(!firstBytes.isEmpty());
+  QVERIFY(!survivorBytes.isEmpty());
+  QCOMPARE(read(firstCoverPath), firstCover);
+  QCOMPARE(read(survivorCoverPath), survivorCover);
+
+  const auto removed = LauncherImportService::syncEntries({survivor}, source, stubDir, artworkDir);
+  QVERIFY(removed.errors.isEmpty());
+  QCOMPARE(removed.removed, 1);
+  QCOMPARE(removed.written, 0);
+  QCOMPARE(removed.unchanged, 1);
+  QVERIFY(!QFileInfo::exists(firstPath));
+  QCOMPARE(removed.syncedStubs.size(), 1);
+  QCOMPARE(removed.syncedStubs.front().target, survivor.target);
+  QCOMPARE(removed.syncedStubs.front().path, survivorPath);
+  QCOMPARE(read(survivorPath), survivorBytes);
+  QCOMPARE(read(survivorCoverPath), survivorCover);
+
+  const auto restored =
+      LauncherImportService::syncEntries({first, survivor}, source, stubDir, artworkDir);
+  QVERIFY(restored.errors.isEmpty());
+  QCOMPARE(restored.removed, 0);
+  QCOMPARE(restored.written, 1);
+  QCOMPARE(restored.unchanged, 1);
+  QCOMPARE(read(firstPath), firstBytes);
+  QCOMPARE(read(survivorPath), survivorBytes);
+
+  const auto reversed =
+      LauncherImportService::syncEntries({survivor, first}, source, stubDir, artworkDir);
+  QVERIFY(reversed.errors.isEmpty());
+  QCOMPARE(reversed.removed, 0);
+  QCOMPARE(reversed.written, 0);
+  QCOMPARE(reversed.unchanged, 2);
+  QCOMPARE(read(firstPath), firstBytes);
+  QCOMPARE(read(survivorPath), survivorBytes);
+}
+
+void TestLauncherImportService::keepsOnlyMatchingStubNames_data() {
+  QTest::addColumn<QString>("existingBase");
+  QTest::addColumn<bool>("keep");
+  QTest::newRow("numbered") << QStringLiteral("Game (12)") << true;
+  QTest::newRow("different base") << QStringLiteral("Other Game (12)") << false;
+  QTest::newRow("longer name") << QStringLiteral("Game (12) Extra") << false;
+  QTest::newRow("empty suffix") << QStringLiteral("Game ()") << false;
+  QTest::newRow("first name is unnumbered") << QStringLiteral("Game (1)") << false;
+#ifdef Q_OS_UNIX
+  QTest::newRow("newline in suffix") << QStringLiteral("Game (12\n)") << false;
+#endif
+}
+
+void TestLauncherImportService::keepsOnlyMatchingStubNames() {
+  QFETCH(QString, existingBase);
+  QFETCH(bool, keep);
+  QVERIFY(m_dir.isValid());
+  QString stubDir;
+  QString artworkDir;
+  freshDirs(stubDir, artworkDir);
+  QVERIFY(QDir().mkpath(stubDir));
+  const GameEntry game = entry(QStringLiteral("Game"), QStringLiteral("steam://rungameid/7"));
+  KartLink::LinkData data;
+  data.source = QStringLiteral("steam");
+  data.target = game.target;
+  data.title = game.title;
+  const QString existingPath = QDir(stubDir).filePath(existingBase + QStringLiteral(".kartlink"));
+  QVERIFY(KartLink::write(existingPath, data));
+
+  const auto result = LauncherImportService::syncEntries({game}, data.source, stubDir, artworkDir);
+  QVERIFY(result.errors.isEmpty());
+  QCOMPARE(result.unchanged, keep ? 1 : 0);
+  QCOMPARE(result.written, keep ? 0 : 1);
+  QCOMPARE(result.removed, keep ? 0 : 1);
+  QCOMPARE(QFileInfo::exists(existingPath), keep);
+  QCOMPARE(result.syncedStubs.size(), 1);
+  QCOMPARE(result.syncedStubs.front().path,
+           keep ? existingPath : QDir(stubDir).filePath(QStringLiteral("Game.kartlink")));
 }
 
 void TestLauncherImportService::collisionPreservesExistingStubs_data() {
