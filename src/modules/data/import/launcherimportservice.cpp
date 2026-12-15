@@ -866,9 +866,8 @@ auto syncEntries(const QList<GameEntry> &entries, const QString &sourceId, const
     result.errors.append(QStringLiteral("Cannot create artwork directory %1").arg(artworkDir));
   }
 
-  // Deterministic collision numbering: two titles that sanitize to the same
-  // basename get " (2)", " (3)" suffixes in a stable (title, target) order,
-  // so re-syncs assign the same names and don't churn the stubs.
+  // Assign suffixes in a stable (title, target) order, reserving names occupied
+  // by files we don't own and reusing names occupied by our own stubs.
   QList<GameEntry> sorted = entries;
   std::sort(sorted.begin(), sorted.end(), [](const GameEntry &a, const GameEntry &b) {
     if (const int byTitle = a.title.compare(b.title); byTitle != 0) {
@@ -878,11 +877,26 @@ auto syncEntries(const QList<GameEntry> &entries, const QString &sourceId, const
   });
 
   const QString dotExtension = QStringLiteral(".") + QLatin1String(KartLink::kExtension);
+  const QDir stubs(stubDir);
+  const auto reserved = [&stubs, &sourceId](const QString &fileName) {
+    const QFileInfo candidate(stubs.filePath(fileName));
+    if (candidate.isSymLink()) {
+      return true;
+    }
+    if (!candidate.exists()) {
+      return false;
+    }
+    if (!candidate.isFile() || sourceId.isEmpty()) {
+      return true;
+    }
+    const auto parsed = KartLink::read(candidate.filePath());
+    return parsed.isError() || parsed.value().source != sourceId;
+  };
   QHash<QString, GameEntry> desired; // stub file name → entry
   for (const GameEntry &entry : sorted) {
     const QString base = sanitizeStubBaseName(entry.title);
     QString fileName = base + dotExtension;
-    for (int n = 2; desired.contains(fileName); ++n) {
+    for (int n = 2; desired.contains(fileName) || reserved(fileName); ++n) {
       fileName = base + QStringLiteral(" (%1)").arg(n) + dotExtension;
     }
     desired.insert(fileName, entry);
@@ -925,10 +939,10 @@ auto syncEntries(const QList<GameEntry> &entries, const QString &sourceId, const
   // contract in the header): a hand-made stub or another source's stubs
   // sharing the folder must survive a sync.
   QDirIterator stale(stubDir, {QStringLiteral("*.") + QLatin1String(KartLink::kExtension)},
-                     QDir::Files);
+                     QDir::Files | QDir::NoSymLinks);
   while (stale.hasNext()) {
     const QString stubPath = stale.next();
-    if (desired.contains(QFileInfo(stubPath).fileName())) {
+    if (desired.contains(QFileInfo(stubPath).fileName()) || sourceId.isEmpty()) {
       continue;
     }
     const auto parsed = KartLink::read(stubPath);

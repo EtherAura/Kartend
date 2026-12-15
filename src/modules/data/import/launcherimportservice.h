@@ -271,6 +271,8 @@ struct FolderGamelistPlan {
 /// `{artworkDir}/front|logo|fanart/` and the preview video into
 /// `{artworkDir}/video/` only where no file with the stub's basename exists
 /// yet (scraped or hand-placed art is never clobbered).
+/// Existing paths reserve their names unless they are regular stubs with a
+/// nonempty source that exactly matches `sourceId`.
 /// Separated from syncSource so tests can drive it with a synthetic list.
 [[nodiscard]] SyncResult syncEntries(const QList<GameEntry> &entries, const QString &sourceId,
                                      const QString &stubDir, const QString &artworkDir);

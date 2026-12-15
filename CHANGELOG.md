@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the Windows installer or download the portable ZIP after a checksum check.
   Package-managed installations show the release page.
 
+### Fixed
+
+- Launcher imports use a numbered filename when a game would otherwise overwrite
+  an existing shortcut from outside the import. The shortcut and its artwork are preserved.
+
 ## [0.0.30] - 2026-12-18
 
 ### Added
