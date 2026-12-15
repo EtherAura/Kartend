@@ -100,9 +100,9 @@ struct ResolvedM3UEntry {
 /// exist in more than one collection resolve deterministically to the lowest
 /// collection uuid and are counted in @p ambiguous (Kartend-o84pt). Duplicate
 /// (uuid, path) pairs are dropped, reproducing addItem's idempotent
-/// de-duplication in memory.
-[[nodiscard]] QList<ResolvedM3UEntry> resolveM3UEntries(QSqlDatabase &db, const QStringList &paths,
-                                                        int &skipped, int &ambiguous);
+/// de-duplication in memory. A lookup query failure returns DatabaseQueryFailed.
+[[nodiscard]] ErrorUtils::Result<QList<ResolvedM3UEntry>>
+resolveM3UEntries(QSqlDatabase &db, const QStringList &paths, int &skipped, int &ambiguous);
 
 /// Insert resolved M3U entries into @p playlistId in a SINGLE transaction
 /// (Kartend-k695z — resolve everything first, then insert once, mirroring
