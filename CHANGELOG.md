@@ -44,6 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Kartend logs the upgrade advice for 7-Zip versions older than 25.01 only once
   per 7-Zip executable each time Kartend runs, even when several archives use it.
 - A cut-off ES-DE gamelist no longer hides a game or replaces its title with unfinished metadata.
+- ES-DE artwork import skips folders and links to folders so it can use an available image file.
 - Artwork lookups can run alongside background cache warming without triggering
   spurious lock warnings under ThreadSanitizer. Concurrent lookups also update
   the optional debug log counter safely.

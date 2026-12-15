@@ -279,8 +279,9 @@ QString mediaFor(const QString &mediaDir, const QString &systemName, const QStri
                        QLatin1Char('/') + baseName;
   for (const QString &extension : {QStringLiteral(".png"), QStringLiteral(".jpg"),
                                    QStringLiteral(".jpeg"), QStringLiteral(".webp")}) {
-    if (QFileInfo::exists(stem + extension)) {
-      return stem + extension;
+    const QString path = stem + extension;
+    if (QFileInfo(path).isFile()) {
+      return path;
     }
   }
   return {};
