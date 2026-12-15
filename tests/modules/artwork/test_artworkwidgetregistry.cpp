@@ -9,6 +9,8 @@
 #include "itemwidget.h"
 
 #include <optional>
+#include <QCoreApplication>
+#include <QEvent>
 #include <QObject>
 #include <QString>
 #include <QTest>
@@ -20,6 +22,8 @@ private slots:
   void enqueuePending_distinctPathsAreKept();
   void enqueuePending_capsAtKMaxPendingWithFifoEviction();
   void destroyedWidget_clearsOnlyItsEntries();
+  void destroyedWidget_whileRegistryAlive_isNoLongerReported();
+  void deferredDeleteWidget_whileRegistryAlive_isNoLongerReported();
 };
 
 void TestArtworkWidgetRegistry::enqueuePending_coalescesDuplicateWidgetPath() {
@@ -107,6 +111,72 @@ void TestArtworkWidgetRegistry::destroyedWidget_clearsOnlyItsEntries() {
   tile.reset();
   QCOMPARE(registry.pendingCount(), 1);
   QVERIFY(registry.isPendingFor(&survivor, survivorPath));
+}
+
+void TestArtworkWidgetRegistry::destroyedWidget_whileRegistryAlive_isNoLongerReported() {
+  // The registry outlives the widget: its destroyed handler runs after
+  // ~ItemWidget, while the object is only a QWidget. Under ASan/UBSan the
+  // cleanup must not downcast or call into it.
+  ArtworkWidgetRegistry registry;
+  std::optional<ItemWidget> tile;
+  auto *widget = &tile.emplace();
+  const auto path = QStringLiteral("/art/c.png");
+
+  registry.track(widget);
+  registry.markLoaded(widget, path);
+  ArtworkInfo request;
+  request.mediaItem = widget;
+  request.artworkPath = path;
+  registry.enqueuePending(request);
+  QVERIFY(registry.isLoaded(widget));
+  QVERIFY(registry.hasArtworkFor(widget));
+  QVERIFY(registry.isPendingFor(widget, path));
+  QCOMPARE(registry.loadedEntries().size(), 1);
+  QCOMPARE(registry.loadedEntries().first().first, widget);
+  QCOMPARE(registry.loadedEntries().first().second, path);
+
+  tile.reset();
+  QCOMPARE(registry.pendingCount(), 0);
+  QVERIFY(registry.loadedEntries().isEmpty());
+  QVERIFY(registry.takePending().isEmpty());
+
+  // Same storage, so the same address: nothing may be reported for it.
+  auto *replacement = &tile.emplace();
+  QCOMPARE(replacement, widget);
+  QVERIFY(!registry.isLoaded(replacement));
+  QVERIFY(!registry.hasArtworkFor(replacement));
+  QVERIFY(registry.pathFor(replacement).isEmpty());
+  QVERIFY(!registry.isPendingFor(replacement, path));
+  QVERIFY(registry.loadedEntries().isEmpty());
+}
+
+void TestArtworkWidgetRegistry::deferredDeleteWidget_whileRegistryAlive_isNoLongerReported() {
+  ArtworkWidgetRegistry registry;
+  ItemWidget survivor;
+  auto *doomed = new ItemWidget();
+  const auto path = QStringLiteral("/art/d.png");
+  const auto survivorPath = QStringLiteral("/art/e.png");
+
+  registry.track(doomed);
+  registry.track(&survivor);
+  registry.markLoaded(doomed, path);
+  registry.markLoaded(&survivor, survivorPath);
+  ArtworkInfo request;
+  request.mediaItem = doomed;
+  request.artworkPath = path;
+  registry.enqueuePending(request);
+  QCOMPARE(registry.loadedEntries().size(), 2);
+
+  doomed->deleteLater();
+  QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+  QCOMPARE(registry.pendingCount(), 0);
+  const auto entries = registry.loadedEntries();
+  QCOMPARE(entries.size(), 1);
+  QCOMPARE(entries.first().first, &survivor);
+  QCOMPARE(entries.first().second, survivorPath);
+  QVERIFY(registry.isLoaded(&survivor));
+  QVERIFY(registry.hasArtworkFor(&survivor));
 }
 
 QTEST_MAIN(TestArtworkWidgetRegistry)

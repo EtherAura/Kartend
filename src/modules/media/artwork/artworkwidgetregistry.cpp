@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <QApplication>
 #include <QMutexLocker>
+#include <utility>
 
 ArtworkWidgetRegistry::ArtworkWidgetRegistry(QObject *parent) : QObject(parent) {}
 
@@ -17,12 +18,14 @@ void ArtworkWidgetRegistry::track(ItemWidget *widget) {
     return;
   }
   widget->setProperty(PropertyKeys::TrackedByArtwork, true);
-  connect(widget, &QObject::destroyed, this, [this, widget] {
+  // destroyed is emitted from ~QWidget, after ~ItemWidget has run: the object
+  // is no longer an ItemWidget. Use the QObject* the signal carries as an
+  // address key only — no downcast, no call on it.
+  connect(widget, &QObject::destroyed, this, [this](QObject *object) {
     if (QApplication::closingDown()) {
       return;
     }
-    // The ItemWidget has been torn down. Use its address only as a key.
-    removeAllEntriesFor(widget);
+    removeAllEntriesForAddress(object);
   });
 }
 
@@ -33,7 +36,7 @@ void ArtworkWidgetRegistry::markLoaded(ItemWidget *widget, const QString &path) 
   QMutexLocker locker(&m_mutex);
   m_widgetToPath[widget] = path;
   if (!m_loadedSet.contains(widget)) {
-    m_loaded.append(widget);
+    m_loaded.append(QPointer<QObject>(widget));
     m_loadedSet.insert(widget);
   }
 }
@@ -57,9 +60,9 @@ bool ArtworkWidgetRegistry::hasArtworkFor(ItemWidget *widget) const {
 QList<QPair<ItemWidget *, QString>> ArtworkWidgetRegistry::loadedEntries() const {
   QList<QPair<ItemWidget *, QString>> out;
   out.reserve(m_loaded.size());
-  for (const QPointer<ItemWidget> &widget : m_loaded) {
-    if (widget) {
-      out.append({widget.data(), m_widgetToPath.value(widget.data())});
+  for (const QPointer<QObject> &entry : m_loaded) {
+    if (auto *widget = qobject_cast<ItemWidget *>(entry.data())) {
+      out.append({widget, m_widgetToPath.value(widget)});
     }
   }
   return out;
@@ -81,7 +84,8 @@ void ArtworkWidgetRegistry::enqueuePending(const ArtworkInfo &info) {
   // would otherwise queue dozens of identical requests that all do the same
   // disk read on the worker pool.
   for (const auto &existing : m_pending) {
-    if (existing.mediaItem == info.mediaItem && existing.artworkPath == info.artworkPath) {
+    if (existing.info.mediaItem == info.mediaItem &&
+        existing.info.artworkPath == info.artworkPath) {
       return;
     }
   }
@@ -94,7 +98,10 @@ void ArtworkWidgetRegistry::enqueuePending(const ArtworkInfo &info) {
     m_pending.removeFirst();
   }
 
-  m_pending.append(info);
+  // The widget is alive here, so reading the guard is safe; keep its address
+  // for removeAllEntriesForAddress.
+  const QObject *key = info.mediaItem.isNull() ? nullptr : info.mediaItem.data();
+  m_pending.append(PendingEntry{.info = info, .key = key});
 }
 
 int ArtworkWidgetRegistry::pendingCount() const {
@@ -107,15 +114,19 @@ bool ArtworkWidgetRegistry::isPendingFor(ItemWidget *widget, const QString &path
     return false;
   }
   QMutexLocker locker(&m_mutex);
-  return std::ranges::any_of(m_pending, [&](const ArtworkInfo &info) {
-    return info.mediaItem == widget && info.artworkPath == path;
+  return std::ranges::any_of(m_pending, [&](const PendingEntry &entry) {
+    return entry.info.mediaItem == widget && entry.info.artworkPath == path;
   });
 }
 
 QList<ArtworkInfo> ArtworkWidgetRegistry::takePending() {
   QMutexLocker locker(&m_mutex);
   QList<ArtworkInfo> out;
-  out.swap(m_pending);
+  out.reserve(m_pending.size());
+  for (PendingEntry &entry : m_pending) {
+    out.append(std::move(entry.info));
+  }
+  m_pending.clear();
   return out;
 }
 
@@ -123,14 +134,23 @@ void ArtworkWidgetRegistry::removeAllEntriesFor(ItemWidget *widget) {
   if (!widget) {
     return;
   }
+  removeAllEntriesForAddress(widget);
+}
+
+void ArtworkWidgetRegistry::removeAllEntriesForAddress(const QObject *key) {
+  if (!key) {
+    return;
+  }
   QMutexLocker locker(&m_mutex);
-  // Guarded pointers may have cleared before the destroyed handler runs.
+  // Guarded pointers may have cleared before the destroyed handler runs. Only
+  // isNull() and address comparisons here: QPointer<ItemWidget>::data() or its
+  // bool conversion would downcast a widget that is mid-destruction.
   m_loaded.removeIf(
-      [widget](const QPointer<ItemWidget> &entry) { return !entry || entry.data() == widget; });
-  m_loadedSet.remove(widget);
-  m_widgetToPath.remove(widget);
-  m_pending.removeIf([widget](const ArtworkInfo &info) {
-    return !info.mediaItem || info.mediaItem.data() == widget;
+      [key](const QPointer<QObject> &entry) { return entry.isNull() || entry.data() == key; });
+  m_loadedSet.remove(key);
+  m_widgetToPath.remove(key);
+  m_pending.removeIf([key](const PendingEntry &entry) {
+    return entry.info.mediaItem.isNull() || entry.key == key;
   });
 }
 
@@ -148,7 +168,7 @@ void ArtworkWidgetRegistry::blockSignalsAndClearAll() {
   // internals while holding m_mutex invites lock-ordering surprises
   // (Kartend-cmao). QList is copy-on-write so the snapshot is cheap, and
   // QPointer null-checks guard a widget destroyed in between.
-  QList<QPointer<ItemWidget>> widgets;
+  QList<QPointer<QObject>> widgets;
   {
     QMutexLocker locker(&m_mutex);
     widgets = m_loaded;
@@ -157,7 +177,7 @@ void ArtworkWidgetRegistry::blockSignalsAndClearAll() {
     m_widgetToPath.clear();
     m_pending.clear();
   }
-  for (const QPointer<ItemWidget> &widget : widgets) {
+  for (const QPointer<QObject> &widget : widgets) {
     if (widget) {
       widget->blockSignals(true);
     }

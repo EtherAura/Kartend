@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <atomic>
 #include <memory>
+#include <optional>
 #include <QApplication>
 #include <QDateTime>
 #include <QFile>
@@ -68,6 +69,7 @@ private slots:
   void testCancelAllArtworkLoading_clearsPending();
   void testDestruct_withInFlightDispatch_doesNotCrash();
   void testSubcollectionArtwork_survivesNameThatDiffersFromFile();
+  void testLoadedWidgetDestroyed_whileManagerAlive_dropsItsArtwork();
 
   void testDispatcher_decodeSize_data();
   void testDispatcher_decodeSize();
@@ -412,6 +414,36 @@ void TestArtworkManager::testSubcollectionArtwork_survivesNameThatDiffersFromFil
 
   // The decode is off-thread; spin until it lands rather than sleeping.
   QTRY_VERIFY_WITH_TIMEOUT(manager.hasArtworkForWidget(&widget), 5000);
+}
+
+void TestArtworkManager::testLoadedWidgetDestroyed_whileManagerAlive_dropsItsArtwork() {
+  // The tile dies before the manager (and its registry). The registry's
+  // destroyed handler then runs on an object that is no longer an ItemWidget;
+  // under ASan/UBSan it must clean up without a report.
+  const QString artPath = m_tempDir.path() + "/DestroyedTile.png";
+  QPixmap onDisk(64, 64);
+  onDisk.fill(Qt::blue);
+  QVERIFY(onDisk.save(artPath, "PNG"));
+
+  ArtworkManager manager;
+  wireSetup(&manager);
+
+  std::optional<ItemWidget> tile;
+  auto *widget = &tile.emplace();
+  widget->setItemDimensions(220, 280);
+  widget->setAsSubcollection(0, QStringLiteral("Destroyed"));
+
+  ArtworkInfo info{QPointer<ItemWidget>(widget), artPath};
+  info.widgetIdentity = widget->getItemName();
+  manager.loadArtworkParallel({info}, /*highPriority=*/true);
+  QTRY_VERIFY_WITH_TIMEOUT(manager.hasArtworkForWidget(widget), 5000);
+
+  tile.reset();
+
+  // Same storage, so the same address: the dead tile's artwork must be gone.
+  auto *replacement = &tile.emplace();
+  QCOMPARE(replacement, widget);
+  QVERIFY(!manager.hasArtworkForWidget(replacement));
 }
 
 // ─── ArtworkLoadDispatcher decode size ─────────────────────────────────────
