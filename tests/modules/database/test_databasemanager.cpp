@@ -29,6 +29,7 @@
 #include "collection/typehelpers.h"
 #include "databasemanager.h"
 #include "itemartwork.h"
+#include "itemmetadata.h"
 #include "pathutils.h"
 #include "sessionmanager.h"
 
@@ -83,6 +84,13 @@ private slots:
   void testSaveItemArtwork_galleryOnlyTypeLeavesArtworkPathUntouched();
   void testRemoveItemArtwork_retractsTheLinkItHadWrittenThrough();
   void testRemoveItemArtwork_keepsAnAutoDiscoveredCover();
+
+  // Item-metadata cache: batch load, save invalidation, external-writer hook
+  // (Kartend-jot5p) ------------------------------------------------------------
+  void testLoadItemMetadataBatch_returnsSavedRowAndKeyedStub();
+  void testLoadItemMetadataBatch_cachesUntilExternalWriteIsInvalidated();
+  void testSaveItemMetadata_invalidatesStubCachedByBatch();
+  void testLoadItemMetadataBatch_duplicatePathReturnedOnce();
 
 private:
   std::unique_ptr<SessionManager> m_session;
@@ -1101,6 +1109,157 @@ void TestDatabaseManager::testRemoveItemArtwork_keepsAnAutoDiscoveredCover() {
                                            "WHERE path='%1'")
                                 .arg(itemPath)),
            autoCover);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Item-metadata cache (Kartend-jot5p)
+//
+// LibraryToolsController::bulkEditInteractive relies on this contract: a batch
+// load back-populates the per-item cache, saveItemMetadata drops the entry it
+// wrote, and a writer on another connection (BulkEditService) is made visible
+// by invalidateMetadataCacheItem.
+// ─────────────────────────────────────────────────────────────────────────────
+
+namespace {
+ItemMetadataStore::ItemMetadata makeMetadata(const QString &uuid, const QString &path,
+                                             const QString &title) {
+  ItemMetadataStore::ItemMetadata md;
+  md.collectionUuid = uuid;
+  md.path = path;
+  md.title = title;
+  return md;
+}
+
+/// Commits @p md through a second, independent connection on @p dbPath, the
+/// way BulkEditService writes behind DatabaseManager's back. The connection is
+/// closed and removed before returning so no registration leaks.
+bool saveThroughSecondConnection(const QString &dbPath, const ItemMetadataStore::ItemMetadata &md) {
+  const QString conn = QStringLiteral("test_dbmgr_external_metadata_writer");
+  bool ok = false;
+  {
+    QSqlDatabase ext = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), conn);
+    ext.setDatabaseName(dbPath);
+    if (ext.open()) {
+      {
+        QSqlQuery pragma(ext);
+        pragma.exec(QStringLiteral("PRAGMA busy_timeout = 5000"));
+      }
+      ok = !ItemMetadataStore::save(ext, md).isError();
+      ext.close();
+    }
+  }
+  QSqlDatabase::removeDatabase(conn);
+  return ok;
+}
+} // namespace
+
+// (a) A saved path comes back with its row; a never-saved path comes back as a
+// keyed stub carrying its collection uuid and path but no data.
+void TestDatabaseManager::testLoadItemMetadataBatch_returnsSavedRowAndKeyedStub() {
+  m_session = std::make_unique<SessionManager>();
+  auto appCtx = makeCtxWithSession(m_session.get());
+  DatabaseManager db(&appCtx);
+  db.initDatabase();
+
+  const QString uuid = QStringLiteral("jot5p-batch-uuid");
+  const QString saved = QStringLiteral("/m/jot5p/saved.bin");
+  const QString unsaved = QStringLiteral("/m/jot5p/never-saved.bin");
+  QVERIFY(db.saveItemMetadata(makeMetadata(uuid, saved, QStringLiteral("Saved Title"))));
+
+  const auto out = db.loadItemMetadataBatch(uuid, {saved, unsaved});
+
+  QCOMPARE(out.size(), 2);
+  QVERIFY(out.contains(saved));
+  QVERIFY(out.contains(unsaved));
+  QCOMPARE(out.value(saved).title, QStringLiteral("Saved Title"));
+  QCOMPARE(out.value(saved).collectionUuid, uuid);
+  QCOMPARE(out.value(saved).path, saved);
+  QCOMPARE(out.value(unsaved).collectionUuid, uuid);
+  QCOMPARE(out.value(unsaved).path, unsaved);
+  QVERIFY(out.value(unsaved).title.isEmpty());
+}
+
+// (b) The batch back-populates the cache: a row committed on another
+// connection stays invisible until invalidateMetadataCacheItem drops it.
+void TestDatabaseManager::testLoadItemMetadataBatch_cachesUntilExternalWriteIsInvalidated() {
+  m_session = std::make_unique<SessionManager>();
+  auto appCtx = makeCtxWithSession(m_session.get());
+  DatabaseManager db(&appCtx);
+  db.initDatabase();
+
+  const QString dbPath = db.databaseFilePath();
+  QVERIFY(!dbPath.isEmpty());
+  const QString uuid = QStringLiteral("jot5p-external-uuid");
+  const QString path = QStringLiteral("/m/jot5p/external.bin");
+
+  // saveItemMetadata invalidates, so only the batch below can fill the cache.
+  QVERIFY(db.saveItemMetadata(makeMetadata(uuid, path, QStringLiteral("Before"))));
+  QCOMPARE(db.loadItemMetadataBatch(uuid, {path}).value(path).title, QStringLiteral("Before"));
+
+  QVERIFY(saveThroughSecondConnection(dbPath, makeMetadata(uuid, path, QStringLiteral("After"))));
+
+  // Served from the cache the batch filled: the external commit is not seen.
+  QCOMPARE(db.loadItemMetadata(uuid, path).title, QStringLiteral("Before"));
+  QCOMPARE(db.loadItemMetadataBatch(uuid, {path}).value(path).title, QStringLiteral("Before"));
+
+  db.invalidateMetadataCacheItem(uuid, path);
+
+  QCOMPARE(db.loadItemMetadata(uuid, path).title, QStringLiteral("After"));
+  db.invalidateMetadataCacheItem(uuid, path);
+  QCOMPARE(db.loadItemMetadataBatch(uuid, {path}).value(path).title, QStringLiteral("After"));
+}
+
+// (c) A stub the batch cached for a never-saved path must not mask a later
+// saveItemMetadata on that path.
+void TestDatabaseManager::testSaveItemMetadata_invalidatesStubCachedByBatch() {
+  m_session = std::make_unique<SessionManager>();
+  auto appCtx = makeCtxWithSession(m_session.get());
+  DatabaseManager db(&appCtx);
+  db.initDatabase();
+
+  const QString dbPath = db.databaseFilePath();
+  QVERIFY(!dbPath.isEmpty());
+  const QString uuid = QStringLiteral("jot5p-stub-uuid");
+  const QString path = QStringLiteral("/m/jot5p/stub.bin");
+
+  const auto first = db.loadItemMetadataBatch(uuid, {path});
+  QVERIFY(first.contains(path));
+  QVERIFY(first.value(path).title.isEmpty());
+
+  // Prove the stub really is cached: a row written behind the manager's back
+  // is not seen through it yet.
+  QVERIFY(saveThroughSecondConnection(dbPath, makeMetadata(uuid, path, QStringLiteral("Hidden"))));
+  QVERIFY(db.loadItemMetadata(uuid, path).title.isEmpty());
+
+  QVERIFY(db.saveItemMetadata(makeMetadata(uuid, path, QStringLiteral("Saved"))));
+
+  QCOMPARE(db.loadItemMetadata(uuid, path).title, QStringLiteral("Saved"));
+  QCOMPARE(db.loadItemMetadataBatch(uuid, {path}).value(path).title, QStringLiteral("Saved"));
+}
+
+// (d) A path listed twice comes back once with its value, on both the cold
+// (SQL) and the warm (cache) walk.
+void TestDatabaseManager::testLoadItemMetadataBatch_duplicatePathReturnedOnce() {
+  m_session = std::make_unique<SessionManager>();
+  auto appCtx = makeCtxWithSession(m_session.get());
+  DatabaseManager db(&appCtx);
+  db.initDatabase();
+
+  const QString uuid = QStringLiteral("jot5p-dup-uuid");
+  const QString path = QStringLiteral("/m/jot5p/dup.bin");
+  const QString other = QStringLiteral("/m/jot5p/dup-other.bin");
+  QVERIFY(db.saveItemMetadata(makeMetadata(uuid, path, QStringLiteral("Dup Title"))));
+
+  const auto cold = db.loadItemMetadataBatch(uuid, {path, other, path});
+  QCOMPARE(cold.size(), 2);
+  QCOMPARE(cold.value(path).title, QStringLiteral("Dup Title"));
+  QCOMPARE(cold.value(path).path, path);
+  QVERIFY(cold.value(other).title.isEmpty());
+
+  const auto warm = db.loadItemMetadataBatch(uuid, {path, path});
+  QCOMPARE(warm.size(), 1);
+  QCOMPARE(warm.value(path).title, QStringLiteral("Dup Title"));
+  QCOMPARE(warm.value(path).path, path);
 }
 
 QTEST_MAIN(TestDatabaseManager)
