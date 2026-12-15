@@ -33,6 +33,11 @@ inline constexpr auto kSourceItch = "itch";
 inline constexpr auto kSourceBottles = "bottles";
 inline constexpr auto kSourceXdg = "xdg";
 inline constexpr auto kSourceEsde = "esde";
+// Kartend-1bwzs: EmulationStation-style ROM folders (Batocera, RetroPie,
+// Recalbox), gamelist.xml inside each system folder. Like the ids above it is
+// the managed folder name under launcher-imports/ and the `source` written into
+// every stub, so it is on-disk state and must not be renamed.
+inline constexpr auto kSourceEsFolder = "esfolder";
 
 /// How much of a launcher's library to import (Kartend-el5st). Steam is the
 /// only source that honours anything beyond Installed — Flatpak and Lutris
@@ -254,6 +259,26 @@ struct FolderGamelistPlan {
 /// nothing; it is never taken as the current directory. Planning only.
 [[nodiscard]] QList<FolderGamelistPlan> planGamelistRomsRoot(const QString &romsRoot);
 
+/// Syncs ONE EmulationStation-style system folder (Kartend-1bwzs): runs
+/// planFolderGamelist(systemRoot) — its gamelist.xml plus the unlisted ROM
+/// files, hidden games left out — and hands each planned GameEntry to
+/// syncEntries under kSourceEsFolder, so the stub, stale-stub and fill-missing
+/// artwork rules are exactly the other sources'. Only the GameEntry is used:
+/// the gamelist's text metadata (description, developer, …) is NOT applied
+/// here and is left for a later metadata pass.
+///
+/// Callers pass the per-slice dirs built from defaultBaseDir(kSourceEsFolder,
+/// <system short name>), never one dir shared by several systems: syncEntries
+/// deletes every kSourceEsFolder stub the plan does not carry, so a shared
+/// folder would let one system's sync delete another's stubs.
+///
+/// A `systemRoot` that is not an existing directory (blank, missing, a file, an
+/// unmounted card) writes and deletes nothing and returns an error instead: an
+/// absent folder is not an empty system, and syncing it as one would delete
+/// every stub of the collection.
+[[nodiscard]] SyncResult syncFolderGamelist(const QString &systemRoot, const QString &stubDir,
+                                            const QString &artworkDir);
+
 /// listGames + syncEntries in one call — the normal production path.
 ///
 /// Pass the scope the collection was imported with, not a fresh default:
@@ -261,6 +286,12 @@ struct FolderGamelistPlan {
 /// carries, so re-syncing a wide-tier collection at Installed would delete
 /// every not-installed game it holds. Callers read it back from
 /// CollectionConfig::importScope (Kartend-el5st).
+///
+/// kSourceEsFolder is refused: it writes and deletes nothing and returns a
+/// SyncResult carrying an error. listGames has no ROMs root for that id and
+/// would list no games, so syncing it here would delete every esfolder stub in
+/// `stubDir`. Callers use syncFolderGamelist until a persisted ROMs root exists
+/// (Kartend-1bwzs).
 [[nodiscard]] SyncResult syncSource(const QString &sourceId, const QString &stubDir,
                                     const QString &artworkDir,
                                     ImportScope scope = ImportScope::Installed,

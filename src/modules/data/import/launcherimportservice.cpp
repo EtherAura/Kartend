@@ -601,6 +601,30 @@ auto planGamelistRomsRoot(const QString &romsRoot) -> QList<FolderGamelistPlan> 
   return plans;
 }
 
+auto syncFolderGamelist(const QString &systemRoot, const QString &stubDir,
+                        const QString &artworkDir) -> SyncResult {
+  // An absent folder (unmounted card, renamed share) is not an empty system:
+  // planning it would yield no games and syncEntries would then delete every
+  // stub of the collection. Refuse before anything is touched.
+  if (systemRoot.trimmed().isEmpty() || !QFileInfo(systemRoot).isDir()) {
+    SyncResult refused;
+    refused.errors.append(QStringLiteral("System folder %1 is not a directory").arg(systemRoot));
+    return refused;
+  }
+  const FolderGamelistPlan plan = planFolderGamelist(systemRoot);
+  if (plan.slice.key.isEmpty()) {
+    SyncResult refused; // "/" or a drive root names no system
+    refused.errors.append(QStringLiteral("System folder %1 names no system").arg(systemRoot));
+    return refused;
+  }
+  QList<GameEntry> entries;
+  entries.reserve(plan.games.size());
+  for (const FolderGamelistEntry &game : plan.games) {
+    entries.append(game.entry); // text metadata is a later pass's job
+  }
+  return syncEntries(entries, QString::fromLatin1(kSourceEsFolder), stubDir, artworkDir);
+}
+
 auto sourceSlices(const QString &sourceId) -> QList<SourceSlice> {
   QList<SourceSlice> slices;
   // Only ES-DE splits. Everything else is one collection per source, and an
@@ -846,6 +870,15 @@ auto listGames(const QString &sourceId, ImportScope scope, const QString &source
 
 auto syncSource(const QString &sourceId, const QString &stubDir, const QString &artworkDir,
                 ImportScope scope, const QString &sourceKey) -> SyncResult {
+  // listGames has no ROMs root for kSourceEsFolder and returns nothing, so
+  // syncEntries would delete every esfolder stub in stubDir. Refuse instead;
+  // syncFolderGamelist is the entry point until a ROMs root is persisted.
+  if (sourceId == QLatin1String(kSourceEsFolder)) {
+    SyncResult refused;
+    refused.errors.append(
+        QStringLiteral("Source %1 is synced per system folder, not by source id").arg(sourceId));
+    return refused;
+  }
   return syncEntries(listGames(sourceId, scope, sourceKey), sourceId, stubDir, artworkDir);
 }
 
