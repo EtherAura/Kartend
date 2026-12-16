@@ -32,6 +32,10 @@ class TestDatPackImport : public QObject {
 private slots:
   void importsFolderOfDatsFlattened();
   void importsSingleDatFile();
+  void preservesDatOnSelfImport();
+  void preservesDatOnSymlinkImport();
+  void preservesDatOnDirectorySelfImport();
+  void refreshesDatFromDifferentDirectory();
   void rejectsNonDatFile();
   void errorsOnMissingSourceAndEmptyFolder();
   void importsZipWhenToolPresent();
@@ -73,6 +77,68 @@ void TestDatPackImport::importsSingleDatFile() {
   QVERIFY(res.isOk());
   QCOMPARE(res.value().size(), 1);
   QVERIFY(QFile::exists(lib + QStringLiteral("/Catalogue.dat")));
+}
+
+void TestDatPackImport::preservesDatOnSelfImport() {
+  QTemporaryDir dest;
+  QVERIFY(dest.isValid());
+  QFile dat(dest.filePath(QStringLiteral("x.dat")));
+  writeFile(dat.fileName(), "original DAT");
+
+  const auto res = DatPackImport::importInto(dat.fileName(), dest.path());
+  QVERIFY(dat.open(QIODevice::ReadOnly));
+  QCOMPARE(dat.readAll(), QByteArray("original DAT"));
+  QVERIFY(res.isOk());
+  QCOMPARE(res.value(), QStringList{dat.fileName()});
+}
+
+void TestDatPackImport::preservesDatOnSymlinkImport() {
+  QTemporaryDir dest;
+  QTemporaryDir other;
+  QVERIFY(dest.isValid());
+  QVERIFY(other.isValid());
+  QFile dat(dest.filePath(QStringLiteral("x.dat")));
+  writeFile(dat.fileName(), "original DAT");
+  const QString link = other.filePath(QStringLiteral("x.dat"));
+  if (!QFile::link(dat.fileName(), link) || !QFileInfo(link).isSymbolicLink()) {
+    QSKIP("QFile::link could not create a filesystem symlink");
+  }
+
+  const auto res = DatPackImport::importInto(link, dest.path());
+  QVERIFY(dat.open(QIODevice::ReadOnly));
+  QCOMPARE(dat.readAll(), QByteArray("original DAT"));
+  QVERIFY(res.isOk());
+  QCOMPARE(res.value(), QStringList{dat.fileName()});
+}
+
+void TestDatPackImport::preservesDatOnDirectorySelfImport() {
+  QTemporaryDir dest;
+  QVERIFY(dest.isValid());
+  QFile dat(dest.filePath(QStringLiteral("x.dat")));
+  writeFile(dat.fileName(), "original DAT");
+
+  const auto res = DatPackImport::importInto(dest.path(), dest.path());
+  QVERIFY(dat.open(QIODevice::ReadOnly));
+  QCOMPARE(dat.readAll(), QByteArray("original DAT"));
+  QVERIFY(res.isOk());
+  QCOMPARE(res.value(), QStringList{dat.fileName()});
+}
+
+void TestDatPackImport::refreshesDatFromDifferentDirectory() {
+  QTemporaryDir dest;
+  QTemporaryDir other;
+  QVERIFY(dest.isValid());
+  QVERIFY(other.isValid());
+  QFile dat(dest.filePath(QStringLiteral("x.dat")));
+  writeFile(dat.fileName(), "original DAT");
+  const QString source = other.filePath(QStringLiteral("x.dat"));
+  writeFile(source, "refreshed DAT");
+
+  const auto res = DatPackImport::importInto(source, dest.path());
+  QVERIFY(dat.open(QIODevice::ReadOnly));
+  QCOMPARE(dat.readAll(), QByteArray("refreshed DAT"));
+  QVERIFY(res.isOk());
+  QCOMPARE(res.value(), QStringList{dat.fileName()});
 }
 
 void TestDatPackImport::rejectsNonDatFile() {
