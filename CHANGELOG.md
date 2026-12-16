@@ -40,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - DAT Audit now records why a CHD is listed as corrupt, including when an old
   version 3 CHD needs converting with chdman.
 - M3U imports now report database lookup errors instead of creating incomplete playlists.
+- Multi-disc releases stay separate when punctuation or long titles would give them the same playlist filename.
 - Exporting a playlist that no longer exists to M3U now reports an error instead of
   overwriting the destination with an empty playlist.
 - Steam libraries listed after a very deeply nested section are now detected.

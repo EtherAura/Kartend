@@ -31,11 +31,9 @@ namespace MultiDiscCollapse {
 
 namespace {
 
-// Length of the directory digest appended to a playlist file name when two
-// releases in different folders share a base title. Eight hex characters is
-// ~4 billion buckets over a set that is realistically single-digit — the
-// collision risk is negligible and the name stays readable.
-constexpr int DIR_DIGEST_CHARS = 8;
+// Eight hex characters keep the suffix readable and give roughly four billion
+// possible values for the few releases that share a sanitized name.
+constexpr int RELEASE_DIGEST_CHARS = 8;
 
 void reportQueryFailure(const QString &what, const QSqlQuery &query) {
   ErrorUtils::logError(ErrorContext::warning(ErrorCode::DatabaseQueryFailed, what,
@@ -78,13 +76,10 @@ void reportQueryFailure(const QString &what, const QSqlQuery &query) {
 
 /// Playlist file name per group, disambiguated deterministically.
 ///
-/// Two releases that share a base title under different folders would otherwise
-/// both want "<Title>.m3u" in the collection's single managed directory. The
-/// suffix is derived from the release's directory and applied to EVERY member
-/// of a colliding set — never "first one wins" — because group order follows
-/// the filesystem walk, which is not stable across scans on the parallel
-/// recursive arm. A run-order-dependent name would rewrite both playlists on
-/// every scan for no reason.
+/// Releases can share a filename after sanitization, even in the same folder.
+/// Every member of a colliding set gets a suffix based on its directory and
+/// unsanitized title. The parallel filesystem walk can change group order
+/// across scans, so the filename cannot depend on which group appears first.
 [[nodiscard]] QStringList playlistFileNames(const QList<MultiDisc::Group> &groups) {
   QHash<QString, int> plainNameCounts;
   QStringList plainNames;
@@ -102,12 +97,23 @@ void reportQueryFailure(const QString &what, const QSqlQuery &query) {
       out.append(plainNames.at(i));
       continue;
     }
-    const QString dir = QFileInfo(groups.at(i).files.first()).absolutePath();
+    const MultiDisc::Group &group = groups.at(i);
+    const QString identity =
+        QFileInfo(group.files.first()).absolutePath() + QChar(u'\0') + group.base.toLower();
     const QString digest =
-        QString::fromLatin1(QCryptographicHash::hash(dir.toUtf8(), QCryptographicHash::Sha1)
+        QString::fromLatin1(QCryptographicHash::hash(identity.toUtf8(), QCryptographicHash::Sha1)
                                 .toHex()
-                                .left(DIR_DIGEST_CHARS));
-    out.append(MultiDisc::m3uFileNameFor(groups.at(i).base + QStringLiteral(" ~") + digest));
+                                .left(RELEASE_DIGEST_CHARS));
+    const QString suffix = QStringLiteral(" ~") + digest;
+    const QString extension = QStringLiteral(".m3u");
+    QString stem = plainNames.at(i).chopped(extension.size());
+    // Match sanitizeFileBaseName's UTF-16 stem cap and leave room for the digest.
+    constexpr qsizetype maxStemLength = 120;
+    stem.truncate(maxStemLength - suffix.size());
+    if (stem.back().isHighSurrogate()) {
+      stem.chop(1);
+    }
+    out.append(stem.trimmed() + suffix + extension);
   }
   return out;
 }
