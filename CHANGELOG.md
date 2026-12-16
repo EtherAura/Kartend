@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Turning off multi-disc grouping keeps existing playlists if the rescan fails to save.
 - Page Up and Page Down now jump to the correct letter when you filter a collection
   or sort games, folders and subcollections together.
 - Reopening a playlist after a failed switch to another playlist now shows all its games.
