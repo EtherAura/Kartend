@@ -28,7 +28,9 @@
 #include <QSet>
 #include <QSignalSpy>
 #include <QSqlDatabase>
+#include <QSqlError>
 #include <QSqlQuery>
+#include <QSqlRecord>
 #include <QStandardPaths>
 #include <QString>
 #include <QStringList>
@@ -36,6 +38,7 @@
 #include <QTest>
 
 #include "collection/collectionconfig.h"
+#include "collection/typehelpers.h"
 #include "databaseschema.h"
 #include "errorutils.h"
 #include "preparedstatementcache.h"
@@ -203,6 +206,7 @@ private slots:
   void artworkSeed_preservesNativeDirectoryPolicy();
   void scanThenSave_matchesExtensionCaseInsensitively();
   void deleteThenRescan_prunesMissingFile();
+  void pruneAndReadd_preservesIndependentReferences();
   void cancelledSave_leavesCommittedStateIntact();
   void cancelledScan_doesNotPoisonRescan();
   void genuineScanFailure_poisonsUuidForSession();
@@ -583,6 +587,129 @@ void TestScanServicePersist::deleteThenRescan_prunesMissingFile() {
   QVERIFY2(!names.contains(QStringLiteral("b.bin")), "deleted file's row should be pruned");
   QVERIFY(names.contains(QStringLiteral("a.bin")));
   QVERIFY(names.contains(QStringLiteral("c.bin")));
+}
+
+void TestScanServicePersist::pruneAndReadd_preservesIndependentReferences() {
+  PersistFixture fx;
+  QVERIFY(fx.opened());
+
+  QTemporaryDir media;
+  QVERIFY(media.isValid());
+  const QDir dir(media.path());
+  const QString fileName = QStringLiteral("player's game.bin");
+  const QString path = dir.filePath(fileName);
+  const QString artwork = dir.filePath(QStringLiteral("custom-cover.png"));
+  QVERIFY(writeFile(path, "game"));
+  QVERIFY(writeFile(artwork, "cover"));
+
+  const CollectionConfig first = makeConfig(media.path());
+  CollectionConfig second = first;
+  second.name += QStringLiteral(" Shared");
+  const QString firstUuid = CollectionUtils::computeCollectionUuid(first);
+  const QString secondUuid = CollectionUtils::computeCollectionUuid(second);
+  QVERIFY(firstUuid != secondUuid);
+
+  QSignalSpy errors(fx.service(), &ScanService::errorOccurred);
+  QCOMPARE(baseNames(scanAndSave(fx.service(), first)), QSet<QString>{fileName});
+  QCOMPARE(baseNames(scanAndSave(fx.service(), second)), QSet<QString>{fileName});
+  QCOMPARE(itemCount(fx.db()), 2);
+
+  const QString firstPlayed = QStringLiteral("2025-01-02T03:04:05Z");
+  const QString secondPlayed = QStringLiteral("2025-02-03T04:05:06Z");
+  const QString historyName = QStringLiteral("Original launch title");
+  const auto seed = [&fx](const QString &sql, const QVariantList &values) {
+    QSqlQuery q(fx.db());
+    QVERIFY2(q.prepare(sql), qPrintable(q.lastError().text()));
+    for (const QVariant &value : values) q.addBindValue(value);
+    QVERIFY2(q.exec(), qPrintable(q.lastError().text()));
+    QCOMPARE(q.numRowsAffected(), 1);
+  };
+  const QString updateUsage =
+      QStringLiteral("UPDATE items SET play_count = ?, last_played = ?, total_play_seconds = ? "
+                     "WHERE collection_uuid = ? AND path = ?");
+  seed(updateUsage, {3, firstPlayed, 90, firstUuid, path});
+  seed(updateUsage, {7, secondPlayed, 240, secondUuid, path});
+  seed(QStringLiteral("INSERT INTO item_metadata (collection_uuid, path, rating) VALUES (?, ?, ?)"),
+       {firstUuid, path, 4});
+  seed(QStringLiteral("INSERT INTO item_artwork (collection_uuid, path, artwork_type, manual_path) "
+                      "VALUES (?, ?, 'front', ?)"),
+       {firstUuid, path, artwork});
+  seed(QStringLiteral("INSERT INTO launch_history (collection_uuid, path, name, launched_at) "
+                      "VALUES (?, ?, ?, ?)"),
+       {firstUuid, path, historyName, firstPlayed});
+  seed(QStringLiteral("INSERT INTO playlists (id, name) VALUES ('manual', 'Manual')"), {});
+  seed(QStringLiteral("INSERT INTO playlists (id, name, reserved_kind) "
+                      "VALUES ('favorites', 'Favorites', 'favorites')"),
+       {});
+  const QString insertMember = QStringLiteral(
+      "INSERT INTO playlist_items (playlist_id, position, source_collection_uuid, source_path) "
+      "VALUES (?, 0, ?, ?)");
+  seed(insertMember, {QStringLiteral("manual"), firstUuid, path});
+  seed(insertMember, {QStringLiteral("favorites"), firstUuid, path});
+
+  const auto checkRows = [&fx, &path](const QString &sql, const QString &uuid,
+                                      const QList<QVariantList> &expected) {
+    QSqlQuery q(fx.db());
+    QVERIFY2(q.prepare(sql), qPrintable(q.lastError().text()));
+    q.addBindValue(uuid);
+    q.addBindValue(path);
+    QVERIFY2(q.exec(), qPrintable(q.lastError().text()));
+    QList<QVariantList> rows;
+    while (q.next()) {
+      QVariantList row;
+      for (int i = 0; i < q.record().count(); ++i) row.append(q.value(i));
+      rows.append(row);
+    }
+    QVERIFY2(!q.lastError().isValid(), qPrintable(q.lastError().text()));
+    QCOMPARE(rows, expected);
+  };
+  const QString usage =
+      QStringLiteral("SELECT play_count, last_played, total_play_seconds FROM items "
+                     "WHERE collection_uuid = ? AND path = ?");
+  const auto checkReferences = [&] {
+    checkRows(
+        QStringLiteral("SELECT rating FROM item_metadata WHERE collection_uuid = ? AND path = ?"),
+        firstUuid, {{4}});
+    checkRows(QStringLiteral("SELECT artwork_type, manual_path FROM item_artwork "
+                             "WHERE collection_uuid = ? AND path = ?"),
+              firstUuid, {{QStringLiteral("front"), artwork}});
+    checkRows(QStringLiteral("SELECT name, launched_at FROM launch_history "
+                             "WHERE collection_uuid = ? AND path = ?"),
+              firstUuid, {{historyName, firstPlayed}});
+    checkRows(
+        QStringLiteral("SELECT p.id, p.reserved_kind, p.is_smart, pi.position "
+                       "FROM playlist_items pi JOIN playlists p ON p.id = pi.playlist_id "
+                       "WHERE pi.source_collection_uuid = ? AND pi.source_path = ? ORDER BY p.id"),
+        firstUuid,
+        {{QStringLiteral("favorites"), QStringLiteral("favorites"), 0, 0},
+         {QStringLiteral("manual"), QStringLiteral(""), 0, 0}});
+    QFile cover(artwork);
+    QVERIFY(cover.open(QIODevice::ReadOnly));
+    QCOMPARE(cover.readAll(), QByteArray("cover"));
+  };
+
+  checkRows(usage, firstUuid, {{3, firstPlayed, 90}});
+  checkRows(usage, secondUuid, {{7, secondPlayed, 240}});
+  checkReferences();
+
+  QVERIFY(QFile::remove(path));
+  QVERIFY(scanAndSave(fx.service(), first).isEmpty());
+  QCOMPARE(itemCount(fx.db()), 1);
+  checkRows(usage, firstUuid, {});
+  checkRows(usage, secondUuid, {{7, secondPlayed, 240}});
+  checkReferences();
+
+  QVERIFY(writeFile(path, "replacement game"));
+  QCOMPARE(baseNames(scanAndSave(fx.service(), first)), QSet<QString>{fileName});
+  QCOMPARE(itemCount(fx.db()), 2);
+  // These are the same UUID/path keys used by the reference checks above.
+  checkRows(
+      QStringLiteral("SELECT play_count, last_played IS NULL, total_play_seconds, artwork_path "
+                     "FROM items WHERE collection_uuid = ? AND path = ?"),
+      firstUuid, {{0, 1, 0, artwork}});
+  checkRows(usage, secondUuid, {{7, secondPlayed, 240}});
+  checkReferences();
+  QCOMPARE(errors.count(), 0);
 }
 
 void TestScanServicePersist::cancelledSave_leavesCommittedStateIntact() {
