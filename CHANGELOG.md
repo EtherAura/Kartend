@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Importing a DAT file that is already in the DAT folder now keeps the existing file.
 - DAT Audit now records why a CHD is listed as corrupt, including when an old
   version 3 CHD needs converting with chdman.
 - M3U imports now report database lookup errors instead of creating incomplete playlists.

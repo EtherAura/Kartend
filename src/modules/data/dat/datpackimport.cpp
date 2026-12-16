@@ -20,6 +20,10 @@ namespace {
 QString copyDatInto(const QString &src, const QString &destDir) {
   const QString dst = QDir(destDir).filePath(QFileInfo(src).fileName());
   if (QFile::exists(dst)) {
+    const QString canonicalDst = QFileInfo(dst).canonicalFilePath();
+    if (!canonicalDst.isEmpty() && QFileInfo(src).canonicalFilePath() == canonicalDst) {
+      return dst;
+    }
     QFile::remove(dst);
   }
   return QFile::copy(src, dst) ? dst : QString();
