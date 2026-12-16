@@ -42,21 +42,11 @@ constexpr qint64 kMaxRomSize = 1LL << 40;
 // never actually read.
 constexpr qsizetype kMaxRecords = 4000000;
 
-/// Lowercase + strip surrounding whitespace, leaving a clean hex
-/// digest ready for hash-map lookup. Defensive about input source —
-/// some DAT producers emit upper-case hashes, some have stray
-/// whitespace inside attribute values.
+/// Trim and lowercase a hex digest of the width required by its DAT field.
 /// (Duplicated verbatim in datlookup_cmp.cpp — see the constants note above.)
-QString normaliseHex(QStringView raw) {
+QString normaliseHex(QStringView raw, qsizetype expectedLength) {
   const QString s = raw.trimmed().toString().toLower();
-  if (s.isEmpty()) {
-    return QString();
-  }
-  // Reject anything that isn't a valid hex string of an expected hash length
-  // (CRC32=8, MD5=32, SHA1=40). A malformed or wrong-length value (a truncated
-  // field, or a non-hex sentinel) would otherwise become a bogus index key and
-  // mis-identify files (Kartend-23o5e).
-  if (s.size() != 8 && s.size() != 32 && s.size() != 40) {
+  if (s.size() != expectedLength) {
     return QString();
   }
   for (const QChar c : s) {
@@ -115,9 +105,9 @@ std::optional<DatRecord> readRomElement(const QXmlStreamAttributes &attrs, const
     // sentinel.
     if (ok && sz >= 0 && sz <= kMaxRomSize) r.size = sz;
   }
-  r.crc = normaliseHex(attrs.value(QLatin1String("crc")));
-  r.md5 = normaliseHex(attrs.value(QLatin1String("md5")));
-  r.sha1 = normaliseHex(attrs.value(QLatin1String("sha1")));
+  r.crc = normaliseHex(attrs.value(QLatin1String("crc")), 8);
+  r.md5 = normaliseHex(attrs.value(QLatin1String("md5")), 32);
+  r.sha1 = normaliseHex(attrs.value(QLatin1String("sha1")), 40);
   if (r.crc.isEmpty() && r.md5.isEmpty() && r.sha1.isEmpty()) {
     return std::nullopt;
   }
@@ -315,8 +305,8 @@ std::optional<MameDisk> readMameDiskElement(const QXmlStreamAttributes &attrs) {
   if (d.name.isEmpty() || d.name.size() > kMaxNameLen || d.merge.size() > kMaxNameLen) {
     return std::nullopt;
   }
-  d.sha1 = normaliseHex(attrs.value(QLatin1String("sha1")));
-  if (d.sha1.size() != 40) return std::nullopt;
+  d.sha1 = normaliseHex(attrs.value(QLatin1String("sha1")), 40);
+  if (d.sha1.isEmpty()) return std::nullopt;
   d.status = status.size() > kMaxNameLen ? QString() : status;
   return d;
 }
