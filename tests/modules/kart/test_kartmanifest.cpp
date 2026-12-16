@@ -20,6 +20,8 @@ private slots:
   void testParseRejectsMissingFormatVersion();
   void testParseRejectsMissingUuid();
   void testParseRejectsMissingName();
+  void testParseRequiredFieldValues_data();
+  void testParseRequiredFieldValues();
   void testParseRejectsNewerFormatVersion();
   void testParseRejectsOversizedLaunchersArray();
   void testParseRejectsOversizedItemsArray();
@@ -486,6 +488,56 @@ void TestKartManifest::testParseRejectsMissingName() {
   auto result = KartManifest::parse("{\"format_version\":1,\"uuid\":\"u\"}");
   QVERIFY(result.isError());
   QVERIFY(result.hasErrorCode(ErrorUtils::ErrorCode::KartManifestInvalid));
+}
+
+void TestKartManifest::testParseRequiredFieldValues_data() {
+  QTest::addColumn<QString>("field");
+  QTest::addColumn<QJsonValue>("value");
+  QTest::addColumn<bool>("valid");
+
+  const QString formatVersion = QStringLiteral("format_version");
+  QTest::newRow("version-string") << formatVersion << QJsonValue(QStringLiteral("1")) << false;
+  QTest::newRow("version-fractional") << formatVersion << QJsonValue(1.5) << false;
+  QTest::newRow("version-zero") << formatVersion << QJsonValue(0) << false;
+  QTest::newRow("version-supported")
+      << formatVersion << QJsonValue(static_cast<int>(KartFormat::CURRENT_VERSION)) << true;
+
+  const QString uuid = QStringLiteral("uuid");
+  QTest::newRow("uuid-empty") << uuid << QJsonValue(QStringLiteral("")) << false;
+  QTest::newRow("uuid-null") << uuid << QJsonValue(QJsonValue::Null) << false;
+  QTest::newRow("uuid-number") << uuid << QJsonValue(123) << false;
+  QTest::newRow("uuid-nonempty") << uuid
+                                 << QJsonValue(
+                                        QStringLiteral("11111111-2222-3333-4444-555555555555"))
+                                 << true;
+
+  const QString name = QStringLiteral("name");
+  QTest::newRow("name-empty") << name << QJsonValue(QStringLiteral("")) << false;
+  QTest::newRow("name-null") << name << QJsonValue(QJsonValue::Null) << false;
+  QTest::newRow("name-number") << name << QJsonValue(123) << false;
+  QTest::newRow("name-nonempty") << name << QJsonValue(QStringLiteral("Collection\nExtras"))
+                                 << true;
+}
+
+void TestKartManifest::testParseRequiredFieldValues() {
+  QFETCH(QString, field);
+  QFETCH(QJsonValue, value);
+  QFETCH(bool, valid);
+
+  QJsonObject root{{"format_version", 1}, {"uuid", "u"}, {"name", "Collection"}};
+  root.insert(field, value);
+
+  const auto result = KartManifest::parse(QJsonDocument(root).toJson(QJsonDocument::Compact));
+  if (valid) {
+    QVERIFY2(result.isOk(), qPrintable(result.error().message));
+    QCOMPARE(result.value().formatVersion,
+             static_cast<unsigned>(root.value("format_version").toInt()));
+    QCOMPARE(result.value().uuid, root.value("uuid").toString());
+    QCOMPARE(result.value().name, root.value("name").toString());
+  } else {
+    QVERIFY(result.isError());
+    QVERIFY(result.hasErrorCode(ErrorUtils::ErrorCode::KartManifestInvalid));
+  }
 }
 
 void TestKartManifest::testParseRejectsNewerFormatVersion() {
