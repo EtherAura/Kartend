@@ -25,6 +25,8 @@ class TestDatLookup : public QObject {
 private slots:
   void parsesMinimalNoIntroSnippet();
   void normalisesMixedCaseHashes();
+  void validatesHashWidths_data();
+  void validatesHashWidths();
   void skipsEntriesWithoutHashes();
   void parseErrorReportsLineColumn();
   void storeLooksUpBySha1MD5Crc();
@@ -115,6 +117,100 @@ void TestDatLookup::normalisesMixedCaseHashes() {
     QCOMPARE(r.md5, r.md5.toLower());
     QCOMPARE(r.sha1, r.sha1.toLower());
   }
+}
+
+void TestDatLookup::validatesHashWidths_data() {
+  QTest::addColumn<bool>("cmp");
+  QTest::addColumn<bool>("mame");
+  QTest::newRow("Logiqx") << false << false;
+  QTest::newRow("MAME") << false << true;
+  QTest::newRow("ClrMamePro") << true << false;
+}
+
+void TestDatLookup::validatesHashWidths() {
+  QFETCH(bool, cmp);
+  QFETCH(bool, mame);
+  const QByteArray crc("AbCd1234");
+  const QByteArray md5 = crc.repeated(4);
+  const QByteArray sha1 = crc.repeated(5);
+
+  QByteArray dat;
+  if (cmp)
+    dat = R"(game ( name "test")";
+  else if (mame)
+    dat = R"(<mame><machine name="test">)";
+  else
+    dat = R"(<datafile><game name="test">)";
+
+  const auto field = [cmp](const QByteArray &key, const QByteArray &value) -> QByteArray {
+    if (value.isNull()) return {};
+    return " " + key + (cmp ? " \"" : "=\"") + value + '"';
+  };
+  const auto rom = [&](const QByteArray &name, const QByteArray &crcValue,
+                       const QByteArray &md5Value, const QByteArray &sha1Value) {
+    dat += (cmp ? " rom (" : "<rom") + field("name", name) + field("crc", crcValue) +
+           field("md5", md5Value) + field("sha1", sha1Value) + (cmp ? ")" : "/>");
+  };
+  rom("all-valid", " \t" + crc + "\n ", " " + md5 + " ", " " + sha1 + " ");
+  rom("swapped-widths", md5, sha1, crc);
+  rom("other-swapped-widths", sha1, crc, md5);
+  rom("too-short", crc.chopped(1), md5.chopped(1), sha1.chopped(1));
+  rom("too-long", crc + 'a', md5 + 'a', sha1 + 'a');
+  rom("missing", {}, {}, {});
+  rom("empty", "", "", "");
+  rom("crc-only", crc, md5.chopped(1) + 'g', crc);
+  rom("md5-only", md5, md5, sha1.chopped(2) + "\na");
+  rom("sha1-only", crc.chopped(2) + " a", "", sha1);
+
+  const auto disk = [&](const QByteArray &name, const QByteArray &hash) {
+    dat += (cmp ? " disk (" : "<disk") + field("name", name) + field("sha1", hash) +
+           (cmp ? ")" : "/>");
+  };
+  disk("valid-disk", " " + sha1 + " ");
+  disk("crc-width-disk", crc);
+  disk("md5-width-disk", md5);
+  disk("missing-hash-disk", {});
+  disk("empty-hash-disk", "");
+  disk("whitespace-disk", sha1.chopped(2) + "\na");
+  dat += cmp ? ")" : mame ? "</machine></mame>" : "</game></datafile>";
+
+  auto parsed = DatLookup::parseDat(dat);
+  QVERIFY(parsed.isOk());
+  const auto &records = parsed.value();
+  QCOMPARE(records.size(), 4);
+  QCOMPARE(records[0].romName, QStringLiteral("all-valid"));
+  QCOMPARE(records[0].crc, QString::fromLatin1(crc.toLower()));
+  QCOMPARE(records[0].md5, QString::fromLatin1(md5.toLower()));
+  QCOMPARE(records[0].sha1, QString::fromLatin1(sha1.toLower()));
+  QCOMPARE(records[1].romName, QStringLiteral("crc-only"));
+  QCOMPARE(records[1].crc, records[0].crc);
+  QVERIFY(records[1].md5.isEmpty());
+  QVERIFY(records[1].sha1.isEmpty());
+  QCOMPARE(records[2].romName, QStringLiteral("md5-only"));
+  QVERIFY(records[2].crc.isEmpty());
+  QCOMPARE(records[2].md5, records[0].md5);
+  QVERIFY(records[2].sha1.isEmpty());
+  QCOMPARE(records[3].romName, QStringLiteral("sha1-only"));
+  QVERIFY(records[3].crc.isEmpty());
+  QVERIFY(records[3].md5.isEmpty());
+  QCOMPARE(records[3].sha1, records[0].sha1);
+
+  QList<DatLookup::MameDisk> disks;
+  if (mame) {
+    auto result = DatLookup::parseMameListXmlWithMachines(dat);
+    QVERIFY(result.isOk());
+    QCOMPARE(result.value().machines.size(), 1);
+    disks = result.value().machines[0].disks;
+  } else {
+    auto result =
+        cmp ? DatLookup::parseClrMameProDatWithDisks(dat) : DatLookup::parseLogiqxDatWithDisks(dat);
+    QVERIFY(result.isOk());
+    QCOMPARE(result.value().sets.size(), 1);
+    disks = result.value().sets[0].disks;
+  }
+  QCOMPARE(disks.size(), 1);
+  QCOMPARE(disks[0].name, QStringLiteral("valid-disk"));
+  QCOMPARE(disks[0].sha1, records[0].sha1);
 }
 
 void TestDatLookup::skipsEntriesWithoutHashes() {

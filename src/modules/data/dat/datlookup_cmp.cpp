@@ -61,21 +61,11 @@ QString decodeDatText(const QByteArray &bytes) {
   return s;
 }
 
-/// Lowercase + strip surrounding whitespace, leaving a clean hex
-/// digest ready for hash-map lookup. Defensive about input source —
-/// some DAT producers emit upper-case hashes, some have stray
-/// whitespace inside attribute values.
+/// Trim and lowercase a hex digest of the width required by its DAT field.
 /// (Duplicated verbatim in datlookup_xml.cpp — see the constants note above.)
-QString normaliseHex(QStringView raw) {
+QString normaliseHex(QStringView raw, qsizetype expectedLength) {
   const QString s = raw.trimmed().toString().toLower();
-  if (s.isEmpty()) {
-    return QString();
-  }
-  // Reject anything that isn't a valid hex string of an expected hash length
-  // (CRC32=8, MD5=32, SHA1=40). A malformed or wrong-length value (a truncated
-  // field, or a non-hex sentinel) would otherwise become a bogus index key and
-  // mis-identify files (Kartend-23o5e).
-  if (s.size() != 8 && s.size() != 32 && s.size() != 40) {
+  if (s.size() != expectedLength) {
     return QString();
   }
   for (const QChar c : s) {
@@ -191,11 +181,11 @@ std::optional<DatRecord> cmpParseRom(const QList<CmpToken> &toks, int &i) {
         // Reject negative / absurd sizes, matching readRomElement (Kartend-4bouw).
         if (ok && sz >= 0 && sz <= kMaxRomSize) r.size = sz;
       } else if (key == QLatin1String("crc"))
-        r.crc = normaliseHex(val);
+        r.crc = normaliseHex(val, 8);
       else if (key == QLatin1String("md5"))
-        r.md5 = normaliseHex(val);
+        r.md5 = normaliseHex(val, 32);
       else if (key == QLatin1String("sha1"))
-        r.sha1 = normaliseHex(val);
+        r.sha1 = normaliseHex(val, 40);
       else if (key == QLatin1String("status") || key == QLatin1String("flags"))
         status = val.toLower();
       else if (key == QLatin1String("mia"))
@@ -235,7 +225,7 @@ std::optional<MameDisk> cmpParseDisk(const QList<CmpToken> &toks, int &i) {
       if (key == QLatin1String("name")) {
         d.name = val;
       } else if (key == QLatin1String("sha1")) {
-        d.sha1 = normaliseHex(val);
+        d.sha1 = normaliseHex(val, 40);
       } else if (key == QLatin1String("merge")) {
         d.merge = val;
       } else if (key == QLatin1String("status") || key == QLatin1String("flags")) {
@@ -256,7 +246,7 @@ std::optional<MameDisk> cmpParseDisk(const QList<CmpToken> &toks, int &i) {
   if (d.name.isEmpty() || d.name.size() > kMaxNameLen || d.merge.size() > kMaxNameLen) {
     return std::nullopt;
   }
-  if (d.sha1.size() != 40) return std::nullopt;
+  if (d.sha1.isEmpty()) return std::nullopt;
   d.status = status.size() > kMaxNameLen ? QString() : status;
   return d;
 }

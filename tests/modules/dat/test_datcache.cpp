@@ -266,6 +266,7 @@ private slots:
   void peekMissesUningestedAndStaysCheap();
   void headerMetadataRoundTripsThroughCache();
   void schemaBumpWipesOldCache();
+  void schemaV8CacheReparsesWrongWidthHashes();
   void forEachRecordStreamsAllRecords();
   void forEachRecordInvalidSourceReturnsFalse();
   void cloneOfRoundTripsThroughCache();
@@ -777,6 +778,50 @@ void TestDatCache::schemaBumpWipesOldCache() {
   // …and a fresh ingest works against the rebuilt schema.
   QVERIFY(reopened.openOrIngest(datPath()).isOk());
   QVERIFY(reopened.peek(datPath()).has_value());
+}
+
+void TestDatCache::schemaV8CacheReparsesWrongWidthHashes() {
+  constexpr const char *dat = R"xml(<datafile>
+  <game name="Hash widths">
+    <rom name="valid.bin" size="4" crc="12345678"/>
+    <rom name="bad-sha1.bin" size="4" sha1="deadbeef"/>
+  </game>
+</datafile>)xml";
+  QCOMPARE(writeDat(datPath(), dat), datPath());
+  {
+    DatCache::Store store(cachePath());
+    QVERIFY(store.openOrIngest(datPath()).isOk());
+  }
+  // Recreate the v8 cache contents for this unchanged DAT.
+  const QString conn = QStringLiteral("test_datcache_v8");
+  {
+    QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), conn);
+    db.setDatabaseName(cachePath());
+    QVERIFY(db.open());
+    QSqlQuery q(db);
+    QVERIFY(q.exec(QStringLiteral("DELETE FROM dat_records WHERE rom_name = 'bad-sha1.bin'")));
+    QVERIFY(q.exec(QStringLiteral(
+        "INSERT INTO dat_records (source_id, game_name, rom_name, size, sha1, setid) "
+        "SELECT id, 'Hash widths', 'bad-sha1.bin', 4, 'deadbeef', 'Hash widths' FROM "
+        "dat_sources")));
+    QCOMPARE(q.numRowsAffected(), 1);
+    QVERIFY(q.exec(QStringLiteral("UPDATE dat_sources SET record_count = 2")));
+    QCOMPARE(q.numRowsAffected(), 1);
+    QVERIFY(q.exec(QStringLiteral("PRAGMA user_version = 8")));
+  }
+  QSqlDatabase::removeDatabase(conn);
+
+  DatCache::Store reopened(cachePath());
+  QVERIFY(reopened.isOpen());
+  QVERIFY(!reopened.peek(datPath()).has_value());
+  auto source = reopened.openOrIngest(datPath());
+  QVERIFY(source.isOk());
+  QCOMPARE(source.value().recordCount, 1);
+  QStringList romNames;
+  QVERIFY(reopened.forEachRecord(source.value(), [&](const DatLookup::DatRecord &record) {
+    romNames.append(record.romName);
+  }));
+  QCOMPARE(romNames, QStringList{QStringLiteral("valid.bin")});
 }
 
 void TestDatCache::invalidSourceHandleSkipsLookup() {

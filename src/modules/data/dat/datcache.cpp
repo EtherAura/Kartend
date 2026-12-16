@@ -42,7 +42,8 @@ namespace {
 //     own <disk> list; the wipe re-ingests every MAME DAT to populate it.
 // v8: dat_set_disks (Kartend-xu36n) — the <disk> entries of Logiqx and
 //     clrmamepro DATs; the wipe re-ingests every cached DAT to populate them.
-constexpr int kSchemaVersion = 8;
+// v9: re-ingest DATs with field-specific ROM hash validation.
+constexpr int kSchemaVersion = 9;
 
 // Process-unique connection-name suffix so multiple Store instances
 // (tests + production) don't collide in QSqlDatabase's global
