@@ -2,6 +2,7 @@
 
 #include <algorithm>
 
+#include <QCoreApplication>
 #include <QDirIterator>
 #include <QFileInfo>
 #include <QHash>
@@ -143,9 +144,17 @@ ScannedFile chdToScanned(const QString &path, qint64 size) {
     sf.readOk = true;
     break;
   case ChdHeaderStatus::NeedsConversion:
+    sf.readOk = false;
+    sf.detail = QCoreApplication::translate(
+        "DatAudit", "Old CHD format (v3): convert it with chdman to identify it");
+    break;
   case ChdHeaderStatus::Malformed:
+    sf.readOk = false;
+    sf.detail = QCoreApplication::translate("DatAudit", "Invalid CHD header");
+    break;
   case ChdHeaderStatus::Unreadable:
     sf.readOk = false;
+    sf.detail = QCoreApplication::translate("DatAudit", "Could not read the CHD file");
     break;
   }
   return sf;
@@ -265,6 +274,7 @@ AuditOutput classify(const Catalogue &catalogue, const QList<ScannedFile> &files
 
     if (!f.readOk) {
       row.status = Status::Corrupt;
+      row.detail = f.detail;
       out.rows.append(row);
       continue;
     }

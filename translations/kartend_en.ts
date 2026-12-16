@@ -2726,11 +2726,26 @@ Please remove shell metacharacters, backslashes, or other special characters.</t
         <source>(Ungrouped)</source>
         <translation>(Ungrouped)</translation>
     </message>
+    <message>
+        <location filename="../src/modules/data/dataudit/datauditrunner.cpp" line="+148"/>
+        <source>Old CHD format (v3): convert it with chdman to identify it</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+5"/>
+        <source>Invalid CHD header</source>
+        <translation type="unfinished"></translation>
+    </message>
+    <message>
+        <location line="+4"/>
+        <source>Could not read the CHD file</source>
+        <translation type="unfinished"></translation>
+    </message>
 </context>
 <context>
     <name>DatAudit::AuditTreeModel</name>
     <message>
-        <location line="+81"/>
+        <location filename="../src/modules/data/dataudit/datauditbrowsermodels.cpp" line="+81"/>
         <source>(unknown source)</source>
         <translation>(unknown source)</translation>
     </message>

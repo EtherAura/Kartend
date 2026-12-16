@@ -79,6 +79,7 @@ struct AuditRow {
   /// directory/symlink entries are not counted). Surfaced as the browser's
   /// ZipIndex column; -1 for whole-file rows (and Missing/catalogue-only rows).
   int zipIndex = -1;
+  QString detail; ///< Short, user-facing explanation for a Corrupt file row, empty otherwise.
 };
 
 /// Per-source (per-DAT) completeness attribution (Kartend-m6qsb.15). One entry
