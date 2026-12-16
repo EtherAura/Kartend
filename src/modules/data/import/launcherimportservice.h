@@ -33,6 +33,7 @@ inline constexpr auto kSourceItch = "itch";
 inline constexpr auto kSourceBottles = "bottles";
 inline constexpr auto kSourceXdg = "xdg";
 inline constexpr auto kSourceEsde = "esde";
+inline constexpr auto kSourceEsFolder = "esfolder";
 
 /// How much of a launcher's library to import (Kartend-el5st). Steam is the
 /// only source that honours anything beyond Installed — Flatpak and Lutris
@@ -261,10 +262,19 @@ struct FolderGamelistPlan {
 /// carries, so re-syncing a wide-tier collection at Installed would delete
 /// every not-installed game it holds. Callers read it back from
 /// CollectionConfig::importScope (Kartend-el5st).
+/// Refuses kSourceEsFolder. The slice that persists the ROMs root will route
+/// folder collections to syncFolderGamelist with their system directory.
 [[nodiscard]] SyncResult syncSource(const QString &sourceId, const QString &stubDir,
                                     const QString &artworkDir,
                                     ImportScope scope = ImportScope::Installed,
                                     const QString &sourceKey = QString());
+
+/// Plans one system with planFolderGamelist, then syncs its kSourceEsFolder
+/// stubs and fills missing artwork. An unusable system directory leaves both
+/// output directories untouched.
+[[nodiscard]] SyncResult syncFolderGamelist(const QString &systemRoot, const QString &stubDir,
+                                            const QString &artworkDir,
+                                            const QString &gamelistPath = QString());
 
 /// Diff-syncs `entries` into `stubDir`: writes new/changed stubs, deletes
 /// this source's stubs for games no longer present, and copies artwork into

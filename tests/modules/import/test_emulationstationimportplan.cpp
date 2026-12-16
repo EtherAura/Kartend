@@ -9,6 +9,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 
+#include "kartlink.h"
 #include "launcherimportservice.h"
 
 using LauncherImportService::FolderGamelistEntry;
@@ -106,6 +107,10 @@ private slots:
   void unlistedRomsFollowListedOnesByFileName();
   void unlistedLinksAreConfinedAndPlannedOnce();
   void romsRootPlansRomFolderWithoutGamelist();
+  void folderSyncDiffsStubsAndFillsArtwork();
+  void invalidFolderSyncPreservesStubs();
+  void syncSourceRefusesFolderSource();
+  void folderSyncReportsBlockedStubDirectory();
 };
 
 void TestEmulationStationImportPlan::eachSystemFolderPlansItsOwnSlice() {
@@ -813,6 +818,199 @@ void TestEmulationStationImportPlan::romsRootPlansRomFolderWithoutGamelist() {
   QCOMPARE(psx.games.at(0).entry.target, canonical(roms + QStringLiteral("/psx/Disc Game.bin")));
   QCOMPARE(psx.games.at(1).entry.title, QStringLiteral("Disc Game"));
   QCOMPARE(psx.games.at(1).entry.target, canonical(roms + QStringLiteral("/psx/Disc Game.cue")));
+}
+
+void TestEmulationStationImportPlan::folderSyncDiffsStubsAndFillsArtwork() {
+  using namespace LauncherImportService;
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  const QString roms = tmp.filePath(QStringLiteral("roms"));
+  QVERIFY(stageTwoSystems(roms));
+  const QString snes = QDir(roms).filePath(QStringLiteral("snes"));
+  QString system = snes;
+#ifdef Q_OS_UNIX
+  system = tmp.filePath(QStringLiteral("linked\nsnes"));
+  QVERIFY(QFile::link(snes, system));
+#endif
+  const QDir stubs(tmp.filePath(QStringLiteral("games")));
+  const QDir art(tmp.filePath(QStringLiteral("artwork")));
+  QVERIFY(QDir().mkpath(stubs.path()));
+  const QString other = stubs.filePath(QStringLiteral("Other.kartlink"));
+  KartLink::LinkData foreign;
+  foreign.source = QLatin1String(kSourceEsde);
+  foreign.target = tmp.filePath(QStringLiteral("other.sfc"));
+  foreign.title = QStringLiteral("Other");
+  QVERIFY(KartLink::write(other, foreign));
+  const QString similar = stubs.filePath(QStringLiteral("Similar.kartlink"));
+  KartLink::LinkData similarSource = foreign;
+  similarSource.source = QStringLiteral("esfolder-backup");
+  QVERIFY(KartLink::write(similar, similarSource));
+  const QString custom = art.filePath(QStringLiteral("front/Unlisted.png"));
+  QVERIFY(writeFile(custom, "hand placed"));
+  const QString quest = stubs.filePath(QStringLiteral("Super Quest.kartlink"));
+  const QString unlisted = stubs.filePath(QStringLiteral("Unlisted.kartlink"));
+  const QString cover = art.filePath(QStringLiteral("front/Super Quest.png"));
+  const auto verifySurvivors = [&] {
+    const auto otherLink = KartLink::read(other);
+    QVERIFY(!otherLink.isError());
+    QVERIFY(otherLink.value() == foreign);
+    const auto similarLink = KartLink::read(similar);
+    QVERIFY(!similarLink.isError());
+    QVERIFY(similarLink.value() == similarSource);
+    QFile customArt(custom);
+    QVERIFY(customArt.open(QIODevice::ReadOnly));
+    QCOMPARE(customArt.readAll(), QByteArray("hand placed"));
+  };
+
+  const SyncResult first = syncFolderGamelist(system, stubs.path(), art.path());
+  QVERIFY(first.errors.isEmpty());
+  QCOMPARE(first.written, 2);
+  QCOMPARE(first.removed, 0);
+  QCOMPARE(first.artworkCopied, 3);
+  QCOMPARE(stubs.entryList(QDir::Files).size(), 4);
+  const auto listedLink = KartLink::read(quest);
+  QVERIFY(!listedLink.isError());
+  QCOMPARE(listedLink.value().source, QString::fromLatin1(kSourceEsFolder));
+  QCOMPARE(listedLink.value().target,
+           canonical(QDir(snes).filePath(QStringLiteral("Super Quest (USA).sfc"))));
+  QVERIFY(QFileInfo::exists(unlisted));
+  for (const QString &path : {cover, art.filePath(QStringLiteral("logo/Super Quest.png")),
+                              art.filePath(QStringLiteral("fanart/Super Quest.png"))}) {
+    QFile copied(path);
+    QVERIFY2(copied.open(QIODevice::ReadOnly), qPrintable(path));
+    QCOMPARE(copied.readAll(), QByteArray("x"));
+  }
+  verifySurvivors();
+
+  const SyncResult second = syncFolderGamelist(system, stubs.path(), art.path());
+  QVERIFY(second.errors.isEmpty());
+  QCOMPARE(second.written, 0);
+  QCOMPARE(second.removed, 0);
+  QCOMPARE(second.unchanged, 2);
+  QCOMPARE(second.artworkCopied, 0);
+  verifySurvivors();
+
+  QVERIFY(writeFile(cover, "replacement"));
+  const SyncResult filled = syncFolderGamelist(system, stubs.path(), art.path());
+  QVERIFY(filled.errors.isEmpty());
+  QCOMPARE(filled.artworkCopied, 0);
+  QFile replacedCover(cover);
+  QVERIFY(replacedCover.open(QIODevice::ReadOnly));
+  QCOMPARE(replacedCover.readAll(), QByteArray("replacement"));
+  replacedCover.close();
+  verifySurvivors();
+
+  QVERIFY(QFile::remove(QDir(snes).filePath(QStringLiteral("Super Quest (USA).sfc"))));
+  const QString override = tmp.filePath(QStringLiteral("updated gamelist.xml"));
+  QVERIFY(writeFile(override, R"(<gameList><game><path>./Hidden Thing.sfc</path>
+    <hidden>true</hidden></game><game><path>./Unlisted.sfc</path>
+    <name>Unlisted</name></game></gameList>)"));
+  QVERIFY(QFile::remove(QDir(snes).filePath(QStringLiteral("gamelist.xml"))));
+  const SyncResult pruned = syncFolderGamelist(system, stubs.path(), art.path(), override);
+  QVERIFY(pruned.errors.isEmpty());
+  QCOMPARE(pruned.written, 0);
+  QCOMPARE(pruned.removed, 1);
+  QCOMPARE(pruned.unchanged, 1);
+  QVERIFY(!QFileInfo::exists(quest));
+  QVERIFY(QFileInfo::exists(unlisted));
+  QVERIFY(replacedCover.open(QIODevice::ReadOnly));
+  QCOMPARE(replacedCover.readAll(), QByteArray("replacement"));
+  verifySurvivors();
+
+  QVERIFY(QFile::remove(QDir(snes).filePath(QStringLiteral("Unlisted.sfc"))));
+  const SyncResult empty = syncFolderGamelist(system, stubs.path(), art.path(), override);
+  QVERIFY(empty.errors.isEmpty());
+  QCOMPARE(empty.removed, 1);
+  QVERIFY(!QFileInfo::exists(unlisted));
+  verifySurvivors();
+}
+
+void TestEmulationStationImportPlan::invalidFolderSyncPreservesStubs() {
+  using namespace LauncherImportService;
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  const QString rom = tmp.filePath(QStringLiteral("snes/game.sfc"));
+  QVERIFY(writeFile(rom, "x"));
+  const QString system = QFileInfo(rom).absolutePath();
+  const QDir stubs(tmp.filePath(QStringLiteral("games")));
+  QCOMPARE(syncFolderGamelist(system, stubs.path(), {}).written, 1);
+  const QString stub = stubs.filePath(QStringLiteral("game.kartlink"));
+  QFile file(stub);
+  QVERIFY(file.open(QIODevice::ReadOnly));
+  const QByteArray original = file.readAll();
+  file.close();
+
+  const QString art = tmp.filePath(QStringLiteral("artwork"));
+  QStringList invalid{QString(), QStringLiteral(" \n"), tmp.filePath(QStringLiteral("missing")),
+                      rom};
+#ifdef Q_OS_UNIX
+  const QString fileLink = tmp.filePath(QStringLiteral("file-link"));
+  QVERIFY(QFile::link(rom, fileLink));
+  invalid.append(fileLink);
+  const QString unreadable = tmp.filePath(QStringLiteral("unreadable"));
+  QVERIFY(QDir().mkpath(unreadable));
+  const auto originalPermissions = QFile::permissions(unreadable);
+  QVERIFY(QFile::setPermissions(unreadable, QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+  if (!QFileInfo(unreadable).isReadable()) {
+    invalid.append(unreadable);
+  }
+#endif
+  const QString previous = QDir::currentPath();
+  QVERIFY(QDir::setCurrent(system));
+  QList<SyncResult> results;
+  for (const QString &path : invalid) {
+    results.append(syncFolderGamelist(path, stubs.path(), art));
+  }
+  QVERIFY(QDir::setCurrent(previous));
+#ifdef Q_OS_UNIX
+  QVERIFY(QFile::setPermissions(unreadable, originalPermissions));
+#endif
+  for (const SyncResult &result : results) {
+    QCOMPARE(result.written, 0);
+    QCOMPARE(result.unchanged, 0);
+    QCOMPARE(result.removed, 0);
+  }
+  QVERIFY(!QFileInfo::exists(art));
+  QCOMPARE(stubs.entryList(QDir::Files).size(), 1);
+  QVERIFY(file.open(QIODevice::ReadOnly));
+  QCOMPARE(file.readAll(), original);
+}
+
+void TestEmulationStationImportPlan::syncSourceRefusesFolderSource() {
+  using namespace LauncherImportService;
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  QVERIFY(writeFile(tmp.filePath(QStringLiteral("snes/game.sfc")), "x"));
+  const QString system = tmp.filePath(QStringLiteral("snes"));
+  const QDir stubs(tmp.filePath(QStringLiteral("games")));
+  QCOMPARE(syncFolderGamelist(system, stubs.path(), {}).written, 1);
+  const QString stub = stubs.filePath(QStringLiteral("game.kartlink"));
+  const auto original = KartLink::read(stub);
+  QVERIFY(!original.isError());
+  const QString art = tmp.filePath(QStringLiteral("artwork"));
+  const SyncResult result = syncSource(QLatin1String(kSourceEsFolder), stubs.path(), art);
+  QVERIFY(!result.errors.isEmpty());
+  QCOMPARE(result.removed, 0);
+  QCOMPARE(result.totalPresent(), 0);
+  QVERIFY(!QFileInfo::exists(art));
+  const auto remaining = KartLink::read(stub);
+  QVERIFY(!remaining.isError());
+  QVERIFY(remaining.value() == original.value());
+}
+
+void TestEmulationStationImportPlan::folderSyncReportsBlockedStubDirectory() {
+  using namespace LauncherImportService;
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  QVERIFY(writeFile(tmp.filePath(QStringLiteral("snes/game.sfc")), "x"));
+  const QString stubs = tmp.filePath(QStringLiteral("games"));
+  QVERIFY(writeFile(stubs, "file in place of directory"));
+  const QString art = tmp.filePath(QStringLiteral("artwork"));
+  const SyncResult result = syncFolderGamelist(tmp.filePath(QStringLiteral("snes")), stubs, art);
+  QVERIFY(!result.errors.isEmpty());
+  QCOMPARE(result.totalPresent(), 0);
+  QVERIFY(!QFileInfo::exists(art));
+  QVERIFY(QFileInfo(stubs).isFile());
 }
 
 QTEST_MAIN(TestEmulationStationImportPlan)
