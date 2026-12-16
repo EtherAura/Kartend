@@ -12,6 +12,7 @@
 // Driven against a REAL on-disk SQLite database seeded with the production
 // schema (the project forbids mocking the DB) — the same standalone
 // ScanService wiring tests/modules/query/test_scanservice_persist.cpp uses.
+#include <algorithm>
 #include <memory>
 
 #include <QByteArray>
@@ -194,6 +195,8 @@ private slots:
   void memberArtwork_fillsCollapsedItemOnce();
   void firstScan_collapsedItemResolvesPerDiscArtwork();
   void sameBaseInDifferentFolders_getDistinctPlaylists();
+  void collidingPlaylistNames_data();
+  void collidingPlaylistNames();
   void relativePath_placesCollapsedItemInItsDiscsFolder();
   void inMemorySavePipeline_collapsesToo();
 };
@@ -250,7 +253,7 @@ void TestMultiDiscCollapse::groupingOn_collapsesDiscsIntoOnePlaylistItem() {
            "member rows must be replaced, not kept alongside the collapsed item");
 
   const QString playlistPath = items.value(QStringLiteral("Recital"));
-  QCOMPARE(QFileInfo(playlistPath).suffix(), QStringLiteral("m3u"));
+  QCOMPARE(QFileInfo(playlistPath).fileName(), QStringLiteral("Recital.m3u"));
   QVERIFY2(QFile::exists(playlistPath), "the collapsed item must point at a real playlist");
   QCOMPARE(QFileInfo(playlistPath).absolutePath(), QDir(playlistDirOf(cfg)).absolutePath());
   QVERIFY2(!playlistPath.startsWith(QDir(media.path()).absolutePath()),
@@ -620,11 +623,82 @@ void TestMultiDiscCollapse::sameBaseInDifferentFolders_getDistinctPlaylists() {
   QCOMPARE(playlistFilesIn(playlistDirOf(cfg)).size(), 2);
 
   // Both playlists survive a rescan under the same names: the disambiguating
-  // suffix is derived from the release's folder, not from walk order.
+  // suffix is derived from the release's identity, not from walk order.
   const QStringList firstPass = playlistFilesIn(playlistDirOf(cfg));
   forceRescan(fx.db());
   QVERIFY(fx.service()->ensureCollectionScanned(0, cfg));
   QCOMPARE(playlistFilesIn(playlistDirOf(cfg)), firstPass);
+}
+
+void TestMultiDiscCollapse::collidingPlaylistNames_data() {
+  QTest::addColumn<QString>("firstBase");
+  QTest::addColumn<QString>("secondBase");
+  QTest::newRow("trailing-dot") << QStringLiteral("Atlas") << QStringLiteral("Atlas.");
+  QTest::newRow("length-cap") << (QString(120, QLatin1Char('A')) + QLatin1Char('1'))
+                              << (QString(120, QLatin1Char('A')) + QLatin1Char('2'));
+  const QString prefix(109, QLatin1Char('A'));
+  QTest::newRow("surrogate-at-suffix-boundary")
+      << (prefix + QStringLiteral("🕹abcdefghij1")) << (prefix + QStringLiteral("🕹abcdefghij2"));
+  QTest::newRow("empty-sanitized-base") << QStringLiteral(".") << QStringLiteral("..");
+}
+
+void TestMultiDiscCollapse::collidingPlaylistNames() {
+  QFETCH(QString, firstBase);
+  QFETCH(QString, secondBase);
+  CollapseFixture fx;
+  QVERIFY(fx.opened());
+
+  QTemporaryDir media;
+  QVERIFY(media.isValid());
+  const QDir dir(media.path());
+  const auto membersFor = [&dir](const QString &base) {
+    return QStringList{dir.filePath(base + QStringLiteral(" (Disc 1).bin")),
+                       dir.filePath(base + QStringLiteral(" (Disc 2).bin"))};
+  };
+  const QStringList firstMembers = membersFor(firstBase);
+  const QStringList secondMembers = membersFor(secondBase);
+  QStringList stagingOrder = firstMembers + secondMembers;
+  QHash<QString, QDateTime> timestamps;
+  for (const QString &path : stagingOrder) {
+    QVERIFY(writeFile(path, "disc"));
+    timestamps.insert(path, QFileInfo(path).lastModified());
+  }
+
+  const QString plainName = MultiDisc::m3uFileNameFor(firstBase);
+  QCOMPARE(MultiDisc::m3uFileNameFor(secondBase), plainName);
+  const CollectionConfig cfg = makeConfig(media.path(), /*groupMultiDisc=*/true);
+  fx.service()->saveItemsToDatabase(0, stagingOrder, timestamps, cfg, QString());
+  const QHash<QString, QString> firstPass = itemsByName(fx.db());
+  QCOMPARE(firstPass.size(), 2);
+  QVERIFY(firstPass.contains(firstBase));
+  QVERIFY(firstPass.contains(secondBase));
+  const QString firstPath = firstPass.value(firstBase);
+  const QString secondPath = firstPass.value(secondBase);
+  QVERIFY(firstPath.compare(secondPath, Qt::CaseInsensitive) != 0);
+  const QStringList playlistNames = playlistFilesIn(playlistDirOf(cfg));
+  QCOMPARE(playlistNames.size(), 2);
+  for (const QString &name : playlistNames) {
+    QVERIFY(name != plainName);
+    QVERIFY(name.size() <= 124);
+    const qsizetype suffixStart = name.lastIndexOf(QStringLiteral(" ~"));
+    QVERIFY(suffixStart > 0);
+    const QString stem = name.left(suffixStart);
+    QVERIFY(plainName.startsWith(stem));
+    if (plainName.size() + 10 <= 124) {
+      QCOMPARE(stem, QFileInfo(plainName).completeBaseName());
+    }
+  }
+  QCOMPARE(m3uLines(firstPath), firstMembers);
+  QCOMPARE(m3uLines(secondPath), secondMembers);
+
+  QVERIFY(QFile::remove(firstPath));
+  QVERIFY(QFile::remove(secondPath));
+  std::reverse(stagingOrder.begin(), stagingOrder.end());
+  fx.service()->saveItemsToDatabase(0, stagingOrder, timestamps, cfg, QString());
+  QCOMPARE(itemsByName(fx.db()), firstPass);
+  QCOMPARE(playlistFilesIn(playlistDirOf(cfg)), playlistNames);
+  QCOMPARE(m3uLines(firstPath), firstMembers);
+  QCOMPARE(m3uLines(secondPath), secondMembers);
 }
 
 void TestMultiDiscCollapse::relativePath_placesCollapsedItemInItsDiscsFolder() {
