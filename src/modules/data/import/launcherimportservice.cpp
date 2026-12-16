@@ -279,16 +279,17 @@ QList<GameEntry> flatpakEntries() {
   return entries;
 }
 
-QList<GameEntry> lutrisEntries() {
-  QList<GameEntry> entries;
+ErrorUtils::Result<QList<GameEntry>> lutrisEntries() {
   const QString dataDir = LutrisLibrary::defaultDataDir();
   if (dataDir.isEmpty()) {
-    return entries;
+    return ErrorUtils::ErrorContext::error(ErrorUtils::ErrorCode::FileNotFound,
+                                           QStringLiteral("Lutris database not found"));
   }
   const auto games = LutrisLibrary::installedGames(dataDir);
   if (games.isError()) {
-    return entries;
+    return games.error();
   }
+  QList<GameEntry> entries;
   entries.reserve(games.value().size());
   for (const LutrisLibrary::Game &game : games.value()) {
     const LutrisLibrary::Artwork art = LutrisLibrary::artworkFor(dataDir, game.slug);
@@ -824,7 +825,7 @@ auto listGames(const QString &sourceId, ImportScope scope, const QString &source
     return flatpakEntries();
   }
   if (sourceId == QLatin1String(kSourceLutris)) {
-    return lutrisEntries();
+    return lutrisEntries().valueOr({});
   }
   if (sourceId == QLatin1String(kSourceHeroic)) {
     return heroicEntries();
@@ -846,6 +847,15 @@ auto listGames(const QString &sourceId, ImportScope scope, const QString &source
 
 auto syncSource(const QString &sourceId, const QString &stubDir, const QString &artworkDir,
                 ImportScope scope, const QString &sourceKey) -> SyncResult {
+  if (sourceId == QLatin1String(kSourceLutris)) {
+    const auto entries = lutrisEntries();
+    if (entries.isError()) {
+      SyncResult result;
+      result.errors.append(entries.error().userFacingSummary());
+      return result;
+    }
+    return syncEntries(entries.value(), sourceId, stubDir, artworkDir);
+  }
   if (sourceId == QLatin1String(kSourceEsFolder)) {
     SyncResult result;
     result.errors.append(QStringLiteral("Folder gamelist sync requires a system directory"));

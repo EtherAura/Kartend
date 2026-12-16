@@ -1,25 +1,29 @@
 // LauncherImportService::syncEntries diff semantics against temp dirs: stub
 // write/update/removal, the only-delete-what-we-own contract, deterministic
 // collision numbering, fill-missing artwork, and the stub-name sanitizer.
-// Provider I/O (Steam/Flatpak/Lutris readers) is covered by the utils tests;
-// here the entry list is synthetic so every branch is reachable.
+// Most cases use synthetic entries. Lutris sync also exercises the provider
+// with an on-disk database to distinguish a failed scan from an empty library.
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QObject>
 #include <QSet>
 #include <QSqlDatabase>
+#include <QSqlError>
+#include <QSqlQuery>
 #include <QTemporaryDir>
 #include <QTest>
 
 #include "../../support/appinfofixture.h"
 #include "../../support/migrateddb.h"
+#include "../../support/scopeexit.h"
 #include "itemmetadata.h"
 #include <QImage>
 #include <QImageReader>
 
 #include "kartlink.h"
 #include "launcherimportservice.h"
+#include "lutrislibrary.h"
 
 using LauncherImportService::GameEntry;
 using LauncherImportService::SyncedStub;
@@ -38,6 +42,8 @@ private slots:
   void initialSyncWritesStubs();
   void resyncIsIdempotent();
   void removesOnlyOwnedStaleStubs();
+  void lutrisSyncRequiresReadableLibrary_data();
+  void lutrisSyncRequiresReadableLibrary();
   void mediaSurvivesVanishAndReturn();
   void collisionNumberingIsStable();
   void collisionSurvivorKeepsPathAndCover();
@@ -219,6 +225,110 @@ void TestLauncherImportService::removesOnlyOwnedStaleStubs() {
   // The ownership contract: foreign and unparseable files survive.
   QVERIFY(QFileInfo::exists(stubDir + QStringLiteral("/Foreign.kartlink")));
   QVERIFY(QFileInfo::exists(stubDir + QStringLiteral("/handmade.kartlink")));
+}
+
+void TestLauncherImportService::lutrisSyncRequiresReadableLibrary_data() {
+  QTest::addColumn<QString>("schema");
+  QTest::addColumn<bool>("databaseIsDirectory");
+  QTest::addColumn<bool>("scanSucceeds");
+  QTest::newRow("missing-games-table")
+      << QStringLiteral("CREATE TABLE old_games (name TEXT, slug TEXT)") << false << false;
+  QTest::newRow("database-is-directory") << QString() << true << false;
+  QTest::newRow("missing-database") << QString() << false << false;
+  QTest::newRow("empty-games-table")
+      << QStringLiteral("CREATE TABLE games (name TEXT, slug TEXT, runner TEXT, "
+                        "installed INTEGER, hidden INTEGER)")
+      << false << true;
+}
+
+void TestLauncherImportService::lutrisSyncRequiresReadableLibrary() {
+  QFETCH(QString, schema);
+  QFETCH(bool, databaseIsDirectory);
+  QFETCH(bool, scanSucceeds);
+
+  QTemporaryDir home;
+  QVERIFY(home.isValid());
+  const QByteArray originalHome = qgetenv("HOME");
+  const auto restoreHome = KartendTest::makeScopeExit([&] {
+    if (originalHome.isNull()) {
+      qunsetenv("HOME");
+    } else {
+      qputenv("HOME", originalHome);
+    }
+  });
+  QVERIFY(qputenv("HOME", QFile::encodeName(home.path())));
+
+  const QString dataDir = home.filePath(QStringLiteral(".local/share/lutris"));
+  const QString dbPath = QDir(dataDir).filePath(QStringLiteral("pga.db"));
+  QVERIFY(QDir().mkpath(dataDir));
+  if (databaseIsDirectory) {
+    QVERIFY(QDir().mkdir(dbPath));
+  } else if (!schema.isEmpty()) {
+    const QString connection = QStringLiteral("launcher_import_test_lutris");
+    const auto removeConnection =
+        KartendTest::makeScopeExit([&] { QSqlDatabase::removeDatabase(connection); });
+    QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);
+    db.setDatabaseName(dbPath);
+    QVERIFY2(db.open(), qPrintable(db.lastError().text()));
+    QSqlQuery query(db);
+    QVERIFY2(query.exec(schema), qPrintable(query.lastError().text()));
+  }
+  QCOMPARE(LutrisLibrary::defaultDataDir(),
+           databaseIsDirectory || !schema.isEmpty() ? dataDir : QString());
+
+  const QString source = QStringLiteral("lutris");
+  const QString stubDir = home.filePath(QStringLiteral("games"));
+  const QString artworkDir = home.filePath(QStringLiteral("artwork"));
+  const QString coverSource = home.filePath(QStringLiteral("cover.jpg"));
+  const QByteArray coverBytes = QByteArrayLiteral("existing cover");
+  {
+    QFile cover(coverSource);
+    QVERIFY(cover.open(QIODevice::WriteOnly));
+    QCOMPARE(cover.write(coverBytes), coverBytes.size());
+    QVERIFY(cover.flush());
+  }
+  GameEntry game = entry(QStringLiteral("Celeste"), QStringLiteral("lutris:rungame/celeste"));
+  game.coverPath = coverSource;
+  const auto seed = LauncherImportService::syncEntries({game}, source, stubDir, artworkDir);
+  QVERIFY(seed.errors.isEmpty());
+  QCOMPARE(seed.written, 1);
+  QCOMPARE(seed.artworkCopied, 1);
+  QCOMPARE(seed.syncedStubs.size(), 1);
+  const QString ownedPath = seed.syncedStubs.first().path;
+  QByteArray ownedBytes;
+  {
+    QFile owned(ownedPath);
+    QVERIFY(owned.open(QIODevice::ReadOnly));
+    ownedBytes = owned.readAll();
+    QVERIFY(!ownedBytes.isEmpty());
+  }
+  const QString foreignPath = QDir(stubDir).filePath(QStringLiteral("Foreign.kartlink"));
+  const QByteArray foreignBytes = QByteArrayLiteral("{\"target\":\"lutris:rungame/manual\"}\n");
+  {
+    QFile foreign(foreignPath);
+    QVERIFY(foreign.open(QIODevice::WriteOnly));
+    QCOMPARE(foreign.write(foreignBytes), foreignBytes.size());
+    QVERIFY(foreign.flush());
+  }
+
+  const auto result = LauncherImportService::syncSource(source, stubDir, artworkDir);
+  if (scanSucceeds) {
+    QVERIFY(result.errors.isEmpty());
+    QCOMPARE(result.removed, 1);
+    QVERIFY(!QFileInfo::exists(ownedPath));
+  } else {
+    QVERIFY(!result.errors.isEmpty());
+    QCOMPARE(result.removed, 0);
+    QFile owned(ownedPath);
+    QVERIFY(owned.open(QIODevice::ReadOnly));
+    QCOMPARE(owned.readAll(), ownedBytes);
+  }
+  QFile foreign(foreignPath);
+  QVERIFY(foreign.open(QIODevice::ReadOnly));
+  QCOMPARE(foreign.readAll(), foreignBytes);
+  QFile cover(QDir(artworkDir).filePath(QStringLiteral("front/Celeste.jpg")));
+  QVERIFY(cover.open(QIODevice::ReadOnly));
+  QCOMPARE(cover.readAll(), coverBytes);
 }
 
 void TestLauncherImportService::mediaSurvivesVanishAndReturn() {
