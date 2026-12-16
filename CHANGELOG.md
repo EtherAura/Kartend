@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Reopening a playlist after a failed switch to another playlist now shows all its games.
 - Playlists now show and count only their own games. Sorting a playlist or
   collection keeps the same game selected.
+- Lutris shortcuts are no longer removed when the Lutris library cannot be read.
 - Fixed clipping of the Name column header and sort arrow in List view with the navigation tree visible.
 - Imported launcher games keep their numbered shortcut and their artwork when
   another game with the same shortcut name disappears.
