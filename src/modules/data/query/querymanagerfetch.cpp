@@ -95,7 +95,6 @@ int QueryManager::fetchItemCountImpl(const CollectionContext &context,
   // a non-disruptive log warning.
   const SearchQueryParser::SearchQuery parsedQuery = SearchQueryParser::parse(trimmedFilter);
   const QString freeText = parsedQuery.freeText.trimmed();
-  const SearchTokenClauses tokenClauses = buildSearchTokenClauses(parsedQuery, QStringLiteral(""));
   if (!parsedQuery.unknownTokens.isEmpty()) {
     qCDebug(lcSearchDiag) << "[QueryManager] fetchItemCount: unknown search tokens (ignored):"
                           << parsedQuery.unknownTokens;
@@ -132,6 +131,8 @@ int QueryManager::fetchItemCountImpl(const CollectionContext &context,
                                ? buildFtsPrefixQuery(freeText)
                                : QString();
   const bool useFts = !ftsQuery.isEmpty();
+  const SearchTokenClauses tokenClauses = buildSearchTokenClauses(
+      parsedQuery, useFts ? QStringLiteral("items_fts") : QStringLiteral("items"));
 
   // Check if we need to use temp table for large UUID lists
   // SQLite has a default limit of 999 bind variables

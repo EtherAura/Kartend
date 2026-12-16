@@ -101,7 +101,7 @@ void QueryManager::fetchItemsRange(const CollectionContext &context,
   const SearchQueryParser::SearchQuery parsedQuery = SearchQueryParser::parse(trimmedFilter);
   const QString freeText = parsedQuery.freeText.trimmed();
   const QueryHelpers::SearchTokenClauses tokenClauses =
-      QueryHelpers::buildSearchTokenClauses(parsedQuery, QStringLiteral(""));
+      QueryHelpers::buildSearchTokenClauses(parsedQuery, QStringLiteral("items"));
   if (!parsedQuery.unknownTokens.isEmpty()) {
     qCDebug(lcSearchDiag) << "[QueryManager] fetchItemsRange: unknown search tokens (ignored):"
                           << parsedQuery.unknownTokens;

@@ -564,10 +564,10 @@ bool QueryManager::populateSortedItemsCache(const QStringList &uuids, const QStr
                                : QString();
   const bool useFts = !ftsQuery.isEmpty();
 
-  // Token clauses use the aliased "i." prefix when the SELECT joins items
-  // (date/size/collection sort modes) and bare column names otherwise.
-  const QString tokenItemsAlias =
-      (needsCollectionJoin || needsItemsTable) ? QStringLiteral("i") : QString();
+  // Qualify token columns with the outer item source in each SELECT.
+  const QString tokenItemsAlias = (needsCollectionJoin || needsItemsTable) ? QStringLiteral("i")
+                                  : useFts ? QStringLiteral("items_fts")
+                                           : QStringLiteral("items");
   const QueryHelpers::SearchTokenClauses tokenClauses =
       QueryHelpers::buildSearchTokenClauses(parsedQuery, tokenItemsAlias);
 
