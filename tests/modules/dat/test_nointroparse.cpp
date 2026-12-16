@@ -51,6 +51,8 @@ class TestNoIntroParse : public QObject {
 
 private slots:
   void parsesDailyForm();
+  void readsCheckedAttribute_data();
+  void readsCheckedAttribute();
   void invalidWhenNoDailyForm();
   void parsesConfirmToken();
   void confirmTokenAbsentReturnsEmpty();
@@ -74,6 +76,60 @@ void TestNoIntroParse::parsesDailyForm() {
   QVERIFY(f.sets.at(0).checkedByDefault);
   QVERIFY(f.sets.at(1).checkedByDefault);  // set2
   QVERIFY(!f.sets.at(2).checkedByDefault); // set8
+}
+
+void TestNoIntroParse::readsCheckedAttribute_data() {
+  QTest::addColumn<QByteArray>("radioAttribute");
+  QTest::addColumn<QString>("defaultDatType");
+
+  QTest::newRow("bare") << QByteArrayLiteral(" checked") << QStringLiteral("pc");
+  QTest::newRow("empty-value") << QByteArrayLiteral(" checked=\"\"") << QStringLiteral("pc");
+  QTest::newRow("explicit-value") << QByteArrayLiteral(" checked=\"checked\"")
+                                  << QStringLiteral("pc");
+  QTest::newRow("case-and-whitespace")
+      << QByteArrayLiteral("\nChEcKeD\t\n=\r\f 'false'") << QStringLiteral("pc");
+  QTest::newRow("unquoted-value") << QByteArrayLiteral(" checked=checked") << QStringLiteral("pc");
+  QTest::newRow("no-checked-radio") << QByteArray() << QStringLiteral("dat");
+}
+
+void TestNoIntroParse::readsCheckedAttribute() {
+  QFETCH(QByteArray, radioAttribute);
+  QFETCH(QString, defaultDatType);
+
+  QByteArray page = QByteArrayLiteral(R"HTML(
+<form name="daily">
+  <input type="radio" name="dat_type" value="pc"%1/>
+  <input type="radio" name="dat_type" value="db" data-checked="checked">
+  <input type="radio" name="dat_type" value="other" title="text
+    checked = 'checked' still in the title">
+  <input type="checkbox" name="set1" checked> Main
+  <input type="checkbox" name="set2" checked=""> Demos
+  <input type="checkbox" name="set3" title="More > Extras" CHECKED
+    = checked> Extras
+  <input type="checkbox" name="set4" data-checked="checked"> Samples
+  <input type="checkbox" name="set5" title='text >
+    checked = "checked" still in the title'> Prototypes
+  <input type="checkbox" name="set6" unchecked checked-extra> Unlicensed
+  <input type="checkbox" name="set7" data-note= checked> Updates
+  <input type="submit" name="daily_dl_2026-05-30" value="Request">
+</form>
+)HTML");
+  page.replace("%1", radioAttribute);
+
+  const DailyForm f = NoIntroParse::parseDailyPage(page);
+  QVERIFY(f.valid);
+  QCOMPARE(f.datTypes,
+           (QStringList{QStringLiteral("pc"), QStringLiteral("db"), QStringLiteral("other")}));
+  QCOMPARE(f.defaultDatType, defaultDatType);
+  QCOMPARE(f.sets.size(), 7);
+  QStringList selectedSets;
+  for (const auto &set : f.sets) {
+    if (set.checkedByDefault) {
+      selectedSets.append(set.field);
+    }
+  }
+  QCOMPARE(selectedSets,
+           (QStringList{QStringLiteral("set1"), QStringLiteral("set2"), QStringLiteral("set3")}));
 }
 
 void TestNoIntroParse::invalidWhenNoDailyForm() {
