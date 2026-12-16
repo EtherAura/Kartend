@@ -6,10 +6,12 @@
 
 #include "preparedstatementcache.h"
 
+#include <QScopeGuard>
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QString>
+#include <QTemporaryDir>
 #include <QTest>
 
 class TestPreparedStatementCache : public QObject {
@@ -22,8 +24,10 @@ private slots:
   void hitReturnsSameStatementAndRebindsCleanly();
   void earlyReturnWithoutExecDoesNotPoisonNextUse();
   void finishAllReleasesOpenCursors();
+  void connectionSwitchDropsStatementsOfOldDatabase();
 
 private:
+  QTemporaryDir m_tempDir;
   QSqlDatabase m_db;
 };
 
@@ -35,9 +39,10 @@ const QString SELECT_PAIR = QStringLiteral("SELECT name FROM t WHERE id = ? OR i
 } // namespace
 
 void TestPreparedStatementCache::initTestCase() {
+  QVERIFY2(m_tempDir.isValid(), qPrintable(m_tempDir.errorString()));
   m_db =
       QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), QStringLiteral("psc_test_connection"));
-  m_db.setDatabaseName(QStringLiteral(":memory:"));
+  m_db.setDatabaseName(m_tempDir.filePath(QStringLiteral("fixture.sqlite")));
   QVERIFY2(m_db.open(), qPrintable(m_db.lastError().text()));
 
   QSqlQuery ddl(m_db);
@@ -49,6 +54,9 @@ void TestPreparedStatementCache::cleanupTestCase() {
   m_db.close();
   m_db = QSqlDatabase(); // drop the handle before removeDatabase
   QSqlDatabase::removeDatabase(QStringLiteral("psc_test_connection"));
+  if (m_tempDir.isValid()) {
+    QVERIFY(m_tempDir.remove());
+  }
 }
 
 void TestPreparedStatementCache::hitReturnsSameStatementAndRebindsCleanly() {
@@ -120,6 +128,56 @@ void TestPreparedStatementCache::finishAllReleasesOpenCursors() {
   QVERIFY2(again.exec(), qPrintable(again.lastError().text()));
   QVERIFY(again.next());
   QCOMPARE(again.value(0).toString(), QStringLiteral("gamma"));
+}
+
+void TestPreparedStatementCache::connectionSwitchDropsStatementsOfOldDatabase() {
+  const QString firstConnection = QStringLiteral("psc_switch_first");
+  const QString secondConnection = QStringLiteral("psc_switch_second");
+  const auto removeConnections = qScopeGuard([&] {
+    QSqlDatabase::removeDatabase(firstConnection);
+    QSqlDatabase::removeDatabase(secondConnection);
+  });
+
+  auto firstDb = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), firstConnection);
+  auto secondDb = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), secondConnection);
+  firstDb.setDatabaseName(m_tempDir.filePath(QStringLiteral("first.sqlite")));
+  secondDb.setDatabaseName(m_tempDir.filePath(QStringLiteral("second.sqlite")));
+  QVERIFY2(firstDb.open(), qPrintable(firstDb.lastError().text()));
+  QVERIFY2(secondDb.open(), qPrintable(secondDb.lastError().text()));
+
+  {
+    const QString schema = QStringLiteral("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)");
+    QSqlQuery firstSeed(firstDb);
+    QVERIFY2(firstSeed.exec(schema), qPrintable(firstSeed.lastError().text()));
+    QVERIFY2(firstSeed.exec(QStringLiteral("INSERT INTO t VALUES (1,'first-db')")),
+             qPrintable(firstSeed.lastError().text()));
+    QSqlQuery secondSeed(secondDb);
+    QVERIFY2(secondSeed.exec(schema), qPrintable(secondSeed.lastError().text()));
+    QVERIFY2(secondSeed.exec(QStringLiteral("INSERT INTO t VALUES (1,'second-db')")),
+             qPrintable(secondSeed.lastError().text()));
+  }
+
+  {
+    PreparedStatementCache cache;
+    cache.setDatabase(firstDb);
+    QSqlQuery &first = cache.get(SELECT_BY_ID);
+    first.bindValue(0, 1);
+    QVERIFY2(first.exec(), qPrintable(first.lastError().text()));
+    QVERIFY(first.next());
+    QCOMPARE(first.value(0).toString(), QStringLiteral("first-db"));
+    QVERIFY(first.isActive());
+
+    cache.setDatabase(secondDb);
+    firstDb.close();
+
+    QSqlQuery &second = cache.get(SELECT_BY_ID);
+    second.bindValue(0, 1);
+    QVERIFY2(second.exec(), qPrintable(second.lastError().text()));
+    QVERIFY(second.next());
+    QCOMPARE(second.value(0).toString(), QStringLiteral("second-db"));
+    QVERIFY(!second.next());
+  }
+  secondDb.close();
 }
 
 QTEST_MAIN(TestPreparedStatementCache)
