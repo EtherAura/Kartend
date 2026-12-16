@@ -42,11 +42,15 @@ stdlib unittest — pytest is not available in CI. Run directly
 """
 from __future__ import annotations
 
+import ctypes
+import fcntl
 import os
 import pathlib
 import platform
 import re
+import runpy
 import select
+import shlex
 import shutil
 import signal
 import stat
@@ -56,10 +60,13 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 REPO = pathlib.Path(__file__).resolve().parent.parent.parent
 APPIMAGE_DIR = REPO / "packaging" / "appimage"
 HANDOFF = APPIMAGE_DIR / "apprun-handoff.py"
+OWNER = APPIMAGE_DIR / "offscreen-owner.py"
+SMOKE = APPIMAGE_DIR / "smoke-test.sh"
 BUILDER = APPIMAGE_DIR / "build-appimage.sh"
 
 HOOK_NAME = "kartend-own-qt.sh"
@@ -108,21 +115,28 @@ PORTAL_THEME = "platformthemes/libqxdgdesktopportal.so"
 READY = b"kartend-fixture-ready\n"
 
 
-def tiny_elf() -> bytes:
-    """A static x86_64 executable that writes READY to stdout, then loops on pause(2) until a signal ends it.
+def tiny_elf(message=READY, exit_status=None) -> bytes:
+    """A static x86_64 executable that writes a message, then pauses or exits after 500 ms.
 
     The write is its first instruction, so READY on the pipe means execve() has
     returned to userspace in the new image: comm, cmdline and environ are final.
     """
+    if exit_status is None:
+        tail = bytes.fromhex("b822000000" "0f05" "ebf7")  # pause in a loop
+    else:
+        tail = (
+            bytes.fromhex("b807000000" "31ff" "31f6" "baf4010000" "0f05")  # poll(NULL, 0, 500)
+            + bytes.fromhex("b83c000000" "bf") + struct.pack("<I", exit_status) + bytes.fromhex("0f05")
+        )
     base = 0x400000
     code = (
         bytes.fromhex("b801000000")  # mov eax, 1 (write)
         + bytes.fromhex("bf01000000")  # mov edi, 1 (stdout)
-        + bytes.fromhex("488d3510000000")  # lea rsi, [rip + 16] (READY, after the loop)
-        + bytes.fromhex("ba") + struct.pack("<I", len(READY))  # mov edx, len(READY)
+        + bytes.fromhex("488d35") + struct.pack("<I", 7 + len(tail))  # lea rsi, [rip + message offset]
+        + bytes.fromhex("ba") + struct.pack("<I", len(message))  # mov edx, len(message)
         + bytes.fromhex("0f05")  # syscall
-        + bytes.fromhex("b822000000" "0f05" "ebf7")  # mov eax, 34 (pause); syscall; jmp back
-        + READY
+        + tail
+        + message
     )
     header_size, phdr_size = 64, 56
     total = header_size + phdr_size + len(code)
@@ -273,6 +287,223 @@ class TestAppImageLauncherProcess(unittest.TestCase):
         self.assert_hook_ran(seen)
         self.assertFalse((pathlib.Path(self._tmp.name) / "injected").exists())
 
+    def plugin_log(self, root=None) -> bytes:
+        root = root or self.appdir
+        return b"".join(
+            f'"{root}/usr/plugins/{plugin}" loaded library\n'.encode()
+            for plugin in ("platforms/libqoffscreen.so", "sqldrivers/libqsqlite.so")
+        )
+
+    def owner_command(self, timeout=3) -> list[str]:
+        return [sys.executable, "-I", str(OWNER), "--timeout", str(timeout), str(self.appdir)]
+
+    def run_owner(self, timeout=3) -> subprocess.CompletedProcess:
+        return subprocess.run(self.owner_command(timeout), cwd=self._tmp.name, capture_output=True,
+                              text=True, check=False, timeout=DEADLINE)
+
+    def test_owner_accepts_only_exact_comm_and_executable_after_readiness(self) -> None:
+        text = GENERATED_APPRUN.replace(OLD_EXEC, 'sleep 0.15\n' + NEW_EXEC)
+        self.write_apprun(text)
+        self.executable.write_bytes(tiny_elf(self.plugin_log(), exit_status=0))
+        result = self.run_owner()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.encode(), self.plugin_log())
+
+        for name in ("AppRun.wrapped", "kartend-other", "kartend\nother"):
+            with self.subTest(name=name):
+                link = self.appdir / name
+                if not link.is_symlink():
+                    link.symlink_to(self.executable)
+                self.write_apprun(GENERATED_APPRUN.replace(OLD_EXEC, f'exec "$this_dir/{name}"'))
+                result = self.run_owner()
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(f"got {os.fsencode(name + chr(10))!r}", result.stderr)
+
+        wrong = self.appdir / "kartend"
+        shutil.copy2(self.executable, wrong)
+        self.write_apprun(GENERATED_APPRUN.replace(OLD_EXEC, 'exec "$this_dir/kartend"'))
+        result = self.run_owner()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("expected main process executable", result.stderr)
+
+    def test_smoke_with_category_free_caller_pattern_checks_plugins_and_hook(self) -> None:
+        # The fixture stands in for the container runtime and its extracted AppDir.
+        # It asserts the hook scrubbed the deliberately foreign path before emitting
+        # the same message bodies Qt emits for the unpacked launch.
+        extracted = pathlib.Path(self._tmp.name) / "artifact"
+        extracted.write_text(
+            '#!/bin/bash\ncase "$1" in\n'
+            '  --version) echo "kartend 1.2.3";;\n'
+            '  --appimage-extract) cp -a -- "${0%/*}/AppDir" squashfs-root;;\n'
+            'esac\n', encoding="utf-8",
+        )
+        extracted.chmod(0o755)
+        work = pathlib.Path(self._tmp.name) / "tmp"
+        work.mkdir()
+        guarded_exec = (
+            '[[ -z ${QT_PLUGIN_PATH+x} && $QT_MESSAGE_PATTERN == "%{message}" && '
+            '$QT_LOGGING_RULES == "qt.core.library.debug=true" ]] || exit 42\n'
+        )
+        env = dict(os.environ, TMPDIR=str(work), QT_MESSAGE_PATTERN="%{message}",
+                   QT_LOGGING_RULES="*.debug=false", APPIMAGE_EXTRACT_AND_RUN="1")
+        # Generate the log strings using the private extraction directory.
+        # The ELF writes them only once it is running.
+        for damage in ("none", "foreign path", "missing sqlite", "wrapped"):
+            with self.subTest(damage=damage):
+                log = self.plugin_log(pathlib.Path("ROOT")).decode()
+                if damage == "missing sqlite":
+                    log = log.splitlines(keepends=True)[0]
+                if damage == "foreign path":
+                    log += '"FOREIGN/platforms/libqoffscreen.so" loaded library\n'
+                make_payload = (
+                    "import pathlib, runpy, sys; "
+                    "make_elf = runpy.run_path(sys.argv[1])['tiny_elf']; "
+                    "root = pathlib.Path(sys.argv[2]); "
+                    "log = sys.argv[3].replace('ROOT', str(root)).replace('FOREIGN', str(root.parent / 'foreign-plugins')); "
+                    "(root / 'usr/bin/kartend').write_bytes(make_elf(log.encode(), exit_status=0))"
+                )
+                self.write_apprun(GENERATED_APPRUN.replace(
+                    OLD_EXEC, guarded_exec +
+                    f'{shlex.quote(sys.executable)} -I -c {shlex.quote(make_payload)} '
+                    f'{shlex.quote(str(pathlib.Path(__file__).resolve()))} "$this_dir" {shlex.quote(log)}\n' +
+                    (OLD_EXEC if damage == "wrapped" else NEW_EXEC),
+                ))
+                result = subprocess.run([str(SMOKE), str(extracted)], env=env, capture_output=True,
+                                        text=True, check=False, timeout=DEADLINE)
+                expected = {
+                    "none": "headless start (offscreen): loaded from inside the AppImage:",
+                    "foreign path": "Qt searched the QT_PLUGIN_PATH of the session",
+                    "missing sqlite": "the AppImage's own libqsqlite.so was not loaded",
+                    "wrapped": "AppRun.wrapped",
+                }
+                self.assertEqual(result.returncode, int(damage != "none"), result.stderr)
+                self.assertIn(expected[damage], result.stderr)
+
+    def test_owner_distinguishes_early_exit_partial_readiness_and_timeout(self) -> None:
+        self.write_apprun(GENERATED_APPRUN.replace(OLD_EXEC, NEW_EXEC))
+        for message, app_exit, status, diagnosis in (
+            (b"", 0, 1, "exited before offscreen plugin readiness"),
+            (self.plugin_log().splitlines()[0], None, 124, "waiting for offscreen plugin readiness"),
+            (self.plugin_log(), None, 124, "waiting for exit"),
+            (self.plugin_log(), 7, 1, "main process failed (status 7)"),
+        ):
+            with self.subTest(message=message, app_exit=app_exit):
+                self.executable.write_bytes(tiny_elf(message, exit_status=app_exit))
+                result = self.run_owner(timeout=1)
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertIn(diagnosis, result.stderr)
+
+    def write_non_exec_launcher(self, exit_early=False) -> None:
+        # Adopt orphans from this private fixture so the test can reap them
+        # even on a worker whose PID 1 doesn't do that promptly.
+        prctl = ctypes.CDLL(None, use_errno=True).prctl
+        self.assertEqual(prctl(36, 1, 0, 0, 0), 0)  # PR_SET_CHILD_SUBREAPER
+        self.addCleanup(prctl, 36, 0, 0, 0, 0)
+        base = pathlib.Path(self._tmp.name)
+        (base / "pids").unlink(missing_ok=True)
+        self.write_apprun(f"""#!{sys.executable}
+import fcntl, os, pathlib, signal, subprocess
+base = pathlib.Path.cwd()
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+with (base / "fixture.lock").open("w") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    child = subprocess.Popen([{str(self.executable)!r}], pass_fds=(lock.fileno(),))
+    (base / "pids.tmp").write_text(f"{{os.getpid()}} {{child.pid}}")
+    (base / "pids.tmp").rename(base / "pids")
+    if not {exit_early!r}:
+        child.wait()
+""")
+
+    def assert_fixture_stopped(self) -> None:
+        base = pathlib.Path(self._tmp.name)
+        leader, child = (base / "pids").read_text().split()
+        self.assertFalse(pathlib.Path("/proc", leader).exists(), "leader was not reaped")
+        deadline = time.monotonic() + DEADLINE
+        try:
+            while not os.waitpid(int(child), os.WNOHANG)[0]:
+                self.assertLess(time.monotonic(), deadline, "fixture descendant is still running")
+                time.sleep(0.01)
+        except ChildProcessError:
+            pass  # The launcher can reap the child before it exits.
+        self.assertFalse(pathlib.Path("/proc", child).exists(), "descendant was not reaped")
+        with (base / "fixture.lock").open() as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_owner_cleans_non_exec_groups_on_name_failure_timeout_or_leader_exit(self) -> None:
+        for ready, early, status, diagnosis in (
+            (True, False, 1, "expected main process comm"),
+            (False, False, 124, "waiting for offscreen plugin readiness"),
+            (False, True, 1, "exited before offscreen plugin readiness"),
+        ):
+            with self.subTest(ready=ready, early=early):
+                self.executable.write_bytes(tiny_elf(self.plugin_log() if ready else b""))
+                self.write_non_exec_launcher(exit_early=early)
+                result = self.run_owner(timeout=1)
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertIn(diagnosis, result.stderr)
+                self.assert_fixture_stopped()
+
+    def test_owner_cleans_group_on_sigterm(self) -> None:
+        self.executable.write_bytes(tiny_elf(b""))
+        self.write_non_exec_launcher()
+        with subprocess.Popen(self.owner_command(timeout=5), cwd=self._tmp.name,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as owner:
+            deadline = time.monotonic() + DEADLINE
+            while not (pathlib.Path(self._tmp.name) / "pids").exists():
+                self.assertIsNone(owner.poll())
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.01)
+            owner.terminate()
+            _, stderr = owner.communicate(timeout=DEADLINE)
+        self.assertEqual(owner.returncode, 143, stderr)
+        self.assertIn(b"interrupted by SIGTERM", stderr)
+        self.assert_fixture_stopped()
+
+    def test_owner_retains_exited_leader_through_both_group_signals(self) -> None:
+        functions = runpy.run_path(str(OWNER))
+        with subprocess.Popen(["/bin/true"], start_new_session=True) as child:
+            os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
+            killpg = os.killpg
+
+            def check_reserved(pid, signum):
+                self.assertEqual(pid, child.pid)
+                self.assertIsNotNone(os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT))
+                killpg(pid, signum)
+
+            with mock.patch.object(os, "killpg", side_effect=check_reserved) as send:
+                functions["stop_group"](child)
+            self.assertEqual(send.call_args_list,
+                             [mock.call(child.pid, signal.SIGTERM), mock.call(child.pid, signal.SIGKILL)])
+            self.assertEqual(child.returncode, 0)
+
+    def test_owner_resets_inherited_sigchld_ignore(self) -> None:
+        self.executable.write_bytes(tiny_elf(self.plugin_log(), exit_status=0))
+        self.write_apprun(GENERATED_APPRUN.replace(OLD_EXEC, NEW_EXEC))
+        result = subprocess.run(
+            ["bash", "-c", 'trap "" CHLD; exec "$@"', "bash", *self.owner_command()],
+            cwd=self._tmp.name, capture_output=True, text=True, check=False, timeout=DEADLINE,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_owner_refuses_invalid_launch_inputs(self) -> None:
+        base = pathlib.Path(self._tmp.name)
+        file = base / "file"
+        file.touch()
+        link = base / "link"
+        link.symlink_to(file)
+        for path in (file, link, base / "missing"):
+            with self.subTest(path=path):
+                result = subprocess.run([*self.owner_command()[:-1], str(path)],
+                                        capture_output=True, text=True, timeout=DEADLINE)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(result.stdout, "")
+        for timeout in ("", "0", "nan", "inf"):
+            with self.subTest(timeout=timeout):
+                result = subprocess.run(self.owner_command(timeout), capture_output=True,
+                                        text=True, timeout=DEADLINE)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(result.stdout, "")
+
     def test_caller_theme_passes_through_and_the_portal_is_the_default(self) -> None:
         # The hook asks for the bundled portal theme only when the caller set no
         # QT_QPA_PLATFORMTHEME at all; any value the caller set, empty included, wins.
@@ -308,8 +539,7 @@ class TestAppImageLauncherProcess(unittest.TestCase):
         (appdir / "AppRun").chmod(0o755)
         return appdir
 
-    def help_first_line(self, appdir: pathlib.Path) -> str:
-        """Run AppRun --help offscreen with private HOME/XDG paths; return the first stdout line."""
+    def private_qt_env(self) -> dict[str, str]:
         private = pathlib.Path(self._tmp.name) / "home"
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(private), "LANG": "C.UTF-8"}
         for key, sub in (("XDG_CONFIG_HOME", "config"), ("XDG_DATA_HOME", "data"),
@@ -319,8 +549,26 @@ class TestAppImageLauncherProcess(unittest.TestCase):
         env["QT_QPA_PLATFORM"] = "offscreen"
         for key in QT_VARIABLES:
             env[key] = "/caller/system-qt/plugins"  # the hook must drop these
+        return env
+
+    def test_owner_uses_real_qt_plugin_message_with_caller_logging_settings(self) -> None:
+        appdir = self.help_appdir()
+        result = subprocess.run([sys.executable, "-I", str(HANDOFF), str(appdir)],
+                                capture_output=True, text=True, timeout=DEADLINE)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        env = dict(self.private_qt_env(), QT_MESSAGE_PATTERN="%{message}", QT_LOGGING_RULES="*.debug=false",
+                   KARTEND_SMOKE_TEST_EXIT_MS="1000", QT_DEBUG_PLUGINS="1")
+        result = subprocess.run([*self.owner_command(timeout=8)[:-1], str(appdir)], env=env,
+                                cwd=self._tmp.name, capture_output=True, text=True, timeout=DEADLINE)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout[-2000:])
+        self.assertIn('/platforms/libqoffscreen.so" loaded library', result.stdout)
+        self.assertIn('/sqldrivers/libqsqlite.so" loaded library', result.stdout)
+        self.assertNotIn("/caller/system-qt/plugins", result.stdout)
+
+    def help_first_line(self, appdir: pathlib.Path) -> str:
+        """Run AppRun --help offscreen with private HOME/XDG paths; return the first stdout line."""
         result = subprocess.run(
-            [str(appdir / "AppRun"), "--help"], env=env, cwd=self._tmp.name,
+            [str(appdir / "AppRun"), "--help"], env=self.private_qt_env(), cwd=self._tmp.name,
             stdin=subprocess.DEVNULL, capture_output=True, check=False, timeout=DEADLINE,
         )
         stdout = result.stdout.decode(errors="replace")

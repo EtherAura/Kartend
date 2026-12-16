@@ -20,7 +20,8 @@
 #   3. The start used the AppImage's own Qt plugins: the offscreen platform
 #      and the SQLite driver were loaded from inside it, nothing was loaded
 #      from a Qt on this system, and a QT_PLUGIN_PATH pointing elsewhere is
-#      ignored.
+#      ignored. The unpacked offscreen start also verifies that AppRun hands
+#      its own PID over to the bundled kartend executable, named kartend.
 #   4. With --probe: the probe that build-appimage.sh writes next to the
 #      AppImage is run inside the unpacked AppImage, against its Qt. It
 #      creates a SQLite database, asks Qt for a working TLS backend, checks
@@ -306,7 +307,7 @@ if ((CHECK_EXTRACT_CACHE_GIVEN)); then
   exit 1
 fi
 
-for tool in ldd find timeout grep; do
+for tool in ldd find timeout grep python3; do
   command -v "$tool" >/dev/null 2>&1 || die "'$tool' is not installed"
 done
 
@@ -417,12 +418,16 @@ fi
 # QT_PLUGIN_PATH is set to a directory outside the AppImage on purpose: a
 # session that sets it (some desktops do) must not pull in foreign plugins.
 mkdir -p "$WORK/foreign-plugins/platforms"
+plugin_env=(
+  "${app_env[@]}"
+  QT_DEBUG_PLUGINS=1 "QT_PLUGIN_PATH=$WORK/foreign-plugins"
+  "KARTEND_SMOKE_TEST_EXIT_MS=$RUN_MS"
+)
 run_unpacked() {
   local log=$1
   shift
   local status=0
-  "${app_env[@]}" QT_DEBUG_PLUGINS=1 "QT_PLUGIN_PATH=$WORK/foreign-plugins" \
-    "KARTEND_SMOKE_TEST_EXIT_MS=$RUN_MS" "$@" timeout 180 "$ROOT/AppRun" >"$log" 2>&1 || status=$?
+  "${plugin_env[@]}" "$@" timeout 180 "$ROOT/AppRun" >"$log" 2>&1 || status=$?
   return "$status"
 }
 
@@ -468,11 +473,14 @@ check_plugins() {
   fi
 }
 
-if run_unpacked "$WORK/offscreen.log" QT_QPA_PLATFORM=offscreen; then
+if "${plugin_env[@]}" QT_QPA_PLATFORM=offscreen \
+  python3 -I "$HERE/offscreen-owner.py" "$ROOT" >"$WORK/offscreen.log" 2>&1; then
+  pass "headless start of the unpacked app ran as kartend"
   check_plugins "$WORK/offscreen.log" "headless start (offscreen)" libqoffscreen.so libqsqlite.so
 else
+  status=$?
   show_log "$WORK/offscreen.log"
-  fail "headless start of the unpacked app ended with an error"
+  fail "headless start of the unpacked app ended with status $status"
 fi
 
 # --- 4. the probe ------------------------------------------------------------------
