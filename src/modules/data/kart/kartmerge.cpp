@@ -1,7 +1,7 @@
 #include "kartmerge.h"
 
 #include <QDir>
-#include <QFile>
+#include <QFileInfo>
 #include <QSqlDatabase>
 
 #include "itemartwork.h"
@@ -185,8 +185,8 @@ persistImportedArtworkLinks(QSqlDatabase &db, const KartManifest::Manifest &mani
         continue;
       }
       const QString target = QDir(destDir).filePath(cleanedRel);
-      if (!QFile::exists(target)) {
-        ++result.skipped; // partial extract — the import already surfaced it
+      if (!QFileInfo(target).isFile()) {
+        ++result.skipped;
         continue;
       }
       auto existing = ItemArtworkStore::load(db, collectionUuid, resolvedItemPath, link.type);

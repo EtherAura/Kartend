@@ -5,6 +5,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 
+#include "../../support/migrateddb.h"
 #include "dbmigrations.h"
 #include "itemartwork.h"
 #include "itemmetadata.h"
@@ -36,6 +37,7 @@ private slots:
   void testPersistRoundTripsUserStateFields();
   void testArtworkLinkRestoreWritesRow();
   void testArtworkLinkRestoreNeverClobbersLocalLink();
+  void testArtworkLinkRestoreRequiresFile();
   void testArtworkLinkRestoreSkipsHostileAndMissingPaths();
 };
 
@@ -507,6 +509,46 @@ void TestKartMerge::testArtworkLinkRestoreNeverClobbersLocalLink() {
   QCOMPARE(row.value().manualPath, QString("/home/user/precious-cover.png"));
 
   closeMemoryDb(db, conn);
+}
+
+void TestKartMerge::testArtworkLinkRestoreRequiresFile() {
+  KartendTest::MigratedDb harness(KartendTest::MigratedDb::OnDisk);
+  QVERIFY(harness.isOpen());
+  QSqlDatabase db = harness.database();
+
+  QTemporaryDir dest;
+  QVERIFY(dest.isValid());
+  const QDir root(dest.path());
+  const QString directory = "item_artwork/0/box.png";
+  const QString missing = "item_artwork/0/missing.png";
+  const QString artwork = directory + "/front.png";
+  QVERIFY(root.mkpath(directory));
+  {
+    QFile file(root.filePath(artwork));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write("artwork"), 7);
+    QVERIFY(file.flush());
+  }
+  QVERIFY(!QFile::exists(root.filePath(missing)));
+
+  auto manifest = manifestWithArtworkLink("box", directory);
+  manifest.items.first().artworkLinks.append({"title", missing});
+  manifest.items.first().artworkLinks.append({"front", artwork});
+
+  auto result = kart::persistImportedArtworkLinks(db, manifest, dest.path(), "uuid-1");
+  QVERIFY2(result.isOk(), qPrintable(result.error().message));
+  QCOMPARE(result.value().skipped, 2);
+  QCOMPARE(result.value().written, 1);
+
+  const QString itemPath = root.filePath("media/x.bin");
+  for (const char *type : {"box", "title"}) {
+    auto row = ItemArtworkStore::load(db, "uuid-1", itemPath, type);
+    QVERIFY2(row.isOk(), qPrintable(row.error().message));
+    QVERIFY(row.value().manualPath.isEmpty());
+  }
+  auto row = ItemArtworkStore::load(db, "uuid-1", itemPath, "front");
+  QVERIFY2(row.isOk(), qPrintable(row.error().message));
+  QCOMPARE(row.value().manualPath, root.filePath(artwork));
 }
 
 void TestKartMerge::testArtworkLinkRestoreSkipsHostileAndMissingPaths() {
