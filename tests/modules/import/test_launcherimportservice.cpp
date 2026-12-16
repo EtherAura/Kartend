@@ -38,6 +38,7 @@ private slots:
   void initialSyncWritesStubs();
   void resyncIsIdempotent();
   void removesOnlyOwnedStaleStubs();
+  void mediaSurvivesVanishAndReturn();
   void collisionNumberingIsStable();
   void collisionSurvivorKeepsPathAndCover();
   void keepsOnlyMatchingStubNames_data();
@@ -218,6 +219,64 @@ void TestLauncherImportService::removesOnlyOwnedStaleStubs() {
   // The ownership contract: foreign and unparseable files survive.
   QVERIFY(QFileInfo::exists(stubDir + QStringLiteral("/Foreign.kartlink")));
   QVERIFY(QFileInfo::exists(stubDir + QStringLiteral("/handmade.kartlink")));
+}
+
+void TestLauncherImportService::mediaSurvivesVanishAndReturn() {
+  QVERIFY(m_dir.isValid());
+  QString stubDir;
+  QString artworkDir;
+  freshDirs(stubDir, artworkDir);
+
+  const auto stage = [](const QString &path, const QByteArray &bytes) {
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size() && file.flush();
+  };
+  const auto read = [](const QString &path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
+  };
+
+  const QString source = QStringLiteral("esde");
+  GameEntry game = entry(QStringLiteral("Returning Game"), QStringLiteral("/roms/returning.zip"));
+  game.coverPath = m_dir.filePath(QStringLiteral("returning-cover.jpg"));
+  game.videoPath = m_dir.filePath(QStringLiteral("returning-video.mp4"));
+  const QByteArray launcherCover = QByteArrayLiteral("launcher-cover");
+  const QByteArray customCover = QByteArrayLiteral("custom-cover");
+  const QByteArray previewVideo = QByteArrayLiteral("preview-video");
+  QVERIFY(stage(game.coverPath, launcherCover));
+  QVERIFY(stage(game.videoPath, previewVideo));
+
+  const QString stubPath = stubDir + QStringLiteral("/Returning Game.kartlink");
+  const QString coverPath = artworkDir + QStringLiteral("/front/Returning Game.jpg");
+  const QString videoPath = artworkDir + QStringLiteral("/video/Returning Game.mp4");
+  const auto initial = LauncherImportService::syncEntries({game}, source, stubDir, artworkDir);
+  QVERIFY(initial.errors.isEmpty());
+  QCOMPARE(initial.written, 1);
+  QVERIFY(QFileInfo::exists(stubPath));
+  QCOMPARE(initial.artworkCopied, 2);
+  QCOMPARE(read(coverPath), launcherCover);
+  QCOMPARE(read(videoPath), previewVideo);
+  QVERIFY(stage(coverPath, customCover));
+
+  const auto vanished = LauncherImportService::syncEntries({}, source, stubDir, artworkDir);
+  QVERIFY(vanished.errors.isEmpty());
+  QCOMPARE(vanished.removed, 1);
+  QVERIFY(!QFileInfo::exists(stubPath));
+  QCOMPARE(vanished.artworkCopied, 0);
+  QCOMPARE(read(coverPath), customCover);
+  QCOMPARE(read(videoPath), previewVideo);
+
+  // A recopy would now change the retained video bytes as well as the cover.
+  QVERIFY(stage(game.videoPath, QByteArrayLiteral("updated-preview-video")));
+  const auto returned = LauncherImportService::syncEntries({game}, source, stubDir, artworkDir);
+  QVERIFY(returned.errors.isEmpty());
+  QCOMPARE(returned.written, 1);
+  QCOMPARE(returned.syncedStubs.size(), 1);
+  QCOMPARE(returned.syncedStubs.front().path, stubPath);
+  QVERIFY(QFileInfo::exists(stubPath));
+  QCOMPARE(returned.artworkCopied, 0);
+  QCOMPARE(read(coverPath), customCover);
+  QCOMPARE(read(videoPath), previewVideo);
 }
 
 void TestLauncherImportService::collisionNumberingIsStable() {
