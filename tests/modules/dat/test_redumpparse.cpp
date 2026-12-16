@@ -19,6 +19,7 @@ class TestRedumpParse : public QObject {
 
 private slots:
   void parsesSystemsSlugAndName();
+  void parsesOnlyHrefAttributes();
   void dedupesAndIgnoresNonSystemLinks();
   void emptyOnUnrecognisedPage();
 };
@@ -36,6 +37,26 @@ void TestRedumpParse::parsesSystemsSlugAndName() {
   QCOMPARE(sys.at(0).name, QStringLiteral("Sony - PlayStation"));
   QCOMPARE(sys.at(1).slug, QStringLiteral("ss"));
   QCOMPARE(sys.at(2).slug, QStringLiteral("dc"));
+}
+
+void TestRedumpParse::parsesOnlyHrefAttributes() {
+  const QByteArray html = QByteArrayLiteral(
+      "<a class=system data-href=\"/discs/system/decoy/\" href = \"/discs/system/psx/\">"
+      "Sony - PlayStation</a>"
+      "<a data-href=\"/discs/system/data-only/\" href=\"/about/\">About</a>"
+      "<a title='Preview > href=\"/discs/system/quoted-only/\"'>Preview</a>"
+      "<a title='<a href=\"/discs/system/embedded/\">Example</a>' href='/about/'>About</a>"
+      "<a data-href=\"/discs/system/missing-href/\">Missing link</a>"
+      "<a href='' data-href=\"/discs/system/empty-href/\">Empty link</a>"
+      "<a title=\"Sega > systems\"\n\tHREF\r\n=\f\t'http://redump.org/discs/system/ss' "
+      "aria-label='Saturn > systems'>Sega - <b>Saturn</b></a>"
+      "<a href='/discs/system/psx'>Duplicate PlayStation</a>");
+  const QList<System> sys = RedumpParse::parseSystems(html);
+  QCOMPARE(sys.size(), 2);
+  QCOMPARE(sys.at(0).slug, QStringLiteral("psx"));
+  QCOMPARE(sys.at(0).name, QStringLiteral("Sony - PlayStation"));
+  QCOMPARE(sys.at(1).slug, QStringLiteral("ss"));
+  QCOMPARE(sys.at(1).name, QStringLiteral("Sega - Saturn"));
 }
 
 void TestRedumpParse::dedupesAndIgnoresNonSystemLinks() {

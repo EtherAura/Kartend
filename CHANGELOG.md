@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Redump system lists now use the actual links, including links written across multiple lines.
 - The No-Intro daily download now uses the form's checked controls to choose the default DAT type and sets.
 - Importing a DAT file that is already in the DAT folder now keeps the existing file.
 - DAT Audit now records why a CHD is listed as corrupt, including when an old
