@@ -52,6 +52,9 @@ public:
     /// the single-item lookup paths that don't thread cancellation can brace-
     /// init just {query, filePath} without tripping -Wmissing-field-initializers.
     std::shared_ptr<std::atomic<bool>> cancelToken{};
+    /// Consult on the lookup thread once the exact request key is known.
+    /// Returning true omits the request and completes with no candidates.
+    std::function<bool(const QString &)> suppressLookup = nullptr;
   };
 
   /// Search the provider for `query`. Returns up to N candidates;

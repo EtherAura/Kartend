@@ -134,13 +134,15 @@ private:
   /// on `QProcess::waitForFinished` inside the archive extractor.
   /// Continuation hops back to the main thread via QFutureWatcher.
   void runLookup(const QString &query, const QString &filePath,
-                 const std::shared_ptr<std::atomic<bool>> &cancelToken, LookupCallback callback);
+                 const std::shared_ptr<std::atomic<bool>> &cancelToken, LookupCallback callback,
+                 std::function<bool(const QString &)> suppressLookup = {});
   /// Main-thread tail of runLookup, invoked once hashing has finished
   /// (or skipped, when filePath was empty). Reads DAT cache, fires
   /// systems-catalog + jeuInfos requests, threads everything through
   /// the same async chain the original synchronous-hash code used.
   void runLookupAfterHash(const QString &query, const QString &filePath,
-                          const RomHasher::Result &hashes, LookupCallback callback);
+                          const RomHasher::Result &hashes, LookupCallback callback,
+                          std::function<bool(const QString &)> suppressLookup);
 
   struct JeuInfosIdentity {
     int systemId;
