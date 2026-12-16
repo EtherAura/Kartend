@@ -289,15 +289,14 @@ QString QueryManager::buildSortedSelectSql(const QStringList &uuids, bool useTem
     if (needsCollectionJoin || needsItemsTable) {
       if (useTempTable) {
         sql = "SELECT i.path, i.collection_uuid FROM items i "
-              "JOIN items_fts f ON f.rowid = i.id "
               "LEFT JOIN collections c ON i.collection_uuid = c.uuid "
-              "WHERE f MATCH ? AND EXISTS "
+              "WHERE i.id IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?) AND EXISTS "
               "(SELECT 1 FROM query_uuids WHERE query_uuids.uuid = i.collection_uuid)";
       } else {
         sql = "SELECT i.path, i.collection_uuid FROM items i "
-              "JOIN items_fts f ON f.rowid = i.id "
               "LEFT JOIN collections c ON i.collection_uuid = c.uuid "
-              "WHERE f MATCH ? AND i.collection_uuid IN " +
+              "WHERE i.id IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?) "
+              "AND i.collection_uuid IN " +
               buildUuidInClause(uuids.size());
       }
     } else {
@@ -357,16 +356,16 @@ QString QueryManager::buildSortedSelectSql(const QStringList &uuids, bool useTem
       sql += " ORDER BY name COLLATE NOCASE DESC";
       break;
     case SortMode::DateDescending:
-      sql += " ORDER BY i.last_modified DESC, path COLLATE NOCASE";
+      sql += " ORDER BY i.last_modified DESC, i.path COLLATE NOCASE";
       break;
     case SortMode::DateAscending:
-      sql += " ORDER BY i.last_modified ASC, path COLLATE NOCASE";
+      sql += " ORDER BY i.last_modified ASC, i.path COLLATE NOCASE";
       break;
     case SortMode::SizeDescending:
-      sql += " ORDER BY i.file_size DESC, path COLLATE NOCASE";
+      sql += " ORDER BY i.file_size DESC, i.path COLLATE NOCASE";
       break;
     case SortMode::SizeAscending:
-      sql += " ORDER BY i.file_size ASC, path COLLATE NOCASE";
+      sql += " ORDER BY i.file_size ASC, i.path COLLATE NOCASE";
       break;
     case SortMode::CollectionAscending:
       sql += " ORDER BY c.name COLLATE NOCASE, path COLLATE NOCASE";

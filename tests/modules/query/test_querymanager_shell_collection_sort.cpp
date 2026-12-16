@@ -15,6 +15,7 @@
 #include <QFileInfo>
 #include <QHash>
 #include <QSqlDatabase>
+#include <QSqlError>
 #include <QSqlQuery>
 #include <QStandardPaths>
 #include <QStringList>
@@ -27,6 +28,7 @@
 #include "../../support/testsandbox.h"
 #include "../../support/workersignalspy.h"
 #include "collection/collectioncontext.h"
+#include "collection/typehelpers.h"
 #include "querymanager.h"
 #include "sessionmanager.h"
 #include "uiconstants/database.h"
@@ -36,6 +38,8 @@ class TestQueryManagerShellCollectionSort : public QObject {
 private slots:
   void initTestCase();
   void cachedNameSortIsFlatAcrossSubcollections();
+  void deferredFtsSort_data();
+  void deferredFtsSort();
 };
 
 void TestQueryManagerShellCollectionSort::initTestCase() {
@@ -200,6 +204,147 @@ void TestQueryManagerShellCollectionSort::cachedNameSortIsFlatAcrossSubcollectio
   }
 
   QCOMPARE(orderedNames, expectedNames);
+}
+
+void TestQueryManagerShellCollectionSort::deferredFtsSort_data() {
+  QTest::addColumn<int>("sortMode");
+  QTest::addColumn<int>("collectionCount");
+  QTest::addColumn<QList<int>>("expectedOrder");
+
+  // The deferred build starts at 10 UUIDs, and switches to query_uuids above 500.
+  QTest::newRow("date-ascending-in") << int(SortMode::DateAscending) << 10 << QList<int>{2, 1, 0};
+  QTest::newRow("date-descending-temp")
+      << int(SortMode::DateDescending) << 501 << QList<int>{1, 0, 2};
+  QTest::newRow("size-ascending-temp")
+      << int(SortMode::SizeAscending) << 501 << QList<int>{1, 0, 2};
+  QTest::newRow("size-descending-in") << int(SortMode::SizeDescending) << 10 << QList<int>{2, 1, 0};
+}
+
+void TestQueryManagerShellCollectionSort::deferredFtsSort() {
+  QFETCH(int, sortMode);
+  QFETCH(int, collectionCount);
+  QFETCH(QList<int>, expectedOrder);
+
+  QTemporaryDir rootDir;
+  QVERIFY(rootDir.isValid());
+  const QString connectionName = QStringLiteral("test_shell_collection_fts_worker");
+  SessionManager sessionManager;
+  QThread worker;
+  auto *qm = new QueryManager(&sessionManager, connectionName);
+  qm->moveToThread(&worker);
+  connect(&worker, &QThread::finished, qm, &QObject::deleteLater);
+  worker.start();
+  const auto workerCleanup = KartendTest::makeScopeExit([&]() {
+    worker.quit();
+    worker.wait();
+  });
+  QVERIFY(QMetaObject::invokeMethod(qm, &QueryManager::initDatabase, Qt::BlockingQueuedConnection));
+
+  const QDir dbDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation));
+  KartendTest::InspectorDb inspector(dbDir.filePath(QStringLiteral("media.db")),
+                                     QStringLiteral("test_shell_collection_fts_inspect"));
+  QVERIFY(inspector.isOpen());
+  QSqlDatabase db = inspector.db();
+  QList<CollectionConfig> collections;
+  const QStringList names{QStringLiteral("match-b"), QStringLiteral("match-A"),
+                          QStringLiteral("match-c"), QStringLiteral("prematch"),
+                          QStringLiteral("match-outside")};
+  QStringList paths;
+  {
+    QVERIFY(db.transaction());
+    QSqlQuery collection(db);
+    QVERIFY(collection.exec(QStringLiteral("DELETE FROM items")));
+    QVERIFY(collection.exec(QStringLiteral("DELETE FROM collections")));
+    QVERIFY(collection.prepare(
+        QStringLiteral("INSERT INTO collections (name, uuid, last_scanned) VALUES (?, ?, ?)")));
+    QSqlQuery item(db);
+    QVERIFY(item.prepare(QStringLiteral(
+        "INSERT INTO items (collection_id, collection_uuid, path, rel_path, name, last_modified, "
+        "file_size) VALUES (?, ?, ?, ?, ?, ?, ?)")));
+
+    for (int i = 0; i <= collectionCount; ++i) {
+      CollectionConfig config;
+      config.name = QStringLiteral("Scope %1").arg(i);
+      config.mediaDirectory = rootDir.path();
+      if (i < collectionCount) {
+        collections.append(config);
+      }
+      const QString uuid =
+          CollectionUtils::computeCollectionUuid(config.name, config.mediaDirectory);
+      collection.addBindValue(config.name);
+      collection.addBindValue(uuid);
+      collection.addBindValue(QStringLiteral("2026-01-03T00:00:00Z"));
+      QVERIFY2(collection.exec(), qPrintable(collection.lastError().text()));
+
+      // Seed three prefix hits, an infix-only miss, and a hit outside the UUID scope.
+      const int itemIndex = i == collectionCount ? 4 : i;
+      if (i >= 4 && i != collectionCount) {
+        continue;
+      }
+      const QString fileName = names.at(itemIndex) + QStringLiteral(".bin");
+      const QString path = rootDir.filePath(fileName);
+      paths.append(path);
+      item.addBindValue(collection.lastInsertId());
+      item.addBindValue(uuid);
+      item.addBindValue(path);
+      item.addBindValue(fileName);
+      item.addBindValue(names.at(itemIndex));
+      item.addBindValue(itemIndex == 2 ? QStringLiteral("2026-01-01T00:00:00Z")
+                                       : QStringLiteral("2026-01-02T00:00:00Z"));
+      item.addBindValue(itemIndex == 2 ? 20 : 10);
+      QVERIFY2(item.exec(), qPrintable(item.lastError().text()));
+    }
+    QVERIFY(db.commit());
+  }
+  QVERIFY(QMetaObject::invokeMethod(qm, &QueryManager::ensureItemsFtsReady,
+                                    Qt::BlockingQueuedConnection));
+  {
+    QSqlQuery ready(db);
+    QVERIFY2(ready.exec(QStringLiteral("SELECT value FROM meta WHERE key = 'items_fts_ready'")),
+             qPrintable(ready.lastError().text()));
+    QVERIFY(ready.next());
+    QCOMPARE(ready.value(0).toString(), QStringLiteral("2"));
+  }
+
+  CollectionContext ctx;
+  ctx.currentIndex = 0;
+  ctx.config = collections.first();
+  ctx.queryIncludeAllCollections = true;
+  ctx.sortMode = static_cast<SortMode>(sortMode);
+  QVERIFY(QMetaObject::invokeMethod(
+      qm,
+      [&]() {
+        qm->fetchItemsRange(ctx, collections, UIConstants::Database::PRECOMPUTE_SORT_THRESHOLD, 100,
+                            QStringLiteral("mat"));
+      },
+      Qt::BlockingQueuedConnection));
+
+  // fetchItemsRange has already queued the build. Read its temp table in the
+  // next worker invocation, where both the build and inspection are serialized.
+  QList<int> positions;
+  QStringList cachedPaths;
+  QSqlError cacheError;
+  QVERIFY(QMetaObject::invokeMethod(
+      qm,
+      [&]() {
+        QSqlQuery cached(QSqlDatabase::database(connectionName));
+        if (cached.exec(QStringLiteral("SELECT position, path FROM sorted_items_cache "
+                                       "ORDER BY position"))) {
+          while (cached.next()) {
+            positions.append(cached.value(0).toInt());
+            cachedPaths.append(cached.value(1).toString());
+          }
+        }
+        cacheError = cached.lastError();
+      },
+      Qt::BlockingQueuedConnection));
+  QVERIFY2(!cacheError.isValid(), qPrintable(cacheError.text()));
+  QStringList expectedPaths;
+  for (int index : expectedOrder) {
+    expectedPaths.append(paths.at(index));
+  }
+  QCOMPARE(cachedPaths, expectedPaths);
+  QCOMPARE(positions, (QList<int>{0, 1, 2}));
 }
 
 QTEST_MAIN(TestQueryManagerShellCollectionSort)
