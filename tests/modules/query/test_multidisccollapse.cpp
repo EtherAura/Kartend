@@ -22,6 +22,7 @@
 #include <QFileInfo>
 #include <QHash>
 #include <QSet>
+#include <QSignalSpy>
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
@@ -60,7 +61,7 @@ public:
     }
     m_cache = std::make_unique<PreparedStatementCache>();
     m_cache->setDatabase(m_db);
-    m_svc = std::make_unique<ScanService>(m_db, *m_cache, m_txnDepth);
+    restartService();
   }
   ~CollapseFixture() {
     m_svc.reset();
@@ -73,6 +74,7 @@ public:
   CollapseFixture &operator=(const CollapseFixture &) = delete;
 
   ScanService *service() { return m_svc.get(); }
+  void restartService() { m_svc = std::make_unique<ScanService>(m_db, *m_cache, m_txnDepth); }
   [[nodiscard]] bool opened() const { return m_opened; }
   QSqlDatabase &db() { return m_db; }
 
@@ -189,6 +191,8 @@ private slots:
   void discRemoved_belowTwo_dropsPlaylistAndRestoresFile();
   void releaseDeleted_sweepsOrphanPlaylist();
   void groupingTurnedOff_removesManagedDirAndRestoresDiscs();
+  void groupingOff_failedApplyPreservesPlaylist_data();
+  void groupingOff_failedApplyPreservesPlaylist();
   void togglingSetting_forcesRescan();
   void memberMetadata_mergesOntoCollapsedItem();
   void collapsedItemEdits_surviveRescan();
@@ -417,6 +421,81 @@ void TestMultiDiscCollapse::groupingTurnedOff_removesManagedDirAndRestoresDiscs(
   QVERIFY(items.contains(QStringLiteral("Pair (Disc 2)")));
   QVERIFY2(!QDir(playlistDirOf(cfg)).exists(),
            "turning the feature off must leave nothing behind in Kartend's data dir");
+}
+
+void TestMultiDiscCollapse::groupingOff_failedApplyPreservesPlaylist_data() {
+  QTest::addColumn<bool>("streaming");
+  QTest::newRow("streaming") << true;
+  QTest::newRow("in-memory") << false;
+}
+
+void TestMultiDiscCollapse::groupingOff_failedApplyPreservesPlaylist() {
+  QFETCH(bool, streaming);
+  CollapseFixture fx;
+  QVERIFY(fx.opened());
+
+  QTemporaryDir media;
+  QVERIFY(media.isValid());
+  const QDir dir(media.path());
+  const QHash<QString, QString> discs{
+      {QStringLiteral("Pair (Disc 1)"), dir.filePath(QStringLiteral("Pair (Disc 1).bin"))},
+      {QStringLiteral("Pair (Disc 2)"), dir.filePath(QStringLiteral("Pair (Disc 2).bin"))}};
+  QVERIFY(writeFile(discs.value(QStringLiteral("Pair (Disc 1)")), "1"));
+  QVERIFY(writeFile(discs.value(QStringLiteral("Pair (Disc 2)")), "2"));
+
+  CollectionConfig cfg = makeConfig(media.path(), /*groupMultiDisc=*/true);
+  QVERIFY(fx.service()->ensureCollectionScanned(0, cfg));
+  const auto grouped = itemsByName(fx.db());
+  QCOMPARE(grouped.size(), 1);
+  const QString playlistPath = grouped.value(QStringLiteral("Pair"));
+  QFile playlist(playlistPath);
+  QVERIFY2(playlist.open(QIODevice::ReadOnly), qPrintable(playlist.errorString()));
+  const QByteArray original = playlist.readAll();
+  QCOMPARE(playlist.error(), QFileDevice::NoError);
+  QVERIFY(!original.isEmpty());
+  playlist.close();
+
+  // Keep the streaming retry due even if collection preparation saved the new signature.
+  forceRescan(fx.db());
+  cfg.groupMultiDisc = false;
+  const auto save = [&](bool expectSuccess) {
+    if (streaming) {
+      QCOMPARE(fx.service()->ensureCollectionScanned(0, cfg), expectSuccess);
+    } else {
+      QHash<QString, QDateTime> timestamps;
+      QString signature;
+      const QStringList found = fx.service()->scanMediaDirectory(cfg, timestamps, &signature);
+      QCOMPARE(found.size(), 2);
+      fx.service()->saveItemsToDatabase(0, found, timestamps, cfg, signature);
+    }
+  };
+
+  QSqlQuery trigger(fx.db());
+  QVERIFY2(trigger.exec(QStringLiteral(
+               "CREATE TRIGGER fail_meta BEFORE UPDATE OF last_scanned ON collections "
+               "BEGIN SELECT RAISE(ABORT, 'injected meta failure'); END")),
+           qPrintable(trigger.lastError().text()));
+  QSignalSpy errors(fx.service(), &ScanService::errorOccurred);
+  save(false);
+  QCOMPARE(errors.count(), 1);
+  const auto error = errors.at(0).at(0).value<ErrorUtils::ErrorContext>();
+  QVERIFY2(error.details.contains(QStringLiteral("injected meta failure")),
+           qPrintable(error.details));
+  QCOMPARE(itemsByName(fx.db()), grouped);
+  QVERIFY2(playlist.open(QIODevice::ReadOnly), qPrintable(playlist.errorString()));
+  QCOMPARE(playlist.readAll(), original);
+  QCOMPARE(playlist.error(), QFileDevice::NoError);
+  playlist.close();
+
+  QVERIFY2(trigger.exec(QStringLiteral("DROP TRIGGER fail_meta")),
+           qPrintable(trigger.lastError().text()));
+  fx.restartService();
+  QSignalSpy retryErrors(fx.service(), &ScanService::errorOccurred);
+  save(true);
+  QCOMPARE(retryErrors.count(), 0);
+  QCOMPARE(itemsByName(fx.db()), discs);
+  QVERIFY(!QFileInfo::exists(playlistPath));
+  QVERIFY(!QDir(playlistDirOf(cfg)).exists());
 }
 
 void TestMultiDiscCollapse::togglingSetting_forcesRescan() {

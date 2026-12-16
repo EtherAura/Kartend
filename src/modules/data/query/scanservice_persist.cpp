@@ -78,21 +78,25 @@ constexpr int APPLY_BATCH_SIZE = KartendDb::BatchSizes::StagedScanApplyBatch;
 // single point between those two steps rather than inside either walk — see
 // multidisccollapse.h for why it cannot be a filter in the stream.
 //
-// Runs on BOTH arms of the setting, not just when grouping is on: a collection
-// the user turned grouping OFF for has to have its managed playlist directory
-// removed, or the generated .m3u files outlive the feature that produced them.
-// The member files stage normally on the same scan, so the library goes back to
-// one item per disc in a single pass.
 [[nodiscard]] QList<MultiDiscCollapse::CollapsedGroup>
 collapseMultiDiscGroups(QSqlDatabase &db, int &txnDepth, const CollectionConfig &collection,
                         const QString &uuid) {
+  if (!collection.groupMultiDisc) return {};
   const QString playlistDir = MultiDisc::playlistDirFor(
       QStandardPaths::writableLocation(QStandardPaths::AppDataLocation), uuid);
-  if (!collection.groupMultiDisc) {
-    (void)MultiDiscCollapse::discardPlaylists(playlistDir);
-    return {};
-  }
   return MultiDiscCollapse::collapseStagedGroups(db, txnDepth, uuid, playlistDir);
+}
+
+void finishMultiDiscApply(QSqlDatabase &db, const CollectionConfig &collection, const QString &uuid,
+                          const QList<MultiDiscCollapse::CollapsedGroup> &collapsed) {
+  if (!collection.groupMultiDisc) {
+    // The old grouped row still needs its playlist until its replacement commits.
+    const QString playlistDir = MultiDisc::playlistDirFor(
+        QStandardPaths::writableLocation(QStandardPaths::AppDataLocation), uuid);
+    (void)MultiDiscCollapse::discardPlaylists(playlistDir);
+  } else if (!collapsed.isEmpty()) {
+    MultiDiscCollapse::applyMergedMetadata(db, uuid, collapsed);
+  }
 }
 
 // Discs that became one item no longer count individually towards the "X of Y
@@ -504,11 +508,9 @@ bool ScanService::scanAndSaveItemsToDatabase(int collectionIndex,
   const bool success =
       commitStagedScanResults(collection, uuid, extSignature, dirSignature, itemsApplied);
 
-  // Phase 3: the collapsed items' merged metadata. Only now does the row it
-  // writes to exist, and only a committed apply means the member rows it was
-  // gathered from are really gone.
-  if (success && !collapsed.isEmpty()) {
-    MultiDiscCollapse::applyMergedMetadata(m_db, uuid, collapsed);
+  // Phase 3: finalize multi-disc changes after the replacement rows commit.
+  if (success) {
+    finishMultiDiscApply(m_db, collection, uuid, collapsed);
   }
 
   // surface scan stats to the caller.
@@ -886,10 +888,7 @@ void ScanService::saveItemsToDatabase(int collectionIndex, const QStringList &fi
               << "ScanService::saveItemsToDatabase: apply landed on attempt " << (attempt + 1)
               << " after database-is-locked contention";
         }
-        // The collapsed items' rows exist only now that the apply committed.
-        if (!collapsed.isEmpty()) {
-          MultiDiscCollapse::applyMergedMetadata(m_db, uuid, collapsed);
-        }
+        finishMultiDiscApply(m_db, collection, uuid, collapsed);
         return;
       }
       if (!lockContention) {
