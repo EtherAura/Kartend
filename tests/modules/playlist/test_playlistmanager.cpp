@@ -9,9 +9,12 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QSqlDatabase>
+#include <QSqlError>
 #include <QSqlQuery>
+#include <QSqlRecord>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
@@ -24,6 +27,8 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+
+#include <functional>
 
 class TestPlaylistManager : public QObject {
   Q_OBJECT
@@ -60,8 +65,10 @@ private slots:
   void importFromM3U_lookupFailureLeavesPlaylistsUnchanged_data();
   void importFromM3U_lookupFailureLeavesPlaylistsUnchanged();
   void importFromM3U_skipsLookupWhenNoPathIsEligible();
+  void importFromM3U_rollsBackWhenSecondItemInsertFails();
   void importFromJson_rejectsMissingVersion();
   void importFromJson_isAtomicAndDedupsDuplicates();
+  void importFromJson_rollsBackWhenSecondItemInsertFails();
   void createSmartPlaylist_persistsFlagAndFilter();
   void updateSmartFilter_changesPersistedJson();
   void loadSmartFilter_rejectsStaticPlaylist();
@@ -70,6 +77,8 @@ private slots:
   void importV1Json_stillCreatesStaticPlaylist();
 
 private:
+  void verifyImportRollback(const std::function<ErrorUtils::Result<QString>()> &import);
+
   QTemporaryDir m_tempDir;
   PlaylistManager *m_pm = nullptr;
 };
@@ -855,6 +864,140 @@ void TestPlaylistManager::importFromJson_isAtomicAndDedupsDuplicates() {
   QCOMPARE(items[0].sourcePath, QString("/games/a.rom"));
   QCOMPARE(items[1].sourceCollectionUuid, QString("uuid-b"));
   QCOMPARE(items[1].sourcePath, QString("/movies/b.mkv"));
+}
+
+void TestPlaylistManager::importFromM3U_rollsBackWhenSecondItemInsertFails() {
+  const auto db = openSharedConnection();
+  seedItemsTable(db);
+  insertItem(db, "uuid-a", "/games/a.rom");
+  insertItem(db, "uuid-b", "/games/b.rom");
+
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  QFile file(tmp.filePath("rollback.m3u"));
+  const QByteArray contents = "#EXTM3U\n/games/a.rom\n/games/b.rom\n";
+  QVERIFY(file.open(QIODevice::WriteOnly));
+  QCOMPARE(file.write(contents), contents.size());
+  QVERIFY(file.flush());
+  file.close();
+
+  verifyImportRollback([&] { return m_pm->importFromM3U(file.fileName(), "Failed Import"); });
+  if (QTest::currentTestFailed()) {
+    return;
+  }
+}
+
+void TestPlaylistManager::importFromJson_rollsBackWhenSecondItemInsertFails() {
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  QFile file(tmp.filePath("rollback.json"));
+  const QByteArray contents = R"({
+    "kartend_playlist_version": 1,
+    "name": "Failed Import",
+    "items": [
+      {"source_collection_uuid": "uuid-a", "source_path": "/games/a.rom"},
+      {"source_collection_uuid": "uuid-b", "source_path": "/games/b.rom"}
+    ]
+  })";
+  QVERIFY(file.open(QIODevice::WriteOnly));
+  QCOMPARE(file.write(contents), contents.size());
+  QVERIFY(file.flush());
+  file.close();
+
+  verifyImportRollback([&] { return m_pm->importFromJson(file.fileName()); });
+  if (QTest::currentTestFailed()) {
+    return;
+  }
+}
+
+void TestPlaylistManager::verifyImportRollback(
+    const std::function<ErrorUtils::Result<QString>()> &import) {
+  const auto existing = m_pm->createPlaylist("Existing");
+  QVERIFY(existing.isOk());
+  QVERIFY(m_pm->addItem(existing.value(), "uuid-existing", "/games/keep-a.rom"));
+  QVERIFY(m_pm->addItem(existing.value(), "uuid-existing", "/games/keep-b.rom"));
+
+  QSqlQuery q(openSharedConnection());
+  const auto snapshot = [&](QList<QVariantList> &rows) {
+    if (!q.exec("SELECT p.*, i.* FROM playlists p "
+                "LEFT JOIN playlist_items i ON i.playlist_id = p.id "
+                "ORDER BY p.id, i.position")) {
+      QTest::qFail(qPrintable(q.lastError().text()), __FILE__, __LINE__);
+      return false;
+    }
+    const int columns = q.record().count();
+    while (q.next()) {
+      QVariantList row;
+      for (int column = 0; column < columns; ++column) {
+        row.append(q.value(column));
+      }
+      rows.append(row);
+    }
+    if (q.lastError().isValid()) {
+      QTest::qFail(qPrintable(q.lastError().text()), __FILE__, __LINE__);
+      return false;
+    }
+    q.finish();
+    return true;
+  };
+  QList<QVariantList> before;
+  if (!snapshot(before)) {
+    return;
+  }
+  QCOMPARE(before.size(), 2);
+
+  const auto dropInsertTrigger = qScopeGuard([&] {
+    QVERIFY2(q.exec("DROP TRIGGER IF EXISTS fail_second_import_item"),
+             qPrintable(q.lastError().text()));
+  });
+  QVERIFY2(q.exec(R"(
+    CREATE TRIGGER fail_second_import_item BEFORE INSERT ON playlist_items
+    WHEN NEW.playlist_id IN (SELECT id FROM playlists WHERE name = 'Failed Import')
+      AND (SELECT COUNT(*) FROM playlist_items WHERE playlist_id = NEW.playlist_id) = 1
+    BEGIN
+      SELECT RAISE(ABORT, 'injected second import item failure');
+    END
+  )"),
+           qPrintable(q.lastError().text()));
+
+  // Require rollback before cleanup, so ON DELETE CASCADE cannot hide a leftover item.
+  const auto dropDeleteTrigger = qScopeGuard([&] {
+    QVERIFY2(q.exec("DROP TRIGGER IF EXISTS require_empty_import_playlist"),
+             qPrintable(q.lastError().text()));
+  });
+  QVERIFY2(q.exec(R"(
+    CREATE TRIGGER require_empty_import_playlist BEFORE DELETE ON playlists
+    WHEN OLD.name = 'Failed Import'
+      AND EXISTS (SELECT 1 FROM playlist_items WHERE playlist_id = OLD.id)
+    BEGIN
+      SELECT RAISE(ABORT, 'import items still present at playlist cleanup');
+    END
+  )"),
+           qPrintable(q.lastError().text()));
+
+  const auto result = import();
+  if (QTest::currentTestFailed()) {
+    return;
+  }
+  QVERIFY(result.isError());
+  QCOMPARE(result.error().code, ErrorUtils::ErrorCode::DatabaseQueryFailed);
+  QVERIFY2(result.error().details.contains("injected second import item failure"),
+           qPrintable(result.error().details));
+
+  QVERIFY2(q.exec("SELECT (SELECT COUNT(*) FROM playlists WHERE name = 'Failed Import'), "
+                  "(SELECT COUNT(*) FROM playlist_items i "
+                  " WHERE NOT EXISTS (SELECT 1 FROM playlists p WHERE p.id = i.playlist_id))"),
+           qPrintable(q.lastError().text()));
+  QVERIFY(q.next());
+  QCOMPARE(q.value(0).toInt(), 0);
+  QCOMPARE(q.value(1).toInt(), 0);
+  q.finish();
+
+  QList<QVariantList> after;
+  if (!snapshot(after)) {
+    return;
+  }
+  QCOMPARE(after, before);
 }
 
 void TestPlaylistManager::createSmartPlaylist_persistsFlagAndFilter() {
