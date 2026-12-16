@@ -7,6 +7,7 @@
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QTemporaryDir>
@@ -22,6 +23,7 @@
 
 using DatAudit::AuditOptions;
 using DatAudit::AuditOutput;
+using DatAudit::AuditProgress;
 using DatAudit::AuditRow;
 using DatAudit::Catalogue;
 using DatAudit::Status;
@@ -182,6 +184,7 @@ private slots:
   void unmatchedChdIsUnknown();
   void zeroIdentityChdIsUnknownNotCorrupt();
   void v3AndTruncatedChdAreCorrupt();
+  void disappearingChdIsCorrupt();
   void absentChdIsMissingAndSourceIncomplete();
   void nodumpDiskIsNotExpected();
   void chdWithoutDiskDatsIsWholeFileHashed();
@@ -323,6 +326,7 @@ void TestDatAuditChd::zeroIdentityChdIsUnknownNotCorrupt() {
   QVERIFY(row != nullptr);
   QCOMPARE(row->status, Status::Unknown);
   QVERIFY(row->sha1.isEmpty());
+  QVERIFY(row->detail.isEmpty());
 }
 
 void TestDatAuditChd::v3AndTruncatedChdAreCorrupt() {
@@ -345,9 +349,45 @@ void TestDatAuditChd::v3AndTruncatedChdAreCorrupt() {
     QVERIFY2(row != nullptr, qPrintable(name));
     QVERIFY2(row->status == Status::Corrupt, qPrintable(name));
     QVERIFY2(row->sha1.isEmpty(), qPrintable(name));
+    if (name == QStringLiteral("gdl-0001.chd")) {
+      QVERIFY(row->detail.contains(QStringLiteral("chdman")));
+    } else {
+      QCOMPARE(row->detail, QStringLiteral("Invalid CHD header"));
+      QVERIFY(!row->detail.contains(QStringLiteral("chdman")));
+    }
   }
   // A corrupt file does not satisfy the disk.
   QVERIFY(missingNames(out).contains(QStringLiteral("gdl-0001.chd")));
+}
+
+void TestDatAuditChd::disappearingChdIsCorrupt() {
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString dat = writeMameDat(dir);
+  const Catalogue cat = catalogueFor(dir, dat, nullptr);
+  const QString root = dir.filePath(QStringLiteral("roms"));
+  const QString disk = root + QStringLiteral("/gdl-0001.chd");
+  const QString extra = root + QStringLiteral("/extra.chd");
+  QVERIFY(writeBytes(disk, chdV5(kDiskSha1)));
+  QVERIFY(writeBytes(extra, chdV5(kExtraSha1)));
+
+  AuditOptions opts;
+  opts.scanRoots = {root};
+  opts.datPaths = {dat};
+  QString removed;
+  bool removalSucceeded = false;
+  const AuditOutput out = DatAudit::run(cat, opts, nullptr, nullptr, [&](const AuditProgress &p) {
+    if (removed.isEmpty()) {
+      // Enumeration has finished. Remove whichever file has yet to be scanned.
+      removed = p.currentFile == disk ? extra : disk;
+      removalSucceeded = QFile::remove(removed);
+    }
+  });
+  QVERIFY(removalSucceeded);
+  const AuditRow *row = rowByFile(out, QFileInfo(removed).fileName());
+  QVERIFY(row != nullptr);
+  QCOMPARE(row->status, Status::Corrupt);
+  QCOMPARE(row->detail, QStringLiteral("Could not read the CHD file"));
 }
 
 void TestDatAuditChd::absentChdIsMissingAndSourceIncomplete() {
@@ -364,6 +404,12 @@ void TestDatAuditChd::absentChdIsMissingAndSourceIncomplete() {
   const AuditRow *rom = rowByFile(out, QStringLiteral("gdgame.bin"));
   QVERIFY(rom != nullptr);
   QCOMPARE(rom->status, Status::Have);
+  QVERIFY(rom->detail.isEmpty());
+
+  const AuditRow *chd = rowByFile(out, QStringLiteral("extra.chd"));
+  QVERIFY(chd != nullptr);
+  QCOMPARE(chd->status, Status::Have);
+  QVERIFY(chd->detail.isEmpty());
 
   QCOMPARE(missingNames(out), QStringList{QStringLiteral("gdl-0001.chd")});
   for (const AuditRow &r : out.rows) {
@@ -421,6 +467,7 @@ void TestDatAuditChd::chdWithoutDiskDatsIsWholeFileHashed() {
   QVERIFY(bad != nullptr);
   QCOMPARE(bad->status, Status::Unknown);
   QCOMPARE(bad->sha1, wholeSha1(chdTruncated()));
+  QVERIFY(bad->detail.isEmpty());
 }
 
 QTEST_MAIN(TestDatAuditChd)
