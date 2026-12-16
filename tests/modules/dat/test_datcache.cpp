@@ -16,6 +16,8 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QList>
+#include <QScopeGuard>
+#include <QSqlError>
 #include <QSqlQuery>
 #include <QSqlRecord>
 #include <QStringList>
@@ -251,6 +253,7 @@ private slots:
   void lookupTriesSha1ThenMd5ThenCrc();
   void lookupMissReturnsNullopt();
   void editedDatIsReIngestedOnMtimeChange();
+  void failedReplacementRestoresOriginalSourceAndRecords();
   void emptyPathErrors();
   void missingFileErrors();
   void unparseableDatPropagatesError();
@@ -416,6 +419,108 @@ void TestDatCache::editedDatIsReIngestedOnMtimeChange() {
       store.lookup(reingest.value(), QString(),
                    QStringLiteral("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), QString());
   QVERIFY(!staleRec.has_value());
+}
+
+void TestDatCache::failedReplacementRestoresOriginalSourceAndRecords() {
+  constexpr const char *replacement = R"xml(<?xml version="1.0"?>
+<datafile>
+  <game name="Replacement">
+    <rom name="replacement.bin" size="1" crc="feedface"/>
+  </game>
+  <game name="Replacement Later">
+    <rom name="later.bin" size="1" crc="12345678"/>
+  </game>
+</datafile>
+)xml";
+
+  QCOMPARE(writeDat(datPath(), kLogiqxDat), datPath());
+  DatCache::CachedSource original;
+  const QString connection = QStringLiteral("test_datcache_replacement_abort");
+  const auto removeConnection = qScopeGuard([&] { QSqlDatabase::removeDatabase(connection); });
+  QSqlDatabase db;
+  {
+    DatCache::Store store(cachePath());
+    QVERIFY(store.isOpen());
+    const auto first = store.openOrIngest(datPath());
+    QVERIFY(first.isOk());
+    original = first.value();
+    QCOMPARE(original.recordCount, 2);
+
+    const QDateTime originalMtime = QFileInfo(datPath()).lastModified();
+    {
+      QFile file(datPath());
+      QVERIFY(file.open(QIODevice::WriteOnly));
+      const QByteArray bytes(replacement);
+      QCOMPARE(file.write(bytes), bytes.size());
+      QVERIFY(file.flush());
+      QVERIFY(file.setFileTime(originalMtime.addDays(-1), QFileDevice::FileModificationTime));
+    }
+    QVERIFY(QFileInfo(datPath()).lastModified().toMSecsSinceEpoch() != original.mtimeUnixMs);
+
+    db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);
+    db.setDatabaseName(cachePath());
+    QVERIFY2(db.open(), qPrintable(db.lastError().text()));
+    QSqlQuery query(db);
+    // The expected error can only come from the later row, and only when
+    // the earlier replacement row is already visible in the transaction.
+    QVERIFY2(query.exec(QStringLiteral(R"sql(
+      CREATE TRIGGER abort_later_dat_record BEFORE INSERT ON dat_records
+      WHEN NEW.game_name = 'Replacement Later'
+      BEGIN
+        SELECT CASE WHEN EXISTS (
+          SELECT 1 FROM dat_records
+          WHERE source_id = NEW.source_id AND game_name = 'Replacement'
+        ) THEN RAISE(ABORT, 'later replacement rejected after earlier insert')
+          ELSE RAISE(ABORT, 'earlier replacement missing') END;
+      END
+    )sql")),
+             qPrintable(query.lastError().text()));
+
+    const auto failed = store.openOrIngest(datPath());
+    QVERIFY(failed.isError());
+    QCOMPARE(failed.error().code, ErrorUtils::ErrorCode::DatabaseQueryFailed);
+    QVERIFY2(failed.error().details.contains(
+                 QStringLiteral("later replacement rejected after earlier insert")),
+             qPrintable(failed.error().details));
+  }
+
+  DatCache::Store reopened(cachePath());
+  QVERIFY(reopened.isOpen());
+  const auto restored = reopened.peek(datPath());
+  QVERIFY(restored.has_value());
+  QCOMPARE(restored->id, original.id);
+  QCOMPARE(restored->mtimeUnixMs, original.mtimeUnixMs);
+  QCOMPARE(restored->recordCount, original.recordCount);
+  const auto alpha = reopened.lookup(*restored, QString(), QString(), QStringLiteral("deadbeef"));
+  QVERIFY(alpha.has_value());
+  QCOMPARE(alpha->gameName, QStringLiteral("Game Alpha (USA)"));
+  const auto beta = reopened.lookup(*restored, QString(), QString(), QStringLiteral("cafebabe"));
+  QVERIFY(beta.has_value());
+  QCOMPARE(beta->gameName, QStringLiteral("Game Beta (Japan)"));
+
+  QSqlQuery query(db);
+  QVERIFY2(query.exec(QStringLiteral("SELECT (SELECT COUNT(*) FROM dat_sources), "
+                                     "(SELECT COUNT(*) FROM dat_records)")),
+           qPrintable(query.lastError().text()));
+  QVERIFY(query.next());
+  QCOMPARE(query.value(0).toInt(), 1);
+  QCOMPARE(query.value(1).toInt(), original.recordCount);
+  query.finish();
+  QVERIFY2(query.exec(QStringLiteral("DROP TRIGGER abort_later_dat_record")),
+           qPrintable(query.lastError().text()));
+
+  const auto retried = reopened.openOrIngest(datPath());
+  QVERIFY2(retried.isOk(), retried.isError() ? qPrintable(retried.error().details) : "");
+  QVERIFY(retried.value().id != original.id);
+  QCOMPARE(retried.value().recordCount, 2);
+  const auto earlier =
+      reopened.lookup(retried.value(), QString(), QString(), QStringLiteral("feedface"));
+  QVERIFY(earlier.has_value());
+  QCOMPARE(earlier->gameName, QStringLiteral("Replacement"));
+  const auto later =
+      reopened.lookup(retried.value(), QString(), QString(), QStringLiteral("12345678"));
+  QVERIFY(later.has_value());
+  QCOMPARE(later->gameName, QStringLiteral("Replacement Later"));
 }
 
 void TestDatCache::emptyPathErrors() {
