@@ -117,6 +117,8 @@ private slots:
   void platformIdentityControlsPersistence_data();
   void platformIdentityControlsPersistence();
   void repeatedMissUpdatesSameIdentityAndKeysFollowInputs();
+  void recentMissSuppression_data();
+  void recentMissSuppression();
   void transientAndQuotaFailuresNeverTouchStamps_data();
   void transientAndQuotaFailuresNeverTouchStamps();
   void malformedRepliesRecordNothing_data();
@@ -133,7 +135,9 @@ private:
     bool finished = false;
     QList<QUrl> urls;
   };
-  Run runBatch(const QStringList &paths, const std::function<Reply(const QUrl &)> &reply);
+  Run runBatch(const QStringList &paths, const std::function<Reply(const QUrl &)> &reply,
+               Scraper::RescrapeMode mode = Scraper::RescrapeMode::Overwrite, int retryDays = 0,
+               bool wholeCollection = false);
   QString writeRom(const QString &name, const QByteArray &bytes);
   std::optional<Stamp> stampFor(const QString &path, const QString &provider = kSs);
   int stampCount();
@@ -240,9 +244,9 @@ QString TestScrapeNotFoundPersistence::writeRom(const QString &name, const QByte
   return path;
 }
 
-TestScrapeNotFoundPersistence::Run
-TestScrapeNotFoundPersistence::runBatch(const QStringList &paths,
-                                        const std::function<Reply(const QUrl &)> &reply) {
+TestScrapeNotFoundPersistence::Run TestScrapeNotFoundPersistence::runBatch(
+    const QStringList &paths, const std::function<Reply(const QUrl &)> &reply,
+    Scraper::RescrapeMode mode, int retryDays, bool wholeCollection) {
   Run run;
   ProviderBase::setFetchFunctionForTesting(
       [&run, reply](const QUrl &url, const Scraper::HttpClient::RawHeaders &,
@@ -254,7 +258,8 @@ TestScrapeNotFoundPersistence::runBatch(const QStringList &paths,
                                                           [this]() { return &m_cfg; });
   {
     Scraper::BatchScrapeRunner runner(&m_ctx, provider, kUuid, paths, m_roms->path(),
-                                      /*fetchPrimaryCover=*/false);
+                                      /*fetchPrimaryCover=*/false, mode);
+    runner.setNotFoundRetry(retryDays, wholeCollection);
     QObject::connect(&runner, &Scraper::BatchScrapeRunner::finished,
                      [&run](const Scraper::BatchScrapeRunner::Summary &s) {
                        run.summary = s;
@@ -561,6 +566,87 @@ void TestScrapeNotFoundPersistence::repeatedMissUpdatesSameIdentityAndKeysFollow
   // The other item's stamp was never touched by these runs.
   QCOMPARE(rawStamp(otherPath, kSs), otherRaw);
   verifyNoSidecar(2);
+}
+
+void TestScrapeNotFoundPersistence::recentMissSuppression_data() {
+  using Scraper::RescrapeMode;
+  QTest::addColumn<RescrapeMode>("mode");
+  QTest::addColumn<int>("retryDays");
+  QTest::addColumn<bool>("wholeCollection");
+  QTest::addColumn<bool>("skips");
+  QTest::newRow("fresh fill missing") << RescrapeMode::FillMissing << 30 << true << true;
+  QTest::newRow("fresh skip") << RescrapeMode::Skip << 30 << true << true;
+  QTest::newRow("zero days") << RescrapeMode::FillMissing << 0 << true << false;
+  QTest::newRow("overwrite") << RescrapeMode::Overwrite << 30 << true << false;
+  QTest::newRow("update changed") << RescrapeMode::UpdateChanged << 30 << true << false;
+  QTest::newRow("selected items") << RescrapeMode::FillMissing << 30 << false << false;
+  for (const char *tag : {
+           "changed hash",
+           "changed system",
+           "expired",
+           "other provider",
+           "empty key",
+           "longer key",
+           "newline in key",
+           "unreadable stamp",
+       }) {
+    QTest::newRow(tag) << RescrapeMode::FillMissing << 30 << true << false;
+  }
+}
+
+void TestScrapeNotFoundPersistence::recentMissSuppression() {
+  QFETCH(Scraper::RescrapeMode, mode);
+  QFETCH(int, retryDays);
+  QFETCH(bool, wholeCollection);
+  QFETCH(bool, skips);
+  const QByteArray tag = QTest::currentDataTag();
+  const QString name = QStringLiteral("Unrecognised Dump.sfc");
+  const QString path = writeRom(name, "first dump");
+  QVERIFY(!path.isEmpty());
+  const auto notFound = [](const QUrl &) { return httpError(404); };
+
+  // With suppression enabled, an absent stamp must still let the first lookup through.
+  const auto first = runBatch({path}, notFound, Scraper::RescrapeMode::FillMissing, 30, true);
+  QVERIFY(first.finished);
+  QCOMPARE(first.urls.size(), 1);
+  QCOMPARE(first.summary.notFound, 1);
+  const auto stamp = stampFor(path);
+  if (!stamp.has_value()) QFAIL("The first miss must store a stamp");
+  const auto key = ScreenScraperUrls::jeuInfosLookupKey(first.urls.first());
+  QCOMPARE(stamp->lookupKey, key);
+
+  if (tag == "changed hash") {
+    QCOMPARE(writeRom(name, "new dump with different content and size"), path);
+  } else if (tag == "changed system") {
+    m_cfg.scraperOverrides.screenscraperSystemId = 1;
+  } else if (tag == "expired") {
+    seedStamp(path, kSs, key, stamp->missedAt.addDays(-31));
+  } else if (tag == "other provider") {
+    QVERIFY(ScrapeNotFoundStore::remove(m_reader, kUuid, path, kSs).isOk());
+    seedStamp(path, kOtherProvider, key, stamp->missedAt);
+  } else if (tag == "empty key") {
+    seedStamp(path, kSs, QStringLiteral(""), stamp->missedAt);
+  } else if (tag == "longer key") {
+    seedStamp(path, kSs, key + QStringLiteral("0"), stamp->missedAt);
+  } else if (tag == "newline in key") {
+    seedStamp(path, kSs, key + QLatin1Char('\n'), stamp->missedAt);
+  } else if (tag == "unreadable stamp") {
+    QSqlQuery q(m_reader);
+    QVERIFY(q.exec(QStringLiteral("UPDATE scrape_not_found SET missed_at = 'invalid'")));
+  }
+
+  const auto before = rawStamp(path, kSs);
+  const auto run = runBatch({path}, notFound, mode, retryDays, wholeCollection);
+  QVERIFY(run.finished);
+  QCOMPARE(run.urls.size(), skips ? 0 : 1);
+  QCOMPARE(run.summary.skipped, skips ? 1 : 0);
+  QCOMPARE(run.summary.notFound, skips ? 0 : 1);
+  QCOMPARE(run.summary.errors, 0);
+  if (skips) {
+    QCOMPARE(rawStamp(path, kSs), before);
+  } else if (tag == "changed hash" || tag == "changed system") {
+    QVERIFY(ScreenScraperUrls::jeuInfosLookupKey(run.urls.first()) != key);
+  }
 }
 
 void TestScrapeNotFoundPersistence::transientAndQuotaFailuresNeverTouchStamps_data() {

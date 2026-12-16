@@ -32,6 +32,7 @@
 #include <QLoggingCategory>
 #include <QPointer>
 #include <QRegularExpression>
+#include <QSqlDatabase>
 #include <QThread>
 #include <QTimer>
 
@@ -73,6 +74,7 @@ BatchScrapeRunner::BatchScrapeRunner(const ApplicationContext *ctx,
 }
 
 BatchScrapeRunner::~BatchScrapeRunner() {
+  m_lookupLifetime.reset();
   // Stop and drain the in-flight global-pool media writes (Kartend-vi76q).
   // The token makes both the lambda preamble and writeMediaFiles' per-asset
   // loop exit promptly, so the drain normally completes within one
@@ -354,22 +356,48 @@ void BatchScrapeRunner::startItem(const std::shared_ptr<ItemState> &state) {
 
   const QString query = QFileInfo(state->path).completeBaseName();
   MetadataLookupProvider::LookupContext ctx{query, state->path, state->cancelToken};
-  // QPointer guard: each per-item chain can outlive the runner if the
-  // caller deletes us after cancel(). The lambda checks the pointer
-  // before touching member state.
-  QPointer<BatchScrapeRunner> self(this);
   // Stall guard for the lookup leg (Kartend audit xnm8a): the provider reads
   // and hashes the ROM before the HTTP query, and that file read has no
   // timeout — on a wedged mount it would otherwise hang this item, and the
   // whole batch, indefinitely. The watchdog shares `lookupDone` with the
   // callback so whichever fires first wins and the other no-ops.
   auto lookupDone = armStepWatchdog(state, QStringLiteral("metadata lookup"));
+  // The provider checks the key and dispatches on the runner's thread.
+  // Invalidate the callbacks as soon as runner destruction starts.
+  const std::weak_ptr<int> alive = m_lookupLifetime;
+  if (m_notFoundRetryDays > 0 && m_wholeCollection &&
+      (m_rescrapeMode == RescrapeMode::FillMissing || m_rescrapeMode == RescrapeMode::Skip)) {
+    ctx.suppressLookup = [this, alive, item = std::weak_ptr<ItemState>(state),
+                          done = lookupDone.done](const QString &key) {
+      const auto current = item.lock();
+      if (alive.expired() || !current || *done || m_cancelled ||
+          current->cancelToken->load(std::memory_order_acquire)) {
+        return true;
+      }
+      const auto *manager = dbMgr();
+      if (!manager || m_collectionUuid.isEmpty()) return false;
+      auto db = QSqlDatabase::database(manager->connectionName(), /*open=*/false);
+      auto loaded =
+          ScrapeNotFoundStore::load(db, m_collectionUuid, current->path, m_provider->id());
+      if (loaded.isError()) return false;
+      const NotFoundSuppressInputs inputs{
+          m_rescrapeMode,
+          m_wholeCollection,
+          m_notFoundRetryDays,
+          std::move(loaded.value()),
+          key,
+          QDateTime::currentDateTimeUtc(),
+      };
+      current->lookupSuppressed = shouldSuppressNotFoundLookup(inputs);
+      return current->lookupSuppressed;
+    };
+  }
   m_provider->lookup(
-      ctx, [self, state,
+      ctx, [this, alive, state,
             lookupDone](const ErrorUtils::Result<QList<Scraper::ScrapeCandidate>> &result) mutable {
-        if (self.isNull() || lookupDone.fired()) return;
+        if (alive.expired() || lookupDone.fired()) return;
         lookupDone.finish();
-        self->onLookupComplete(state, result);
+        onLookupComplete(state, result);
       });
 }
 
@@ -418,6 +446,13 @@ void BatchScrapeRunner::onLookupComplete(
       m_provider ? m_provider->takeNoEntryLookupKey(state->path) : std::nullopt;
   if (cancelledFinish()) return;
   if (skippedByToken(state)) return;
+  if (state->lookupSuppressed) {
+    qCInfo(lcBatchScrape) << "Skipping lookup for" << state->path
+                          << "because a recent no-match stamp has the same request key";
+    m_remainingPaths.removeOne(state->path);
+    skipAndFinish();
+    return;
+  }
   if (result.isError()) {
     const ErrorUtils::ErrorContext &err = result.error();
     if (noEntryKey &&

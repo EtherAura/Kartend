@@ -512,12 +512,13 @@ void ScreenScraperProvider::lookup(const QString &query, LookupCallback callback
 void ScreenScraperProvider::lookup(const LookupContext &ctx, LookupCallback callback) {
   // Hash-aware path: filePath comes from the context-menu callsite
   // when the right-clicked item resolves to a real on-disk file.
-  runLookup(ctx.query, ctx.filePath, ctx.cancelToken, std::move(callback));
+  runLookup(ctx.query, ctx.filePath, ctx.cancelToken, std::move(callback), ctx.suppressLookup);
 }
 
 void ScreenScraperProvider::runLookup(const QString &query, const QString &filePath,
                                       const std::shared_ptr<std::atomic<bool>> &cancelToken,
-                                      LookupCallback callback) {
+                                      LookupCallback callback,
+                                      std::function<bool(const QString &)> suppressLookup) {
   if (!callback) return;
   // Kartend-bb8df: a new attempt supersedes any miss its predecessor left
   // untaken — only this attempt's own answer may leave a key behind.
@@ -539,7 +540,8 @@ void ScreenScraperProvider::runLookup(const QString &query, const QString &fileP
 
   // No file → no hashing, jump straight to the main-thread tail.
   if (filePath.isEmpty()) {
-    runLookupAfterHash(trimmed, filePath, RomHasher::Result{}, std::move(callback));
+    runLookupAfterHash(trimmed, filePath, RomHasher::Result{}, std::move(callback),
+                       std::move(suppressLookup));
     return;
   }
 
@@ -556,7 +558,8 @@ void ScreenScraperProvider::runLookup(const QString &query, const QString &fileP
     }
   }
   if (hashMode == ScraperOptions::ScraperHashMode::Never) {
-    runLookupAfterHash(trimmed, filePath, RomHasher::Result{}, std::move(callback));
+    runLookupAfterHash(trimmed, filePath, RomHasher::Result{}, std::move(callback),
+                       std::move(suppressLookup));
     return;
   }
   if (hashMode == ScraperOptions::ScraperHashMode::SizeGated) {
@@ -567,7 +570,8 @@ void ScreenScraperProvider::runLookup(const QString &query, const QString &fileP
           << "Skipping ROM hash for " << filePath << " (" << sizeBytes
           << " bytes) — over the user's maxHashableSizeMB=" << maxHashableSizeMB
           << " limit. Falling back to filename-based matching.";
-      runLookupAfterHash(trimmed, filePath, RomHasher::Result{}, std::move(callback));
+      runLookupAfterHash(trimmed, filePath, RomHasher::Result{}, std::move(callback),
+                         std::move(suppressLookup));
       return;
     }
   }
@@ -617,7 +621,9 @@ void ScreenScraperProvider::runLookup(const QString &query, const QString &fileP
   m_inFlightHashes.insert(watcher, cancelToken);
   QObject::connect(
       watcher, &QFutureWatcher<RomHasher::Result>::finished, watcher,
-      [this, watcher, trimmed, filePath, cancelToken, callback = std::move(callback)]() mutable {
+      [this, watcher, trimmed, filePath, cancelToken, callback = std::move(callback),
+       pendingGate = std::move(suppressLookup)]() mutable {
+        auto gate = std::exchange(pendingGate, {});
         const RomHasher::Result hashes = watcher->result();
         m_inFlightHashes.remove(watcher);
         watcher->deleteLater();
@@ -635,7 +641,7 @@ void ScreenScraperProvider::runLookup(const QString &query, const QString &fileP
                                               "ScreenScraperProvider::runLookup"));
           return;
         }
-        runLookupAfterHash(trimmed, filePath, hashes, std::move(callback));
+        runLookupAfterHash(trimmed, filePath, hashes, std::move(callback), std::move(gate));
       });
   watcher->setFuture(
       QtConcurrent::run([wantInnerHash, filePath, cancelToken]() -> RomHasher::Result {
@@ -704,9 +710,9 @@ ErrorUtils::Result<RomHasher::Result> ScreenScraperProvider::hashRegularFileCach
   return RomHasher::hashFile(filePath, cancelToken);
 }
 
-void ScreenScraperProvider::runLookupAfterHash(const QString &query, const QString &filePath,
-                                               const RomHasher::Result &hashes,
-                                               LookupCallback callback) {
+void ScreenScraperProvider::runLookupAfterHash(
+    const QString &query, const QString &filePath, const RomHasher::Result &hashes,
+    LookupCallback callback, std::function<bool(const QString &)> suppressLookup) {
   if (!callback) return;
   const QString trimmed = query.trimmed();
   const Credentials creds = currentCredentials();
@@ -737,8 +743,10 @@ void ScreenScraperProvider::runLookupAfterHash(const QString &query, const QStri
   // cache and skip straight to the real query.
   m_catalog.ensureSystemsCatalog([this, trimmed, filePath, creds, hashes, datCanonicalName, hasUser,
                                   alive = std::weak_ptr<int>(m_lifetimeToken),
+                                  pendingGate = std::move(suppressLookup),
                                   callback = std::move(callback)](
                                      const QList<ScreenScraperSystems::System> &systems) mutable {
+    auto gate = std::exchange(pendingGate, {});
     // Kartend audit cr950: this systemesListe reply is delivered on the
     // qApp-lifetime HttpClient, which holds this lambda (capturing the provider's
     // `this`) with no QObject connection to sever on teardown. The provider can
@@ -811,6 +819,12 @@ void ScreenScraperProvider::runLookupAfterHash(const QString &query, const QStri
       filenameRegionOverride = ScreenScraperRegion::detectFromFilename(trimmed);
     }
 
+    const bool suppressed = gate && gate(ScreenScraperUrls::jeuInfosLookupKey(url));
+    gate = {};
+    if (suppressed) {
+      callback(QList<Scraper::ScrapeCandidate>{});
+      return;
+    }
     fetchJeuInfos(url, filePath, {systemeid, hashes}, filenameRegionOverride, std::move(callback));
   });
 }

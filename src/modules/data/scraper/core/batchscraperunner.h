@@ -202,6 +202,12 @@ public:
                     int itemConcurrency = 1, int skipRecentDays = 0, QObject *parent = nullptr);
   ~BatchScrapeRunner() override;
 
+  /// Configure recent-miss suppression before start(). Zero retries every run.
+  void setNotFoundRetry(int retryDays, bool wholeCollection) {
+    m_notFoundRetryDays = retryDays;
+    m_wholeCollection = wholeCollection;
+  }
+
   /// Restrict the per-item media-fetch pass to these asset types
   /// (case-insensitive matched against `MediaAsset::type`). When the
   /// filter is empty (default) the runner falls back to the legacy
@@ -344,6 +350,7 @@ private:
     /// shared_ptr<atomic> so the worker keeps reading it even if the
     /// runner is destroyed mid-hash.
     std::shared_ptr<std::atomic<bool>> cancelToken = std::make_shared<std::atomic<bool>>(false);
+    bool lookupSuppressed = false;
   };
 
   /// Pre-filter the queue for the Skip and FillMissing rescrape
@@ -561,6 +568,9 @@ private:
   QString m_artworkDir;
   bool m_fetchPrimaryCover = true;
   Scraper::RescrapeMode m_rescrapeMode = Scraper::RescrapeMode::Overwrite;
+  int m_notFoundRetryDays = 0;
+  bool m_wholeCollection = false;
+  std::shared_ptr<int> m_lookupLifetime = std::make_shared<int>(0);
   int m_itemConcurrency = 1;
   /// "Skip if scraped within N days" window for Skip rescrape mode.
   /// 0 disables the time gate (legacy behaviour: skip every already-
