@@ -131,8 +131,7 @@ auto buildSearchTokenClauses(const SearchQueryParser::SearchQuery &query,
   using SearchQueryParser::TriState;
   SearchTokenClauses out;
 
-  // Prefix items columns ("i." vs "") so the same helper works in both the
-  // cache builder (which joins items i) and the plain fetch paths.
+  // Qualify outer item columns so SQLite resolves them in the surrounding SELECT.
   const QString prefix =
       itemsTableAlias.isEmpty() ? QString() : itemsTableAlias + QStringLiteral(".");
 
