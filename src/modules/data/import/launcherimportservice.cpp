@@ -846,7 +846,40 @@ auto listGames(const QString &sourceId, ImportScope scope, const QString &source
 
 auto syncSource(const QString &sourceId, const QString &stubDir, const QString &artworkDir,
                 ImportScope scope, const QString &sourceKey) -> SyncResult {
+  if (sourceId == QLatin1String(kSourceEsFolder)) {
+    SyncResult result;
+    result.errors.append(QStringLiteral("Folder gamelist sync requires a system directory"));
+    return result;
+  }
   return syncEntries(listGames(sourceId, scope, sourceKey), sourceId, stubDir, artworkDir);
+}
+
+auto syncFolderGamelist(const QString &systemRoot, const QString &stubDir,
+                        const QString &artworkDir, const QString &gamelistPath) -> SyncResult {
+  const auto canScan = [&systemRoot] {
+    const QFileInfo root(systemRoot);
+#ifdef Q_OS_UNIX
+    // Directory traversal also requires search permission.
+    if (!root.isExecutable()) {
+      return false;
+    }
+#endif
+    return root.isDir() && root.isReadable();
+  };
+  if (systemRoot.trimmed().isEmpty() || !canScan()) {
+    return {};
+  }
+
+  const FolderGamelistPlan plan = planFolderGamelist(systemRoot, gamelistPath);
+  if (plan.slice.key.isEmpty() || !canScan()) {
+    return {};
+  }
+  QList<GameEntry> entries;
+  entries.reserve(plan.games.size());
+  for (const FolderGamelistEntry &game : plan.games) {
+    entries.append(game.entry);
+  }
+  return syncEntries(entries, QLatin1String(kSourceEsFolder), stubDir, artworkDir);
 }
 
 auto syncEntries(const QList<GameEntry> &entries, const QString &sourceId, const QString &stubDir,
