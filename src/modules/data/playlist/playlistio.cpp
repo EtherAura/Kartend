@@ -117,6 +117,11 @@ ErrorUtils::Result<int> exportToM3U(const QSqlDatabase &db, const QString &playl
     return ErrorContext::error(ErrorCode::InvalidArgument, "playlistId and outPath are required",
                                "PlaylistIo::exportToM3U");
   }
+  const PlaylistRow row = loadPlaylistRow(db, playlistId);
+  if (row.id.isEmpty()) {
+    return ErrorContext::error(ErrorCode::InvalidArgument, "Playlist not found",
+                               "PlaylistIo::exportToM3U");
+  }
   return PlaylistSerializer::exportM3U(items, outPath);
 }
 

@@ -53,6 +53,8 @@ private slots:
   void favoritesMembership_survivesReopen();
   void exportToJson_writesAllItemsAndRoundTrips();
   void exportToM3U_writesExtendedFormatWithBasenameTitles();
+  void exportToM3U_deletedPlaylistPreservesDestination();
+  void exportToM3U_emptyPlaylistWritesExtendedHeader();
   void importFromM3U_skipsUnresolvableEntries();
   void importFromM3U_resolvesMultiCollectionPathDeterministically();
   void importFromM3U_lookupFailureLeavesPlaylistsUnchanged_data();
@@ -624,6 +626,45 @@ void TestPlaylistManager::exportToM3U_writesExtendedFormatWithBasenameTitles() {
   QVERIFY(contents.contains("/games/Sonic 2.gen"));
   QVERIFY(contents.contains("#EXTINF:-1,Akira"));
   QVERIFY(contents.contains("/movies/Akira.mkv"));
+}
+
+void TestPlaylistManager::exportToM3U_deletedPlaylistPreservesDestination() {
+  auto created = m_pm->createPlaylist("Deleted playlist");
+  QVERIFY(created.isOk());
+  const QString id = created.value();
+  QVERIFY(m_pm->deletePlaylist(id));
+
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  const QString m3uPath = tmp.filePath("existing.m3u");
+  const QByteArray original = "#EXTM3U\r\n/games/original.rom\r\n";
+  QFile file(m3uPath);
+  QVERIFY(file.open(QIODevice::WriteOnly));
+  QCOMPARE(file.write(original), original.size());
+  QVERIFY(file.flush());
+  file.close();
+
+  auto result = m_pm->exportToM3U(id, m3uPath);
+  QVERIFY(!result.isOk());
+  QCOMPARE(result.error().code, ErrorUtils::ErrorCode::InvalidArgument);
+  QVERIFY(file.open(QIODevice::ReadOnly));
+  QCOMPARE(file.readAll(), original);
+}
+
+void TestPlaylistManager::exportToM3U_emptyPlaylistWritesExtendedHeader() {
+  auto created = m_pm->createPlaylist("Empty playlist");
+  QVERIFY(created.isOk());
+
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  const QString m3uPath = tmp.filePath("empty.m3u");
+  auto result = m_pm->exportToM3U(created.value(), m3uPath);
+  QVERIFY(result.isOk());
+  QCOMPARE(result.value(), 0);
+
+  QFile file(m3uPath);
+  QVERIFY(file.open(QIODevice::ReadOnly | QIODevice::Text));
+  QCOMPARE(file.readLine(), QByteArray("#EXTM3U\n"));
 }
 
 void TestPlaylistManager::importFromM3U_skipsUnresolvableEntries() {

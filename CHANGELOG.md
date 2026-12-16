@@ -35,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - DAT Audit now records why a CHD is listed as corrupt, including when an old
   version 3 CHD needs converting with chdman.
 - M3U imports now report database lookup errors instead of creating incomplete playlists.
+- Exporting a playlist that no longer exists to M3U now reports an error instead of
+  overwriting the destination with an empty playlist.
 - Steam libraries listed after a very deeply nested section are now detected.
 - Installed Steam games whose titles are in square brackets now appear in Installed import.
 - Steam import skips folders where it expects artwork files, so it can use available covers, logos, and backgrounds.
