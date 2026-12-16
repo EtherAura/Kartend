@@ -30,20 +30,29 @@ QList<System> parseSystems(const QByteArray &html) {
   // Match <a href="...discs/system/<slug>/">Name</a>. The slug is the same one
   // used at /datfile/<slug>/. Tolerant of absolute/relative hrefs and extra
   // attributes; the link text (tags stripped) is the display name.
+  // Consume quoted attribute values whole when looking for the href boundary.
   // static const: compiled once, not per call (Kartend-s9k45). QRegularExpression
   // is thread-safe for const matching.
-  static const QRegularExpression re(
-      QStringLiteral(
-          "<a\\b[^>]*href=[\"'][^\"']*/discs/system/([A-Za-z0-9_-]+)/?[\"'][^>]*>(.*?)</a>"),
+  static const QRegularExpression anchor(
+      QStringLiteral(R"re(<a(?=[ \t\n\f\r>])((?:[^"'<>]|"[^"]*"|'[^']*')*)>(.*?)</a>)re"),
       QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+  static const QRegularExpression systemHref(
+      QStringLiteral(R"re(\A(?:[^"']|"[^"]*"|'[^']*')*?)re"
+                     R"re([ \t\n\f\r]href[ \t\n\f\r]*=[ \t\n\f\r]*(["']))re"
+                     R"re([^"']*/discs/system/([A-Za-z0-9_-]+)/?\1)re"),
+      QRegularExpression::CaseInsensitiveOption);
   // Inner tag-stripper, also hoisted out of the per-iteration body (Kartend-s9k45).
   static const QRegularExpression tagStrip(QStringLiteral("<[^>]*>"));
   bool sawSystemLink = false; // any /discs/system/ anchor at all?
-  QRegularExpressionMatchIterator it = re.globalMatch(decodePage(html));
+  QRegularExpressionMatchIterator it = anchor.globalMatch(decodePage(html));
   while (it.hasNext()) {
-    sawSystemLink = true;
     const QRegularExpressionMatch m = it.next();
-    const QString slug = m.captured(1);
+    const QRegularExpressionMatch href = systemHref.match(m.captured(1));
+    if (!href.hasMatch()) {
+      continue;
+    }
+    sawSystemLink = true;
+    const QString slug = href.captured(2);
     if (seen.contains(slug)) {
       continue;
     }
