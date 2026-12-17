@@ -668,7 +668,13 @@ you when they fail in `act`:
   That class of failure (the AVX-512 SIGILL we saw historically) cannot
   be reproduced with `act` because everything runs on your single host
   CPU. Mitigated permanently by `KARTEND_PORTABLE_RELEASE=ON` in CI's
-  Release builds.
+  Release builds. The nightly benchmark job checks the generated compile
+  commands for CPU-specific flags before building. It restores only portable
+  benchmark objects and compares timings within the portable series. A new
+  series starts with its first successful run. To reproduce it locally, use
+  the Release configuration from the benchmark job with a fresh cache and
+  run `ctest -L benchmark --no-tests=error --output-on-failure` in the build
+  directory.
 
 ## Windows MSVC pitfalls
 
