@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Kart import preflight now flags folders and symbolic links to folders as non-executable launchers.
 - Preflight counting now rejects .kart archives whose entries declare an oversized original size, matching extraction.
 - Kart import skips folders when restoring manually linked artwork.
+- Search results sorted by date or size now load faster when paging through them.
 - Tag searches now return only items with the requested tag.
 - DAT imports ignore hashes of the wrong length and omit ROM entries with no usable hash.
 - Redump system lists now use the actual links, including links written across multiple lines.
