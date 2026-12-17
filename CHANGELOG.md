@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Kart import preflight now flags folders and symbolic links to folders as non-executable launchers.
 - Preflight counting now rejects .kart archives whose entries declare an oversized original size, matching extraction.
 - Kart import skips folders when restoring manually linked artwork.
 - Tag searches now return only items with the requested tag.
