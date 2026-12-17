@@ -1,6 +1,11 @@
 #include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QScopeGuard>
 #include <QSet>
+#include <QStandardPaths>
 #include <QString>
+#include <QTemporaryDir>
 #include <QTemporaryFile>
 #include <QtTest/QtTest>
 
@@ -17,6 +22,7 @@ private slots:
   void classify_missingAbsolutePath();
   void classify_executableAbsolutePath();
   void classify_relativePath_pathResolved();
+  void classify_launcherFixtures();
   void report_minimalManifest_isClean();
   void report_missingPrimaryLauncher_isFlagged();
   void report_nameConflict_isDetected();
@@ -111,6 +117,70 @@ void TestKartPreflight::classify_relativePath_pathResolved() {
   if (QStandardPaths::findExecutable(name).isEmpty())
     QSKIP("reference command not found via PATH in test env");
   QCOMPARE(KartPreflight::classifyLauncherPath(name), LauncherCheck::Ok);
+}
+
+void TestKartPreflight::classify_launcherFixtures() {
+  QTemporaryDir root;
+  QVERIFY(root.isValid());
+  const QDir dir(root.path());
+  QVERIFY(dir.mkdir("bin"));
+  QVERIFY(dir.mkdir("folder.exe"));
+
+  const QString previousDirectory = QDir::currentPath();
+  const QByteArray previousPath = qgetenv("PATH");
+  const auto restoreProcessState = qScopeGuard([&] {
+    QDir::setCurrent(previousDirectory);
+    if (previousPath.isNull())
+      qunsetenv("PATH");
+    else
+      qputenv("PATH", previousPath);
+  });
+  QVERIFY(QDir::setCurrent(root.path()));
+  QVERIFY(qputenv("PATH", QFile::encodeName(dir.filePath("bin"))));
+
+  QFile launcher(dir.filePath("launcher.exe"));
+  QVERIFY(launcher.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+  launcher.close();
+  QVERIFY(launcher.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner |
+                                  QFileDevice::ExeOwner));
+  QVERIFY(QFileInfo(launcher).isExecutable());
+
+  const auto checkBothPaths = [&](const QString &name, LauncherCheck expected) {
+    QCOMPARE(KartPreflight::classifyLauncherPath(dir.filePath(name)), expected);
+    QCOMPARE(KartPreflight::classifyLauncherPath(name), expected);
+  };
+  checkBothPaths("folder.exe", LauncherCheck::NotExecutable);
+  checkBothPaths("launcher.exe", LauncherCheck::Ok);
+  checkBothPaths("missing-launcher.exe", LauncherCheck::Missing);
+
+#ifdef Q_OS_UNIX
+  // QFile::link creates filesystem symlinks on Unix and shell shortcuts on Windows.
+  QVERIFY(QFileInfo(dir.filePath("folder.exe")).isExecutable());
+  QVERIFY(QFile::link(dir.filePath("folder.exe"), dir.filePath("folder-link.exe")));
+  QVERIFY(launcher.link(dir.filePath("launcher-link.exe")));
+  checkBothPaths("folder-link.exe", LauncherCheck::NotExecutable);
+  checkBothPaths("launcher-link.exe", LauncherCheck::Ok);
+
+  QFile nonExecutable(dir.filePath("launcher\ncopy.exe"));
+  QVERIFY(nonExecutable.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+  nonExecutable.close();
+  QVERIFY(nonExecutable.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+  checkBothPaths("launcher\ncopy.exe", LauncherCheck::NotExecutable);
+
+  QVERIFY(launcher.remove());
+  QVERIFY(QFileInfo(dir.filePath("launcher-link.exe")).isSymbolicLink());
+  checkBothPaths("launcher-link.exe", LauncherCheck::Missing);
+#endif
+
+  // A PATH hit takes precedence over a same-named directory in the working directory.
+  QFile pathLauncher(dir.filePath("bin/folder.exe"));
+  QVERIFY(pathLauncher.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+  pathLauncher.close();
+  QVERIFY(pathLauncher.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner |
+                                      QFileDevice::ExeOwner));
+  QCOMPARE(KartPreflight::classifyLauncherPath("folder.exe"), LauncherCheck::Ok);
+  QCOMPARE(KartPreflight::classifyLauncherPath(dir.filePath("folder.exe")),
+           LauncherCheck::NotExecutable);
 }
 
 namespace {

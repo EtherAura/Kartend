@@ -13,20 +13,14 @@ LauncherCheck classifyLauncherPath(const QString &path) {
   if (trimmed.isEmpty()) return LauncherCheck::EmptyPath;
 
   const QFileInfo info(trimmed);
-  if (info.isAbsolute()) {
-    if (!info.exists()) return LauncherCheck::Missing;
-    if (!info.isExecutable()) return LauncherCheck::NotExecutable;
-    return LauncherCheck::Ok;
-  }
-
   // Relative path — try PATH-resolution first, then a literal lookup against
   // the working directory. We deliberately do not fall back to the kart's
   // own bundle directory because the import target may move; the user can
   // re-pick the launcher post-import if it lived next to the bundle.
-  const QString resolved = QStandardPaths::findExecutable(trimmed);
-  if (!resolved.isEmpty()) return LauncherCheck::Ok;
-  if (info.exists()) return info.isExecutable() ? LauncherCheck::Ok : LauncherCheck::NotExecutable;
-  return LauncherCheck::Missing;
+  if (!info.isAbsolute() && !QStandardPaths::findExecutable(trimmed).isEmpty())
+    return LauncherCheck::Ok;
+  if (!info.exists()) return LauncherCheck::Missing;
+  return info.isFile() && info.isExecutable() ? LauncherCheck::Ok : LauncherCheck::NotExecutable;
 }
 
 QString launcherCheckLabel(LauncherCheck check) {
