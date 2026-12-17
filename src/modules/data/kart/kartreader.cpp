@@ -215,9 +215,15 @@ ErrorUtils::Result<quint32> countEntries(const QString &kartPath) {
     if (!f.seek(f.pos() + pathLenRes.value())) {
       return readError("Truncated entry header", QString("at offset=%1").arg(f.pos()));
     }
-    if (auto r = readU64LE(f); r.isError()) return r.error();
+    auto origSizeRes = readU64LE(f);
+    if (origSizeRes.isError()) return origSizeRes.error();
     auto payloadSizeRes = readU64LE(f);
     if (payloadSizeRes.isError()) return payloadSizeRes.error();
+    if (origSizeRes.value() > KartFormat::MAX_ENTRY_SIZE) {
+      return readError(
+          "Entry size out of range",
+          QString("orig=%1 max=%2").arg(origSizeRes.value()).arg(KartFormat::MAX_ENTRY_SIZE));
+    }
     // Bound before the seek arithmetic: a hostile payload_size near 2^64
     // would overflow the qint64 sum below.
     if (payloadSizeRes.value() > KartFormat::MAX_ENTRY_SIZE) {
