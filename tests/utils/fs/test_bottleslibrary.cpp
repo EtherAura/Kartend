@@ -317,7 +317,7 @@ void TestBottlesLibrary::discoversDefaultDataDir() {
   const auto restoreDataHome = saveEnvironment("XDG_DATA_HOME");
 #ifdef Q_OS_WIN
   const auto restoreUserProfile = saveEnvironment("USERPROFILE");
-  QVERIFY(qputenv("USERPROFILE", QFile::encodeName(home.path())));
+  QVERIFY(qputenv("USERPROFILE", QFile::encodeName(QDir::toNativeSeparators(home.path()))));
 #endif
   const auto restoreWorkingDir =
       qScopeGuard([original = QDir::currentPath()] { QVERIFY(QDir::setCurrent(original)); });
