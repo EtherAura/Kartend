@@ -36,11 +36,8 @@ namespace ScrapeResultDialog {
 /// scrollbar (Kartend-1hose).
 inline constexpr int DEFAULT_WIDTH = 1200;
 inline constexpr int DEFAULT_HEIGHT = 920;
-/// Hard lower bound so the dialog stays usable on low-res screens while
-/// still letting the user shrink it below the preferred size. Tall enough that
-/// the scrape controls still fit under the tree/list without clipping.
-inline constexpr int MIN_WIDTH = 780;
-inline constexpr int MIN_HEIGHT = 700;
+/// Leave room for the native window frame on displays smaller than the preferred size.
+inline constexpr double WORK_AREA_FRACTION = 0.9;
 /// Minimum width of the left-side collection tree.
 inline constexpr int COLLECTION_TREE_MIN_WIDTH = 220;
 /// Outer layout spacing for the dialog root.

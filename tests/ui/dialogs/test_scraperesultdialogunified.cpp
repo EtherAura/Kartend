@@ -47,6 +47,9 @@
 #include <QListWidget>
 #include <QPushButton>
 #include <QRadioButton>
+#include <QScreen>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QSignalSpy>
 #include <QSqlError>
 #include <QSqlQuery>
@@ -338,6 +341,7 @@ private slots:
   void init();
   void cleanup();
 
+  void shortWindowKeepsActionsReachable();
   void scrapeClickTranslatesSelectionIntoServiceQueue();
   /// User decision 2026-08-17: entity/platform art rides the NORMAL collection
   /// scrape — one entity job per scraped collection, queued ahead of that
@@ -412,6 +416,60 @@ void TestScrapeResultDialogUnified::cleanup() {
   m_parkedCallbacks.clear();
   QFile::remove(pendingFilePath());
   QFile::remove(pendingLockFilePath());
+}
+
+void TestScrapeResultDialogUnified::shortWindowKeepsActionsReachable() {
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  QList<CollectionConfig> collections = makeCollections(tmp.path());
+  auto provider = std::make_shared<ScriptedProvider>();
+  provider->lookupMode = ScriptedProvider::LookupMode::Candidates;
+  provider->candidates = {makeCandidate(QStringLiteral("Alpha Game"), {}, QStringLiteral("a"), 95)};
+  provider->detailById[QStringLiteral("a")].title = QStringLiteral("Alpha Game");
+
+  ScraperService service;
+  ScraperService::Context sctx;
+  sctx.collections = &collections;
+  sctx.providerBuilder = [provider](int) { return provider; };
+  service.setContext(sctx);
+
+  ScrapeResultDialog dlg(nullptr, {});
+  ScrapeResultDialog::ScraperContext dctx;
+  dctx.collections = &collections;
+  dctx.providerBuilder = sctx.providerBuilder;
+  dlg.bindForOpen(dctx, &service);
+  dlg.startUnifiedScrape();
+  dlg.show();
+  QVERIFY(dlg.width() <= dlg.screen()->availableGeometry().width());
+  QVERIFY(dlg.height() <= dlg.screen()->availableGeometry().height());
+
+  constexpr int shortHeight = 420;
+  dlg.resize(dlg.width(), shortHeight);
+  QTRY_COMPARE(dlg.height(), shortHeight);
+  auto *scrape = widgetWithText<QPushButton>(dlg, QStringLiteral("Scrape"));
+  QVERIFY(scrape);
+  QTRY_COMPARE(scrape->visibleRegion().boundingRect(), scrape->rect());
+  auto *setupScroll = dlg.findChild<QScrollArea *>(QStringLiteral("scrapeSetupScroll"));
+  QVERIFY(setupScroll);
+  QTRY_VERIFY(setupScroll->verticalScrollBar()->maximum() > 0);
+  QVERIFY(setupScroll->verticalScrollBar()->isVisible());
+  setupScroll->verticalScrollBar()->setValue(setupScroll->verticalScrollBar()->maximum());
+  QTRY_COMPARE(scrape->visibleRegion().boundingRect(), scrape->rect());
+
+  QVERIFY(service.startScrape({makeJob(0, collections[0].name, {QStringLiteral("/m/one.bin")})},
+                              ScraperService::Mode::Interactive, {}, /*writeMetadata=*/true));
+  auto *apply = widgetWithText<QPushButton>(dlg, QStringLiteral("Apply"));
+  QVERIFY(apply);
+  QTRY_COMPARE(apply->visibleRegion().boundingRect(), apply->rect());
+  auto *close = widgetWithText<QPushButton>(dlg, QStringLiteral("Close"));
+  QVERIFY(close);
+  QTRY_COMPARE(close->visibleRegion().boundingRect(), close->rect());
+  auto *liveScroll = dlg.findChild<QScrollArea *>(QStringLiteral("scrapeResultsScroll"));
+  QVERIFY(liveScroll);
+  QTRY_VERIFY(liveScroll->verticalScrollBar()->maximum() > 0);
+  QVERIFY(liveScroll->verticalScrollBar()->isVisible());
+  QCOMPARE(dlg.height(), shortHeight);
+  service.cancel();
 }
 
 void TestScrapeResultDialogUnified::scrapeClickTranslatesSelectionIntoServiceQueue() {

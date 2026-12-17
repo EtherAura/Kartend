@@ -286,6 +286,13 @@ kartend_add_test(NAME ScrapeResultDialogUnified
   SOURCES ui/dialogs/test_scraperesultdialogunified.cpp
   LINK kartend_ui kartend_input kartend_data kartend_chrome kartend_api kartend_utils
 )
+if (WIN32 AND IS_DIRECTORY "$ENV{WINDIR}/Fonts")
+  # Qt's Windows offscreen plugin needs an explicit font directory for layout metrics.
+  file(TO_CMAKE_PATH "$ENV{WINDIR}/Fonts" _scraper_test_font_dir)
+  set_property(TEST ScrapeResultDialogUnified APPEND PROPERTY ENVIRONMENT
+    "QT_QPA_FONTDIR=${_scraper_test_font_dir}")
+  unset(_scraper_test_font_dir)
+endif()
 
 # SingleItemScrapeView: candidate-list rendering (subtitle/score label
 # format, single-result auto-hide), the detail fetch lifecycle
