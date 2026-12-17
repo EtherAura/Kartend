@@ -748,11 +748,13 @@ void ScrapeResultDialogUnified::finishCurrentApply() {
     if (metaCheck && !metaCheck->isChecked()) {
       stripTextualFields(delivered.item);
     }
+    Scraper::ApplyResult applied;
     if (m_dlg->m_scraperCtx.applyResult && !m_interactiveItems.isEmpty()) {
       // The service is the source of truth for which collection is being
       // processed (the dialog may be reattached to a resumed run).
       const int idx = m_dlg->m_service->currentCollectionIndex();
-      m_dlg->m_scraperCtx.applyResult(idx, m_interactiveItems.first(), delivered);
+      applied = m_dlg->m_scraperCtx.applyResult(
+          idx, m_interactiveItems.first(), m_dlg->m_service->currentArtworkDirectory(), delivered);
     }
     // Stay on the unified page. Apply button hides until the next pickerNeeded
     // signal arrives (which re-enables it with the next item's candidates). The
@@ -760,7 +762,7 @@ void ScrapeResultDialogUnified::finishCurrentApply() {
     // re-shows it.
     if (m_dlg->m_applyButton) m_dlg->m_applyButton->hide();
     if (m_dlg->m_interactiveCandidateRow) m_dlg->m_interactiveCandidateRow->hide();
-    m_dlg->m_service->applyPick(delivered.item);
+    m_dlg->m_service->applyPick(delivered.item, applied);
     return;
   }
   m_dlg->accept();

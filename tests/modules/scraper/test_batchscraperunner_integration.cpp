@@ -22,8 +22,12 @@
  */
 
 #include <memory>
+#include <QBuffer>
 #include <QCoreApplication>
+#include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
+#include <QImage>
 #include <QStandardPaths>
 #include <QString>
 #include <QTemporaryDir>
@@ -32,9 +36,12 @@
 
 #include "../../support/testsandbox.h"
 #include "applicationcontext.h"
+#include "artworkutils.h"
 #include "batchscraperunner.h"
+#include "collection/typehelpers.h"
 #include "databasemanager.h"
 #include "itemmetadata.h"
+#include "scraperservice.h"
 #include "scrapertypes.h"
 #include "sessionmanager.h"
 #include "stubmetadataprovider.h"
@@ -76,6 +83,8 @@ private slots:
   void initTestCase();
   void cleanup();
   void writesLandInDatabaseAndCacheGetsInvalidated();
+  void itemScrapeUsesInheritedArtworkDirectory_data();
+  void itemScrapeUsesInheritedArtworkDirectory();
   void cancelMidBatchAtHighConcurrencyDrainsCleanly();
 
 private:
@@ -166,6 +175,97 @@ void TestBatchScrapeRunnerIntegration::writesLandInDatabaseAndCacheGetsInvalidat
   // (runner is a stack object, drops at end of scope; explicit reset
   // for db here to make the intended order obvious.)
   db.reset();
+}
+
+void TestBatchScrapeRunnerIntegration::itemScrapeUsesInheritedArtworkDirectory_data() {
+  QTest::addColumn<bool>("resume");
+  QTest::addColumn<bool>("hasArtworkDirectory");
+  QTest::newRow("new-run") << false << true;
+  QTest::newRow("resume-old-queue") << true << true;
+  QTest::newRow("no-directory") << false << false;
+}
+
+void TestBatchScrapeRunnerIntegration::itemScrapeUsesInheritedArtworkDirectory() {
+  QFETCH(bool, resume);
+  QFETCH(bool, hasArtworkDirectory);
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+
+  m_session = std::make_unique<SessionManager>();
+  auto app = makeCtx(m_session.get());
+  DatabaseManager db(&app);
+  app.managers.databaseManager = &db;
+  GeneralSettings settings;
+
+  CollectionConfig parent;
+  parent.name = QStringLiteral("Parent");
+  if (hasArtworkDirectory) {
+    parent.artworkDirectory = tmp.filePath(QStringLiteral("artwork"));
+    QVERIFY(QDir().mkpath(parent.artworkDirectory));
+  }
+  CollectionConfig child;
+  child.name = QStringLiteral("Child");
+  child.mediaDirectory = tmp.path();
+  child.parentCollectionIndex = 0;
+  child.isSubcollection = true;
+  QList<CollectionConfig> collections{parent, child};
+
+  auto provider = std::make_shared<KartendTest::StubMetadataProvider>();
+  auto match = KartendTest::makeStubMatch(QStringLiteral("1"), QStringLiteral("Game Title"));
+  Scraper::MediaAsset cover;
+  cover.type = QStringLiteral("front");
+  cover.url = QUrl(QStringLiteral("https://example.test/front.png"));
+  match.detail.media = {cover};
+  provider->byQuery.insert(QStringLiteral("game"), match);
+  QImage coverImage(2, 2, QImage::Format_RGB32);
+  coverImage.fill(Qt::red);
+  QByteArray coverBytes;
+  QBuffer coverBuffer(&coverBytes);
+  QVERIFY(coverBuffer.open(QIODevice::WriteOnly));
+  QVERIFY(coverImage.save(&coverBuffer, "PNG"));
+  provider->mediaByUrl.insert(cover.url, coverBytes);
+
+  Scraper::ScraperService scraper;
+  Scraper::ScraperService::Context context;
+  context.ctx = &app;
+  context.generalSettings = &settings;
+  context.collections = &collections;
+  context.providerBuilder = [provider](int) { return provider; };
+  scraper.setContext(context);
+
+  const QString source = tmp.filePath(QStringLiteral("game.rom"));
+  Scraper::ScraperService::CollectionJob job;
+  job.collectionIndex = 1;
+  job.collectionUuid = CollectionUtils::computeCollectionUuid(child);
+  job.collectionName = child.name;
+  job.items = {source};
+  if (resume) {
+    Scraper::ScraperService::PendingState previous;
+    previous.hasState = true;
+    previous.mode = Scraper::ScraperService::Mode::Auto;
+    previous.queue = {job};
+    scraper.resumeFromState(previous);
+  } else {
+    QVERIFY(scraper.startScrape({job}, Scraper::ScraperService::Mode::Auto, {},
+                                /*writeMetadata=*/true));
+  }
+  QTRY_COMPARE(scraper.state(), Scraper::ScraperService::State::Idle);
+  QCOMPARE(scraper.summary().scraped, 1);
+  QCOMPARE(db.loadItemMetadata(job.collectionUuid, source).title, match.detail.title);
+  if (hasArtworkDirectory) {
+    QCOMPARE(scraper.summary().mediaWritten, 1);
+    const QString artworkPath = ArtworkUtils::findArtworkForFile(source, parent.artworkDirectory);
+    QCOMPARE(artworkPath, tmp.filePath(QStringLiteral("artwork/front/game.png")));
+    QFile output(artworkPath);
+    QVERIFY(output.open(QIODevice::ReadOnly));
+    QCOMPARE(output.readAll(), coverBytes);
+  } else {
+    QCOMPARE(scraper.summary().mediaWritten, 0);
+    QCOMPARE(scraper.summary().mediaWriteFailures, 1);
+    QVERIFY(scraper.summary()
+                .firstFailures.join(QLatin1Char('\n'))
+                .contains(QStringLiteral("Set an artwork directory")));
+  }
 }
 
 void TestBatchScrapeRunnerIntegration::cancelMidBatchAtHighConcurrencyDrainsCleanly() {

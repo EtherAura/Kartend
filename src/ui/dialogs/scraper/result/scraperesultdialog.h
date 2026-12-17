@@ -120,7 +120,8 @@ public:
     /// caller can persist metadata + write media bytes to disk. Mirrors
     /// the existing `Scraper::applyScrapedItem` call in
     /// interactionmanager_contextmenu's runScrape lambda.
-    std::function<void(int collectionIndex, const QString &filePath, const Result &result)>
+    std::function<Scraper::ApplyResult(int collectionIndex, const QString &filePath,
+                                       const QString &artworkDir, const Result &result)>
         applyResult;
   };
 

@@ -9962,6 +9962,19 @@ It can store the password in Kartend&apos;s settings file instead, where it is r
     </message>
 </context>
 <context>
+    <name>ScraperPersistence</name>
+    <message>
+        <location filename="../src/modules/data/scraper/core/scrapepersistence.cpp" line="+317"/>
+        <source>Set an artwork directory for this collection to save media.</source>
+        <translation>Set an artwork directory for this collection to save media.</translation>
+    </message>
+    <message>
+        <location line="+3"/>
+        <source>Cannot save media without an item name.</source>
+        <translation>Cannot save media without an item name.</translation>
+    </message>
+</context>
+<context>
     <name>ScraperProvidersDialog</name>
     <message>
         <location filename="../src/ui/dialogs/scraper/scraperprovidersdialog.cpp" line="+12"/>

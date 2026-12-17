@@ -8,6 +8,7 @@
 #include <optional>
 
 #include <QBuffer>
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -308,6 +309,18 @@ MediaWriteResult writeMediaFiles(const QString &artworkDirectory, const QString 
       result.writeFailures.append(reason);
     }
   };
+
+  if (!media.isEmpty() && (artworkDirectory.isEmpty() || baseName.isEmpty()) &&
+      !(cancelToken && cancelToken->load(std::memory_order_acquire))) {
+    result.mediaSkipped = static_cast<int>(media.size());
+    recordFailure(artworkDirectory.isEmpty()
+                      ? QCoreApplication::translate(
+                            "ScraperPersistence",
+                            "Set an artwork directory for this collection to save media.")
+                      : QCoreApplication::translate("ScraperPersistence",
+                                                    "Cannot save media without an item name."));
+    return result;
+  }
 
   if (!artworkDirectory.isEmpty() && !baseName.isEmpty()) {
     const QDir artRoot(artworkDirectory);
@@ -684,8 +697,10 @@ ApplyResult applyScrapedItem(IDatabaseManager *databaseManager, const QString &c
   ApplyResult result;
   result.mediaWritten = writes.mediaWritten;
   result.mediaSkipped = writes.mediaSkipped;
+  result.mediaUpToDate = static_cast<int>(writes.existingPaths.size());
   result.writtenPaths = writes.writtenPaths;
   result.firstFailures = writes.firstFailures;
+  result.writeFailures = writes.writeFailures;
   result.sidecarWritten = sidecarWritten;
   result.metadataSaved = saveScrapedMetadata(databaseManager, collectionUuid, sourcePath, scraped,
                                              writes.nonStandardArtwork);

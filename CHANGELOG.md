@@ -53,6 +53,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Steam import skips folders where it expects artwork files, so it can use available covers, logos, and backgrounds.
 - Fixed blank tiles at the end of a collection after launcher imports refreshed in the background.
 - Fixed an issue that could leave artwork missing from a newly created game tile after another tile was removed.
+- The Scraper saves item art to inherited artwork folders, reports missing destinations, and counts media saved during interactive scrapes.
 
 ## [0.0.29] - 2026-12-11
 

@@ -198,16 +198,15 @@ ScrapeResultDialog *ScraperController::prepareScraperDialog() {
   // long-lived service (so a resume on next launch can still build providers)
   // and hands it back for the dialog's copy.
   sctx.providerBuilder = bindServiceContext();
-  sctx.applyResult = [this, collections,
-                      generalSettings](int collectionIndex, const QString &filePath,
-                                       const ScrapeResultDialog::Result &result) {
-    if (!CollectionUtils::isValidIndex(collectionIndex, collections)) return;
+  sctx.applyResult = [this, collections, generalSettings](
+                         int collectionIndex, const QString &filePath, const QString &artworkDir,
+                         const ScrapeResultDialog::Result &result) -> Scraper::ApplyResult {
+    if (!CollectionUtils::isValidIndex(collectionIndex, collections)) return {};
     IDatabaseManager *innerDb = m_ctx.getDatabaseManager ? m_ctx.getDatabaseManager() : nullptr;
-    if (!innerDb || !generalSettings) return;
+    if (!innerDb || !generalSettings) return {};
     const CollectionConfig &cfg = (*collections)[collectionIndex];
     const QString expandedMediaDir = PathUtils::validateAndExpandPath(cfg.mediaDirectory, cfg.name);
     const QString uuid = CollectionUtils::computeCollectionUuid(cfg.name, expandedMediaDir);
-    const QString artworkDir = PathUtils::validateAndExpandPath(cfg.artworkDirectory, cfg.name);
     const QString baseName = QFileInfo(filePath).completeBaseName();
     QList<Scraper::PendingMediaWrite> writes;
     writes.reserve(result.downloads.size());
@@ -219,8 +218,8 @@ ScrapeResultDialog *ScraperController::prepareScraperDialog() {
     }
     const Scraper::RescrapeMode rescrapeMode =
         static_cast<Scraper::RescrapeMode>(generalSettings->scraper.options.rescrapeMode);
-    (void)Scraper::applyScrapedItem(innerDb, uuid, filePath, artworkDir, baseName, result.item,
-                                    writes, rescrapeMode);
+    return Scraper::applyScrapedItem(innerDb, uuid, filePath, artworkDir, baseName, result.item,
+                                     writes, rescrapeMode);
   };
   // Rebind dialog context + service through the dialog's single open-time
   // entry point. bindForOpen is idempotent — no connection it (transitively)

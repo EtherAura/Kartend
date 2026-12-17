@@ -91,6 +91,7 @@ public:
   int errorHttpStatus = 500;
   QList<Scraper::ScrapeCandidate> candidates;
   QHash<QString, Scraper::ScrapedItem> detailById;
+  QByteArray mediaBytes;
   mutable LookupCallback lastLookupCallback;
 
   QString id() const override { return QStringLiteral("scripted"); }
@@ -119,7 +120,7 @@ public:
   void fetchDetail(const Scraper::ScrapeCandidate &c, DetailCallback cb) override {
     cb(detailById.value(c.providerSpecificId));
   }
-  void fetchMediaBytes(const QUrl &, MediaCallback) override {}
+  void fetchMediaBytes(const QUrl &, MediaCallback cb) override { cb(mediaBytes); }
 
   // Entity-scrape seam (Kartend-ckepd.2): declare Platform support so an entity
   // job dispatches here, and drive fetchEntity independently of lookup(). Park
@@ -792,7 +793,8 @@ void TestScrapeResultDialogUnified::pickerNeededRendersCandidatesAndLiveMetadata
 void TestScrapeResultDialogUnified::interactiveApplyPersistsAdvancesAndStripsMetadata() {
   QTemporaryDir tmp;
   QVERIFY(tmp.isValid());
-  QList<CollectionConfig> collections = makeCollections(tmp.path());
+  QList<CollectionConfig> collections = makeShellHierarchy(tmp.path());
+  collections[1].artworkDirectory.clear();
   auto provider = std::make_shared<ScriptedProvider>();
   provider->lookupMode = ScriptedProvider::LookupMode::Candidates;
   provider->candidates = {
@@ -802,8 +804,17 @@ void TestScrapeResultDialogUnified::interactiveApplyPersistsAdvancesAndStripsMet
   detail.genre = QStringLiteral("RPG");
   detail.sourceProviderId = QStringLiteral("scripted");
   detail.customFields.insert(QStringLiteral("myextra"), QStringLiteral("42x"));
+  Scraper::MediaAsset cover;
+  cover.type = QStringLiteral("front");
+  cover.url = QUrl(QStringLiteral("https://example.test/front.png"));
+  detail.media = {cover};
+  provider->mediaBytes = QByteArray("interactive cover bytes");
   provider->detailById.insert(QStringLiteral("id-a"), detail);
 
+  SessionManager session;
+  ApplicationContext app;
+  app.managers.sessionManager = &session;
+  DatabaseManager db(&app);
   ScraperService service;
   ScraperService::Context sctx;
   sctx.collections = &collections;
@@ -815,6 +826,7 @@ void TestScrapeResultDialogUnified::interactiveApplyPersistsAdvancesAndStripsMet
   struct Applied {
     int index = -1;
     QString path;
+    QString artworkDir;
     ScrapeResultDialog::Result result;
   };
   QList<Applied> applied;
@@ -823,30 +835,37 @@ void TestScrapeResultDialogUnified::interactiveApplyPersistsAdvancesAndStripsMet
   ScrapeResultDialog::ScraperContext dctx;
   dctx.collections = &collections;
   dctx.providerBuilder = sctx.providerBuilder;
-  dctx.applyResult = [&applied](int index, const QString &path,
-                                const ScrapeResultDialog::Result &result) {
-    applied.append({index, path, result});
+  dctx.applyResult = [&applied, &db](int index, const QString &path, const QString &artworkDir,
+                                     const ScrapeResultDialog::Result &result) {
+    applied.append({index, path, artworkDir, result});
+    QList<Scraper::PendingMediaWrite> media;
+    for (const auto &download : result.downloads) media.append({download.asset, download.bytes});
+    return Scraper::applyScrapedItem(&db, QStringLiteral("interactive-test"), path, artworkDir,
+                                     QFileInfo(path).completeBaseName(), result.item, media);
   };
   dlg.setScraperContext(dctx);
   dlg.setScraperService(&service);
   dlg.startUnifiedScrape();
   QSignalSpy finishedSpy(&dlg, &ScrapeResultDialog::unifiedScrapeFinished);
 
-  service.startScrape(
-      {makeJob(1, collections[1].name, {QStringLiteral("/m/a1.bin"), QStringLiteral("/m/a2.bin")})},
-      ScraperService::Mode::Interactive, {}, /*writeMetadata=*/true);
+  auto job =
+      makeJob(1, collections[1].name, {QStringLiteral("/m/a1.bin"), QStringLiteral("/m/a2.bin")});
+  job.artworkDir.clear();
+  service.startScrape({job}, ScraperService::Mode::Interactive, {}, /*writeMetadata=*/true);
 
-  // Item 1: detail landed, Apply enabled. The detail carries no media and
-  // the setup filter matches nothing on it, so Apply skips the download
-  // dispatcher and hops straight into finishCurrentApply.
+  // Item 1: Apply downloads and saves the cover before advancing.
   auto *apply = widgetWithText<QPushButton>(dlg, QStringLiteral("Apply"));
   QVERIFY(apply);
   QVERIFY(apply->isEnabled());
   apply->click();
 
-  QCOMPARE(applied.size(), 1);
+  QTRY_COMPARE(applied.size(), 1);
   QCOMPARE(applied[0].index, 1); // service-reported owning collection index
   QCOMPARE(applied[0].path, QStringLiteral("/m/a1.bin"));
+  QCOMPARE(applied[0].artworkDir, expectedArtworkDir(collections[0]));
+  QFile savedCover(QDir(applied[0].artworkDir).filePath(QStringLiteral("front/a1.png")));
+  QVERIFY(savedCover.open(QIODevice::ReadOnly));
+  QCOMPARE(savedCover.readAll(), provider->mediaBytes);
   QCOMPARE(applied[0].result.item.title, QStringLiteral("Alpha Detail"));
   QCOMPARE(applied[0].result.item.customFields.value(QStringLiteral("myextra")),
            QStringLiteral("42x"));
@@ -863,7 +882,7 @@ void TestScrapeResultDialogUnified::interactiveApplyPersistsAdvancesAndStripsMet
   metadata->setChecked(false);
   apply->click();
 
-  QCOMPARE(applied.size(), 2);
+  QTRY_COMPARE(applied.size(), 2);
   QCOMPARE(applied[1].path, QStringLiteral("/m/a2.bin"));
   QVERIFY(applied[1].result.item.title.isEmpty());
   QVERIFY(applied[1].result.item.genre.isEmpty());
@@ -878,6 +897,7 @@ void TestScrapeResultDialogUnified::interactiveApplyPersistsAdvancesAndStripsMet
       qvariant_cast<Scraper::ScraperService::Summary>(finishedSpy.first().at(0));
   QCOMPARE(finishedSummary.scraped, 2);
   QCOMPARE(finishedSummary.errors, 0);
+  QCOMPARE(finishedSummary.mediaWritten, 2);
   auto *scrapeButton = widgetWithText<QPushButton>(dlg, QStringLiteral("Scrape"));
   QVERIFY(scrapeButton);
   QVERIFY(scrapeButton->isVisibleTo(&dlg));
