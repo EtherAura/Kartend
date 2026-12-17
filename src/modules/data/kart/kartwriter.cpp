@@ -511,7 +511,7 @@ ErrorUtils::Result<WriterParams> prepareFromCollection(const CollectionConfig &c
     if (!dir.exists()) return QString();
     for (const QString &ext : exts) {
       const QString cand = dir.filePath(baseName + "." + ext);
-      if (QFileInfo::exists(cand)) return cand;
+      if (QFileInfo(cand).isFile()) return cand;
     }
     return QString();
   };

@@ -71,6 +71,8 @@ private slots:
   void testWriterCancelMidStreamLeavesNoOutput();
   void testWriterFailureKeepsExistingOutput();
   void testPrepareFromCollectionScansDirs();
+  void testPrepareSiblingFilesRoundTrip_data();
+  void testPrepareSiblingFilesRoundTrip();
   void testExtractedPayloadIsNeverExecutable();
   // Kartend-fh3ab: hand-linked artwork (item_artwork rows) travels in the
   // bundle — the sibling scan alone cannot see files linked from outside
@@ -542,6 +544,110 @@ void TestKartWriter::testPrepareFromCollectionScansDirs() {
   QCOMPARE(it.manifestItem.artworkPath, QString("artwork/Sonic.png"));
   QCOMPARE(it.manifestItem.videoPath, QString("video/Sonic.mp4"));
   QCOMPARE(it.manifestItem.manualPath, QString("manual/Sonic.pdf"));
+}
+
+void TestKartWriter::testPrepareSiblingFilesRoundTrip_data() {
+  QTest::addColumn<QString>("firstMatch");
+  QTest::addColumn<bool>("hasFallback");
+  QTest::addColumn<bool>("selectFirst");
+
+  QTest::newRow("directory-with-fallback") << QString("directory") << true << false;
+  QTest::newRow("directory-only") << QString("directory") << false << false;
+  QTest::newRow("two-files-in-extension-order") << QString("file") << true << true;
+#ifdef Q_OS_UNIX
+  // QFile::link creates filesystem symlinks on Unix.
+  QTest::newRow("symlink-to-file") << QString("file-link") << true << true;
+  QTest::newRow("symlink-to-directory") << QString("directory-link") << true << false;
+  QTest::newRow("dangling-symlink") << QString("dangling-link") << true << false;
+#endif
+}
+
+void TestKartWriter::testPrepareSiblingFilesRoundTrip() {
+  QFETCH(QString, firstMatch);
+  QFETCH(bool, hasFallback);
+  QFETCH(bool, selectFirst);
+
+  QTemporaryDir root;
+  QVERIFY(root.isValid());
+  const QDir dir(root.path());
+  QVERIFY(dir.mkdir("media"));
+  QVERIFY(dir.mkdir("artwork"));
+  QVERIFY(dir.mkdir("video"));
+  QVERIFY(dir.mkdir("target-folder"));
+  writeFile(dir, "media/Sonic.bin", "rom-bytes");
+
+  struct Asset {
+    QString first;
+    QString fallback;
+    QByteArray bytes;
+    QString KartWriter::ItemSource::*source;
+    QString KartManifest::Item::*reference;
+  };
+  const Asset assets[] = {
+      {"artwork/Sonic.png", "artwork/Sonic.jpg", QByteArray(64, 'a'),
+       &KartWriter::ItemSource::artworkAbs, &KartManifest::Item::artworkPath},
+      {"video/Sonic.mp4", "video/Sonic.webm", QByteArray(128, 'v'),
+       &KartWriter::ItemSource::videoAbs, &KartManifest::Item::videoPath},
+  };
+  for (const auto &asset : assets) {
+    if (firstMatch == "directory") {
+      QVERIFY(dir.mkdir(asset.first));
+    } else if (firstMatch == "file") {
+      writeFile(dir, asset.first, asset.bytes);
+    } else {
+      QString target = dir.filePath("missing-target");
+      if (firstMatch == "file-link") {
+        target = writeFile(dir, asset.first + ".target", asset.bytes);
+      } else if (firstMatch == "directory-link") {
+        target = dir.filePath("target-folder");
+      }
+      const QString link = dir.filePath(asset.first);
+      QVERIFY(QFile::link(target, link));
+      QVERIFY(QFileInfo(link).isSymLink());
+    }
+    if (hasFallback) {
+      writeFile(dir, asset.fallback, selectFirst ? QByteArray("unused fallback") : asset.bytes);
+    }
+  }
+
+  CollectionConfig cfg;
+  cfg.name = "Genesis";
+  cfg.mediaDirectory = dir.filePath("media");
+  cfg.artworkDirectory = dir.filePath("artwork");
+  cfg.videoDirectory = dir.filePath("video");
+  cfg.extensions = {"bin"};
+
+  auto prepared = KartWriter::prepareFromCollection(cfg, "sibling-files", {}, nullptr);
+  QVERIFY2(prepared.isOk(), qPrintable(prepared.error().message));
+  QCOMPARE(prepared.value().items.size(), 1);
+  const auto &item = prepared.value().items.first();
+
+  const QString kartPath = dir.filePath("sibling-files.kart");
+  for (const auto &asset : assets) {
+    const QString expected = selectFirst ? asset.first : hasFallback ? asset.fallback : QString();
+    QCOMPARE(item.manifestItem.*asset.reference, expected);
+    QCOMPARE(item.*asset.source, expected.isEmpty() ? QString() : dir.filePath(expected));
+  }
+  KartWriter::Writer writer;
+  auto written = writer.writeKart(kartPath, prepared.value());
+  QVERIFY2(written.isOk(), qPrintable(written.error().message));
+
+  QTemporaryDir extractedDir;
+  QVERIFY(extractedDir.isValid());
+  KartReader::Extractor extractor;
+  auto extracted = extractor.extractTo(kartPath, extractedDir.path());
+  QVERIFY2(extracted.isOk(), qPrintable(extracted.error().message));
+  QCOMPARE(extracted.value().manifest.items.size(), 1);
+  const auto &extractedItem = extracted.value().manifest.items.first();
+  for (const auto &asset : assets) {
+    const QString &reference = extractedItem.*asset.reference;
+    QCOMPARE(reference, item.manifestItem.*asset.reference);
+    if (!reference.isEmpty()) {
+      QFile file(QDir(extractedDir.path()).filePath(reference));
+      QVERIFY2(file.open(QIODevice::ReadOnly), qPrintable(file.errorString()));
+      QCOMPARE(file.readAll(), asset.bytes);
+    }
+  }
 }
 
 // Security regression (Kartend-f8y08): a hostile .kart can name one of its own
