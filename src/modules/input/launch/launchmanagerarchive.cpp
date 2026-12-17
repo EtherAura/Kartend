@@ -420,9 +420,11 @@ auto LaunchManager::extractArchiveToTemp(const QString &archivePath, const QStri
     }
 
     // Advisory only: an old 7-Zip still extracts (the scan above already
-    // refused link entries); the log tells the user to upgrade it.
+    // refused link entries); the log tells the user to upgrade it, once per
+    // process per 7z executable rather than on every extraction.
     if (extractor == "7z") {
-      if (const QString warning = ArchiveSafety::outdatedSevenZipWarning(); !warning.isEmpty()) {
+      if (const QString warning = ArchiveSafety::outdatedSevenZipWarningOnce();
+          !warning.isEmpty()) {
         qCWarning(lcLaunchManager).noquote() << warning;
       }
     }

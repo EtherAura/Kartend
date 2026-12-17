@@ -342,8 +342,9 @@ ErrorUtils::Result<QStringList> extractDatsTo(const QString &zipPath, const QStr
 
   QStringList args;
   if (tool == QLatin1String("7z")) {
-    if (const QString warning = ArchiveSafety::outdatedSevenZipWarning(); !warning.isEmpty()) {
-      qWarning("NoIntroDownload: %s", qPrintable(warning)); // advisory; still extracts
+    if (const QString warning = ArchiveSafety::outdatedSevenZipWarningOnce(); !warning.isEmpty()) {
+      // advisory, logged once per process per 7z; still extracts
+      qWarning("NoIntroDownload: %s", qPrintable(warning));
     }
     args << QStringLiteral("x") << QStringLiteral("-y") << abs;
   } else { // bsdtar

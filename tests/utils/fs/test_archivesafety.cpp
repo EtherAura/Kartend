@@ -3,8 +3,11 @@
 // the write-through-symlink zip-slip class lands its payload outside the
 // extraction root, where the post-extraction NoSymLinks walks never look.
 
+#include <atomic>
 #include <filesystem>
+#include <thread>
 #include <utility>
+#include <vector>
 
 #include <QDir>
 #include <QFile>
@@ -50,8 +53,14 @@ private slots:
   void sevenZipPredatesSymlinkHardening_data();
   void sevenZipPredatesSymlinkHardening();
   void sevenZipVersionToStringPadsMinor();
+  void claimSevenZipWarningIsTrueOnlyOncePerKey();
+  void claimSevenZipWarningConcurrentFirstClaimsYieldOneWinner();
+  void outdatedSevenZipWarningOnceWarnsOncePerExecutable();
+  void outdatedSevenZipWarningOnceSilentForCurrentSevenZip();
 
 private:
+  // Writes an executable "7z" stub into `dir` that prints `banner`.
+  static bool writeSevenZipStub(const QString &dir, const QString &banner);
   // Builds a tar at `tarPath` from the contents of `srcDir` using bsdtar.
   // Returns false when bsdtar is unavailable (caller skips).
   static bool makeTar(const QString &tarPath, const QString &srcDir);
@@ -779,6 +788,124 @@ void TestArchiveSafety::sevenZipVersionToStringPadsMinor() {
   QCOMPARE((ArchiveSafety::SevenZipVersion{24, 9}.toString()), QStringLiteral("24.09"));
   QCOMPARE(ArchiveSafety::kSevenZipSymlinkHardeningVersion.toString(), QStringLiteral("25.01"));
   QVERIFY(ArchiveSafety::SevenZipVersion{}.toString().isEmpty());
+}
+
+void TestArchiveSafety::claimSevenZipWarningIsTrueOnlyOncePerKey() {
+  // Keys are unique to this slot: the latch is process-wide.
+  const QString key = QStringLiteral("/test/claim-once/bin/7z");
+  QVERIFY(ArchiveSafety::claimSevenZipWarning(key));
+  QVERIFY(!ArchiveSafety::claimSevenZipWarning(key));
+  QVERIFY(!ArchiveSafety::claimSevenZipWarning(key));
+
+  // A different key, including one that merely contains the first, or one
+  // with a trailing newline, is its own claim.
+  QVERIFY(ArchiveSafety::claimSevenZipWarning(QStringLiteral("/test/claim-once/bin/7zz")));
+  QVERIFY(ArchiveSafety::claimSevenZipWarning(QStringLiteral("/test/claim-once/usr/bin/7z")));
+  QVERIFY(ArchiveSafety::claimSevenZipWarning(key + QLatin1Char('\n')));
+  QVERIFY(!ArchiveSafety::claimSevenZipWarning(key));
+
+  // The empty key behaves like any other key.
+  QVERIFY(ArchiveSafety::claimSevenZipWarning(QString()));
+  QVERIFY(!ArchiveSafety::claimSevenZipWarning(QString()));
+}
+
+void TestArchiveSafety::claimSevenZipWarningConcurrentFirstClaimsYieldOneWinner() {
+  constexpr int kThreads = 16;
+  const QString key = QStringLiteral("/test/claim-concurrent/bin/7z");
+  std::atomic<int> winners{0};
+  std::atomic<bool> go{false};
+  std::vector<std::thread> threads;
+  threads.reserve(kThreads);
+  for (int i = 0; i < kThreads; ++i) {
+    threads.emplace_back([&] {
+      while (!go.load()) std::this_thread::yield();
+      if (ArchiveSafety::claimSevenZipWarning(key)) ++winners;
+    });
+  }
+  go.store(true);
+  for (std::thread &t : threads) t.join();
+  QCOMPARE(winners.load(), 1);
+}
+
+bool TestArchiveSafety::writeSevenZipStub(const QString &dir, const QString &banner) {
+  QFile stub(QDir(dir).filePath(QStringLiteral("7z")));
+  if (!stub.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+  const QByteArray script = "#!/bin/sh\nprintf '%s\\n' '" + banner.toUtf8() +
+                            "'\nprintf 'Usage: 7z <command> ...\\n'\nexit 0\n";
+  if (stub.write(script) != script.size()) return false;
+  stub.close();
+  return stub.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner |
+                             QFileDevice::ExeOwner);
+}
+
+void TestArchiveSafety::outdatedSevenZipWarningOnceWarnsOncePerExecutable() {
+  KARTEND_SKIP_QPROCESS_UNDER_TSAN();
+#ifdef Q_OS_WIN
+  QSKIP("The 7z stub is a POSIX shell script");
+#else
+  QTemporaryDir first;
+  QTemporaryDir second;
+  QVERIFY(first.isValid() && second.isValid());
+  const QString oldBanner =
+      QStringLiteral("7-Zip 24.09 (x64) : Copyright (c) 1999-2024 Igor Pavlov");
+  QVERIFY(writeSevenZipStub(first.path(), oldBanner));
+  QVERIFY(writeSevenZipStub(second.path(), oldBanner));
+
+  const QByteArray savedPath = qgetenv("PATH");
+  const auto restorePath = qScopeGuard([&] { qputenv("PATH", savedPath); });
+
+  qputenv("PATH", QFile::encodeName(first.path()));
+  const QString expected = ArchiveSafety::outdatedSevenZipWarning();
+  QVERIFY(expected.contains(QStringLiteral("24.09")));
+  // The plain variant keeps warning on every call (unchanged behaviour)...
+  QCOMPARE(ArchiveSafety::outdatedSevenZipWarning(), expected);
+  // ...the once-variant returns the identical text on its first call only.
+  QCOMPARE(ArchiveSafety::outdatedSevenZipWarningOnce(), expected);
+  QVERIFY(ArchiveSafety::outdatedSevenZipWarningOnce().isEmpty());
+  QVERIFY(ArchiveSafety::outdatedSevenZipWarningOnce().isEmpty());
+  QCOMPARE(ArchiveSafety::outdatedSevenZipWarning(), expected);
+
+  // A different 7z executable is warned about once in its own right.
+  qputenv("PATH", QFile::encodeName(second.path()));
+  QCOMPARE(ArchiveSafety::outdatedSevenZipWarningOnce(), expected);
+  QVERIFY(ArchiveSafety::outdatedSevenZipWarningOnce().isEmpty());
+
+  // Back to the first: still claimed.
+  qputenv("PATH", QFile::encodeName(first.path()));
+  QVERIFY(ArchiveSafety::outdatedSevenZipWarningOnce().isEmpty());
+
+  // No 7z on PATH at all: nothing to warn about.
+  QTemporaryDir empty;
+  QVERIFY(empty.isValid());
+  qputenv("PATH", QFile::encodeName(empty.path()));
+  QVERIFY(ArchiveSafety::outdatedSevenZipWarningOnce().isEmpty());
+#endif
+}
+
+void TestArchiveSafety::outdatedSevenZipWarningOnceSilentForCurrentSevenZip() {
+  KARTEND_SKIP_QPROCESS_UNDER_TSAN();
+#ifdef Q_OS_WIN
+  QSKIP("The 7z stub is a POSIX shell script");
+#else
+  // A current 7z, or one whose banner is unrecognised, never warns and never
+  // uses up the claim: the latch is only taken when there is text to log.
+  QTemporaryDir current;
+  QTemporaryDir garbage;
+  QVERIFY(current.isValid() && garbage.isValid());
+  QVERIFY(writeSevenZipStub(current.path(), QStringLiteral("7-Zip (z) 25.01 (x64) : Copyright")));
+  QVERIFY(writeSevenZipStub(garbage.path(), QStringLiteral("not a seven-zip banner")));
+
+  const QByteArray savedPath = qgetenv("PATH");
+  const auto restorePath = qScopeGuard([&] { qputenv("PATH", savedPath); });
+  for (const QString &dir : {current.path(), garbage.path()}) {
+    qputenv("PATH", QFile::encodeName(dir));
+    QVERIFY(ArchiveSafety::outdatedSevenZipWarning().isEmpty());
+    QVERIFY(ArchiveSafety::outdatedSevenZipWarningOnce().isEmpty());
+    const QString exe = QStandardPaths::findExecutable(QStringLiteral("7z"));
+    QVERIFY(exe.startsWith(dir));
+    QVERIFY2(ArchiveSafety::claimSevenZipWarning(exe), qPrintable(exe));
+  }
+#endif
 }
 
 QTEST_MAIN(TestArchiveSafety)
