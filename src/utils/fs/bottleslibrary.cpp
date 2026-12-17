@@ -293,13 +293,20 @@ auto parseConfig(const QString &configPath) -> Bottle {
 }
 
 auto defaultDataDir() -> QString {
-  const QString dataHome =
-      QProcessEnvironment::systemEnvironment().value(QStringLiteral("XDG_DATA_HOME"));
+  const QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+  const QString dataHome = environment.value(QStringLiteral("XDG_DATA_HOME"));
+  QString home = QDir::homePath();
+#ifdef Q_OS_WIN
+  // Use the process profile so a redirected USERPROFILE also applies to Bottles discovery.
+  const QString profile = environment.value(QStringLiteral("USERPROFILE"));
+  if (QDir::isAbsolutePath(profile)) {
+    home = QDir::cleanPath(profile);
+  }
+#endif
   const QStringList candidates = {
-      (QDir::isAbsolutePath(dataHome) ? dataHome
-                                      : QDir::homePath() + QStringLiteral("/.local/share")) +
+      (QDir::isAbsolutePath(dataHome) ? dataHome : home + QStringLiteral("/.local/share")) +
           QStringLiteral("/bottles"),
-      QDir::homePath() + QStringLiteral("/.var/app/com.usebottles.bottles/data/bottles"),
+      home + QStringLiteral("/.var/app/com.usebottles.bottles/data/bottles"),
   };
   for (const QString &dir : candidates) {
     if (QFileInfo(dir + QStringLiteral("/bottles")).isDir()) {

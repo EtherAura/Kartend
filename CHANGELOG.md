@@ -53,6 +53,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   overwriting the destination with an empty playlist.
 - Bottles discovery uses the home data folder when `XDG_DATA_HOME` is relative and can find
   Flatpak bottles when a file occupies the native bottles folder path.
+- On Windows, Bottles discovery follows the process's `USERPROFILE` for home-folder lookups.
 - Steam libraries listed after a very deeply nested section are now detected.
 - Installed Steam games whose titles are in square brackets now appear in Installed import.
 - Steam import skips folders where it expects artwork files, so it can use available covers, logos, and backgrounds.
