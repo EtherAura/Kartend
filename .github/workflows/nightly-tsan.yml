@@ -261,15 +261,12 @@ jobs:
       - name: Cache ccache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          # Cache-key policy, and the accepted staleness that comes with
-          # it, are documented once at the ccache step in build.yml
-          # (Kartend-pcc65). Do not chase the hit rate here without
-          # reading that first.
+          # Only share portable objects. Older caches contain -march=native
+          # objects and precompiled headers from different runner CPUs.
           path: ~/.cache/ccache
-          key: ${{ runner.os }}-ccache-bench-${{ hashFiles('CMakeLists.txt', '**/*.cmake') }}
+          key: ${{ runner.os }}-ccache-bench-portable-${{ hashFiles('CMakeLists.txt', '**/*.cmake') }}
           restore-keys: |
-            ${{ runner.os }}-ccache-bench-
-            ${{ runner.os }}-ccache-
+            ${{ runner.os }}-ccache-bench-portable-
 
       - name: Configure ccache
         run: |
@@ -286,8 +283,19 @@ jobs:
           cmake -G Ninja ../.. \
             -DCMAKE_BUILD_TYPE=Release \
             -DKARTEND_BUILD_TESTS=ON \
+            -DKARTEND_PORTABLE_RELEASE=ON \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+      - name: Check benchmark CPU portability
+        working-directory: build/bench
+        run: |
+          test -r compile_commands.json
+          test -s compile_commands.json
+          if grep -Eq -- '-m(arch|cpu)=native' compile_commands.json; then
+            echo "::error::Benchmark builds must be portable across runner CPUs"
+            exit 1
+          fi
 
       - name: Build benchmark targets
         # Derive the target list from the add_executable(bench_*) entries under
@@ -311,22 +319,18 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: |
           cd build/bench
-          ctest -L benchmark --output-on-failure
+          ctest -L benchmark --no-tests=error --output-on-failure
 
-      # Rolling baseline for night-over-night diffing (below). The primary key
-      # is unique per run so every night SAVES a fresh table; restore-keys'
-      # prefix match then restores the most recent previous night. Keyed
-      # per-branch so a manual workflow_dispatch from a topic branch doesn't
-      # poison main's baseline (restore still falls through to any branch's
-      # table rather than starting blind).
+      # Compare portable timings only. A unique key saves each run's table.
+      # Prefer the latest result on this branch, then another portable run.
       - name: Restore previous benchmark baseline
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: bench-baseline
-          key: ${{ runner.os }}-bench-baseline-${{ github.ref_name }}-${{ github.run_id }}
+          key: ${{ runner.os }}-bench-portable-baseline-${{ github.ref_name }}-${{ github.run_id }}
           restore-keys: |
-            ${{ runner.os }}-bench-baseline-${{ github.ref_name }}-
-            ${{ runner.os }}-bench-baseline-
+            ${{ runner.os }}-bench-portable-baseline-${{ github.ref_name }}-
+            ${{ runner.os }}-bench-portable-baseline-
 
       - name: Compare against previous baseline
         # Day-over-day regression visibility (the summary table below shows
@@ -382,7 +386,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: bench-baseline
-          key: ${{ runner.os }}-bench-baseline-${{ github.ref_name }}-${{ github.run_id }}
+          key: ${{ runner.os }}-bench-portable-baseline-${{ github.ref_name }}-${{ github.run_id }}
 
       - name: Publish results to step summary
         # QBENCHMARK emits two-line "RESULT : <suite::slot>:" + walltime
