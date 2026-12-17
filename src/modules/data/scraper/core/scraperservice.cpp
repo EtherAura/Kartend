@@ -1,7 +1,9 @@
 #include "scraperservice.h"
 
 #include "applicationcontext.h"
+#include "collection/hierarchyhelpers.h"
 #include "collection/typehelpers.h"
+#include "collection/validationhelpers.h"
 #include "httpclient.h"
 #include "idatabasemanager.h"
 #include "isettingsmanager.h"
@@ -116,6 +118,7 @@ bool ScraperService::startScrape(const QList<CollectionJob> &jobs, Mode mode,
   // still draining under it must not suppress this run's writes.
   m_entityWriteCancel = std::make_shared<std::atomic<bool>>(false);
   m_queue = jobs;
+  resolveMissingItemArtworkDirectories();
   m_queueCursor = 0;
   m_mode = mode;
   m_mediaFilter = mediaFilter;
@@ -152,6 +155,20 @@ bool ScraperService::startScrape(const QList<CollectionJob> &jobs, Mode mode,
   persistState();
   pump();
   return true;
+}
+
+void ScraperService::resolveMissingItemArtworkDirectories() {
+  if (!m_ctx.collections) return;
+  const auto &collections = *m_ctx.collections;
+  for (auto &job : m_queue) {
+    if (job.isEntityJob() || !job.artworkDir.isEmpty() ||
+        !CollectionUtils::isValidIndex(job.collectionIndex, collections)) {
+      continue;
+    }
+    job.artworkDir = PathUtils::validateAndExpandPath(
+        CollectionUtils::resolveArtworkDirectory(job.collectionIndex, collections),
+        collections.at(job.collectionIndex).name);
+  }
 }
 
 int ScraperService::preFilterInteractiveQueue() {
@@ -244,6 +261,7 @@ void ScraperService::resumeFromState(const PendingState &state) {
           CollectionUtils::indexForUuid(*m_ctx.collections, failed.collectionUuid);
     }
   }
+  resolveMissingItemArtworkDirectories();
   m_totalItemsAtStart = countQueueRemaining() + m_summary.processedItems();
   m_itemsCompleted = m_summary.processedItems();
   m_startedAtMs =
@@ -343,7 +361,7 @@ void ScraperService::resumePaused() {
   startInteractiveItem();
 }
 
-void ScraperService::applyPick(const Scraper::ScrapedItem &item) {
+void ScraperService::applyPick(const Scraper::ScrapedItem &item, const ApplyResult &result) {
   if (m_state != State::RunningInteractive) return;
   if (m_queueCursor >= m_queue.size()) return;
   auto &job = m_queue[m_queueCursor];
@@ -351,6 +369,15 @@ void ScraperService::applyPick(const Scraper::ScrapedItem &item) {
   // The dialog has already persisted via its applyResult callback by
   // the time it calls us; we only book-keep here.
   ++m_summary.scraped;
+  m_summary.mediaWritten += result.mediaWritten;
+  m_summary.mediaUpToDate += result.mediaUpToDate;
+  m_summary.mediaFetchFailures += static_cast<int>(item.mediaFetchFailedThisRun.size());
+  m_summary.mediaWriteFailures += static_cast<int>(result.writeFailures.size());
+  for (const QString &failure : result.writeFailures) {
+    if (m_summary.firstFailures.size() >= kMaxReportedFailures) break;
+    m_summary.firstFailures.append(
+        QStringLiteral("%1: %2").arg(QFileInfo(job.items.first()).fileName(), failure));
+  }
   ++m_itemsCompleted;
   m_lastScrapedItem = item;
   job.items.removeFirst();
@@ -358,10 +385,8 @@ void ScraperService::applyPick(const Scraper::ScrapedItem &item) {
     ++m_queueCursor;
   }
   schedulePersist();
-  // Fire a synthetic itemCompleted so the Live view's metadata panel
-  // updates. Media paths are unknown to the service in interactive
-  // mode (the dialog's apply path writes them); leave the list empty.
-  emit itemCompleted(m_itemsCompleted, m_totalItemsAtStart, item, QStringList{});
+  appendRecentMedia(result.writtenPaths);
+  emit itemCompleted(m_itemsCompleted, m_totalItemsAtStart, item, result.writtenPaths);
   pump();
 }
 

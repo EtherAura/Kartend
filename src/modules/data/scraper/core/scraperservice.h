@@ -243,7 +243,7 @@ public:
   /// Apply on the current item's picker. `applied` is the
   /// post-download result (already persisted to disk by the dialog
   /// layer — same path the auto-mode runner uses internally).
-  void applyPick(const Scraper::ScrapedItem &item);
+  void applyPick(const Scraper::ScrapedItem &item, const ApplyResult &result);
 
   /// Interactive-mode skip. UI calls this when the user dismisses
   /// the picker without applying (e.g. clicks Cancel on the picker
@@ -274,6 +274,10 @@ public:
   [[nodiscard]] int currentCollectionIndex() const {
     if (m_queueCursor < 0 || m_queueCursor >= m_queue.size()) return -1;
     return m_queue[m_queueCursor].collectionIndex;
+  }
+  [[nodiscard]] QString currentArtworkDirectory() const {
+    if (m_queueCursor < 0 || m_queueCursor >= m_queue.size()) return {};
+    return m_queue[m_queueCursor].artworkDir;
   }
   /// Recent on-disk media file paths the persistence layer wrote for
   /// the last few completed items. Bounded to ~kRecentMediaCapacity
@@ -336,6 +340,8 @@ private:
   void startNextCollection();
   void startAutoCollection();
   void startInteractiveItem();
+  /// Backfill omitted artwork destinations before the queue is filtered or run.
+  void resolveMissingItemArtworkDirectories();
   /// Kartend-resxp: the Skip / FillMissing already-scraped pre-filter for an
   /// interactive run. Auto mode gets this inside BatchScrapeRunner::start();
   /// the interactive picker used to walk every queued item regardless, so a

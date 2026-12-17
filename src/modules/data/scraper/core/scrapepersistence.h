@@ -41,6 +41,7 @@ using NonStandardArtworkList = QList<QPair<QString, QString>>;
 struct ApplyResult {
   int mediaWritten = 0;
   int mediaSkipped = 0;
+  int mediaUpToDate = 0;
   bool metadataSaved = false;
   /// Whether the on-disk JSON sidecar (re-scrape detection + portable metadata)
   /// was written. False on a QSaveFile open/write/commit failure; independent of
@@ -50,6 +51,8 @@ struct ApplyResult {
   /// for the caller's summary message. Capped to keep the summary
   /// readable.
   QStringList firstFailures;
+  /// Actual write failures, excluding deliberate re-scrape policy skips.
+  QStringList writeFailures;
   /// Absolute paths the apply step wrote to disk. Mirrors the order
   /// of the input PendingMediaWrite list (skipped writes don't add
   /// entries). The Scraper UI uses these for the Live view's recent-

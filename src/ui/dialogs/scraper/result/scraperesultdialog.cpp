@@ -214,8 +214,8 @@ ScrapeResultDialog::DispatchContext ScrapeResultDialog::liveDispatchContext() co
   const auto artworkRootOf = [](const CollectionConfig &c) {
     return PathUtils::validateAndExpandPath(c.artworkDirectory, c.name);
   };
-  if (activeIndex >= 0 && activeIndex < collections->size()) {
-    out.artworkDir = artworkRootOf(collections->at(activeIndex));
+  if (m_service) {
+    out.artworkDir = m_service->currentArtworkDirectory();
     if (!out.artworkDir.isEmpty()) out.sharedSearchPaths.append(out.artworkDir);
   }
   for (int i = 0; i < collections->size(); ++i) {
