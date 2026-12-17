@@ -918,25 +918,32 @@ void TestKartReader::testExtractToRejectsUnknownCompression() {
 }
 
 void TestKartReader::testCountEntriesRejectsOutOfRangeHeaderFields_data() {
-  // pathLen < 0 keeps the entry's real path_len; payloadSize == 0 keeps its
-  // real payload_size.
+  // A negative pathLen or a zero size leaves that header field unchanged.
   QTest::addColumn<int>("pathLen");
+  QTest::addColumn<qulonglong>("origSize");
   QTest::addColumn<qulonglong>("payloadSize");
   QTest::addColumn<QString>("message");
 
   const QString pathMsg = QStringLiteral("Entry path length out of range");
   const QString sizeMsg = QStringLiteral("Entry size out of range");
-  QTest::newRow("path-len-zero") << 0 << qulonglong{0} << pathMsg;
-  QTest::newRow("path-len-above-cap") << KartFormat::MAX_PATH_LEN + 1 << qulonglong{0} << pathMsg;
+  QTest::newRow("path-len-zero") << 0 << qulonglong{0} << qulonglong{0} << pathMsg;
+  QTest::newRow("path-len-above-cap")
+      << KartFormat::MAX_PATH_LEN + 1 << qulonglong{0} << qulonglong{0} << pathMsg;
   QTest::newRow("path-len-u16-max")
-      << int{std::numeric_limits<quint16>::max()} << qulonglong{0} << pathMsg;
-  QTest::newRow("payload-above-cap") << -1 << qulonglong{KartFormat::MAX_ENTRY_SIZE + 1} << sizeMsg;
+      << int{std::numeric_limits<quint16>::max()} << qulonglong{0} << qulonglong{0} << pathMsg;
+  QTest::newRow("payload-above-cap")
+      << -1 << qulonglong{0} << qulonglong{KartFormat::MAX_ENTRY_SIZE + 1} << sizeMsg;
   QTest::newRow("payload-u64-max")
-      << -1 << qulonglong{std::numeric_limits<quint64>::max()} << sizeMsg;
+      << -1 << qulonglong{0} << qulonglong{std::numeric_limits<quint64>::max()} << sizeMsg;
+  QTest::newRow("original-above-cap")
+      << -1 << qulonglong{KartFormat::MAX_ENTRY_SIZE + 1} << qulonglong{0} << sizeMsg;
+  QTest::newRow("original-u64-max")
+      << -1 << qulonglong{std::numeric_limits<quint64>::max()} << qulonglong{0} << sizeMsg;
 }
 
 void TestKartReader::testCountEntriesRejectsOutOfRangeHeaderFields() {
   QFETCH(int, pathLen);
+  QFETCH(qulonglong, origSize);
   QFETCH(qulonglong, payloadSize);
   QFETCH(QString, message);
 
@@ -945,6 +952,9 @@ void TestKartReader::testCountEntriesRejectsOutOfRangeHeaderFields() {
                                 KartFormat::Compression_None);
   if (pathLen >= 0) {
     patchU16LE(entry, 2, static_cast<quint16>(pathLen));
+  }
+  if (origSize != 0) {
+    patchU64LE(entry, 4 + relPath.toUtf8().size(), origSize);
   }
   if (payloadSize != 0) {
     patchU64LE(entry, 12 + relPath.toUtf8().size(), payloadSize);
