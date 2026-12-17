@@ -340,7 +340,6 @@ private:
   // tune them without leaving the scrape window (Kartend-1hose). Changes persist
   // straight back into ScraperOptions via SettingsManager. Named m_setup* to keep
   // them distinct from the per-game m_rescrapeMode short-circuit context below.
-  QWidget *m_setupOptionsContainer = nullptr; // wraps all rows; hidden during a run
   class QComboBox *m_setupRescrapeCombo = nullptr;
   class QComboBox *m_setupRegionCombo = nullptr;
   class QSpinBox *m_setupRefreshWindowSpin = nullptr;
@@ -386,13 +385,9 @@ private:
   /// cells, and the typed-chip boundary index moved onto
   /// ScrapeResultDialogUnified, which owns every read and write.
   QWidget *m_liveExtrasContainer = nullptr;
-  QGroupBox *m_liveThumbsGroup = nullptr;
+  QWidget *m_liveResultsScroll = nullptr;
   QListWidget *m_liveThumbsStrip = nullptr;
   QPushButton *m_closeButton = nullptr;
-  /// Setup-only widgets hidden while a scrape is in flight so the
-  /// Live view (metadata + thumbnails + progress) gets the full
-  /// vertical space.
-  QWidget *m_unifiedSplitterContainer = nullptr;
   /// Vertical splitter wrapping the whole setup view — the collection/items
   /// panel on top, the "What to scrape" + mode + scrape-options controls below —
   /// so the tree/list gets the lion's share by default and the user can drag the

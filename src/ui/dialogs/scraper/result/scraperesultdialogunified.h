@@ -158,7 +158,7 @@ private:
   // inline — pure structural extraction, no behavior change.
   //
   // Collection tree (left) + items list (right), wrapped in the splitter that
-  // is tracked as m_dlg->m_unifiedSplitterContainer.
+  // occupies the top pane of the setup splitter.
   [[nodiscard]] QWidget *buildCollectionAndItemsPanel();
   // Media-type checkbox group (m_dlg->m_mediaTypesGroup, via
   // MediaTypeCheckboxBuilder) and the Auto / Interactive mode-radio row
@@ -167,19 +167,19 @@ private:
   void buildMediaTypesGroup(QGroupBox *&mediaTypesGroup, QWidget *&modeRowContainer);
   // Setup-panel duplicates of the Settings → Scraper options (rescrape mode,
   // fallback region, refresh window, item concurrency, speed preset) so the user
-  // can tune them without opening Settings (Kartend-1hose). The group is tracked
-  // as m_dlg->m_setupOptionsContainer; load populates from the live ScraperOptions,
+  // can tune them without opening Settings (Kartend-1hose). Load populates
+  // from the live ScraperOptions,
   // persist writes changes straight back via SettingsManager.
   [[nodiscard]] QWidget *buildScrapeOptionsGroup();
   void loadScrapeOptionsFromSettings();
   void persistScrapeOptions();
-  // The "Currently scraping" live-metadata group (m_dlg->m_liveMetadataGroup):
+  // The "Latest result" metadata group (m_dlg->m_liveMetadataGroup):
   // interactive candidate row, title/description, and the typed-field chip
-  // flow. Hidden on return (shown only while a scrape is live).
+  // flow. The group is placed in the live results scroll area.
   [[nodiscard]] QGroupBox *buildLiveMetadataPanel();
-  // Recent-media thumbnail filmstrip (m_dlg->m_liveThumbsGroup) plus the
+  // Recent-media thumbnail filmstrip plus the
   // progress bar + current / timing / counts / quota status labels. Returned
-  // via out-params; all are added to the root in order and start hidden.
+  // via out-params; the status widgets sit below the live results scroll area.
   void buildProgressLabels(QGroupBox *&thumbsGroup, QWidget *&currentLabel, QWidget *&progressBar,
                            QWidget *&timingLabel, QWidget *&countsLabel, QWidget *&quotaLabel);
 

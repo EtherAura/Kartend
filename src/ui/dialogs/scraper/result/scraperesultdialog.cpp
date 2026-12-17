@@ -46,6 +46,7 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QRadioButton>
+#include <QScreen>
 #include <QSet>
 #include <QShowEvent>
 #include <QSplitter>
@@ -84,15 +85,14 @@ ScrapeResultDialog::ScrapeResultDialog(MetadataLookupProvider *provider,
       m_marqueeTicker(std::make_unique<ValueMarqueeTicker>(this)) {
   setWindowTitle(tr("Scraper"));
   setModal(true);
-  resize(UIConstants::ScrapeResultDialog::DEFAULT_WIDTH,
-         UIConstants::ScrapeResultDialog::DEFAULT_HEIGHT);
-  // Hard floor so the dialog stays usable on low-res screens, but
-  // well below the preferred size so the user can shrink the window
-  // and the FlowLayout-based metadata chips wrap accordingly. The
-  // user can still drag-resize larger; we just clamp the lower edge.
-  setMinimumSize(UIConstants::ScrapeResultDialog::MIN_WIDTH,
-                 UIConstants::ScrapeResultDialog::MIN_HEIGHT);
   buildUi();
+  QSize initialSize(UIConstants::ScrapeResultDialog::DEFAULT_WIDTH,
+                    UIConstants::ScrapeResultDialog::DEFAULT_HEIGHT);
+  if (const auto *display = parent ? parent->screen() : screen()) {
+    initialSize = initialSize.boundedTo(display->availableGeometry().size() *
+                                        UIConstants::ScrapeResultDialog::WORK_AREA_FRACTION);
+  }
+  resize(initialSize);
 
   // Hand the candidate list + cache + fetch driver to the view. This
   // populates m_candidateList, hides it on single-result responses, and

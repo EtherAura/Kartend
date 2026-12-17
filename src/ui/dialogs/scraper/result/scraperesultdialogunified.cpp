@@ -42,6 +42,7 @@
 #include <QFileInfo>
 #include <QFont>
 #include <QFormLayout>
+#include <QFrame>
 #include <QFutureWatcher>
 #include <QGridLayout>
 #include <QGroupBox>
@@ -59,6 +60,7 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QRadioButton>
+#include <QScrollArea>
 #include <QSet>
 #include <QShowEvent>
 #include <QSpinBox>
@@ -161,8 +163,7 @@ void ScrapeResultDialogUnified::buildUnifiedPanel() {
   // ── Setup view: a vertical splitter so the collection/items panel gets the
   //    majority of the height and the user can drag the divider for even more
   //    room (Kartend-1hose). Tree/list on top; the "What to scrape" + mode +
-  //    scrape-options controls sit below inside a scroll area so they never crowd
-  //    out the list and gracefully scroll when the window is short.
+  //    scrape-options controls scroll independently when the window is short.
   auto *setupSplit = new QSplitter(Qt::Vertical, m_dlg->m_unifiedPage);
   m_dlg->m_setupVerticalSplitter = setupSplit;
   setupSplit->setChildrenCollapsible(false);
@@ -171,7 +172,11 @@ void ScrapeResultDialogUnified::buildUnifiedPanel() {
   QGroupBox *mediaTypesGroup = nullptr;
   QWidget *modeRowContainer = nullptr;
   buildMediaTypesGroup(mediaTypesGroup, modeRowContainer);
-  auto *controls = new QWidget(setupSplit);
+  auto *setupScroll = new QScrollArea(setupSplit);
+  setupScroll->setObjectName(QStringLiteral("scrapeSetupScroll"));
+  setupScroll->setFrameShape(QFrame::NoFrame);
+  setupScroll->setWidgetResizable(true);
+  auto *controls = new QWidget;
   auto *controlsCol = new QVBoxLayout(controls);
   controlsCol->setContentsMargins(0, 0, 0, 0);
   controlsCol->setSpacing(UIConstants::ScrapeResultDialog::ROOT_LAYOUT_SPACING);
@@ -189,19 +194,22 @@ void ScrapeResultDialogUnified::buildUnifiedPanel() {
   controlsCol->addWidget(m_dlg->m_infoOnlyCheck);
   controlsCol->addWidget(modeRowContainer);
   controlsCol->addWidget(buildScrapeOptionsGroup());
-  // No scroll area: the default window size (below) is tall enough to show every
-  // control, and a scrollbar here would shift the 3-column media grid and
-  // misalign it. The controls keep their full height; extra vertical space goes
-  // to the tree/list, which the user can grow further by dragging the divider.
-  setupSplit->addWidget(controls);
+  setupScroll->setWidget(controls);
+  setupSplit->addWidget(setupScroll);
   setupSplit->setStretchFactor(0, 1);
   setupSplit->setStretchFactor(1, 0);
   root->addWidget(setupSplit, 1);
 
-  // ── Live view: currently-scraping metadata panel ────────────────
-  root->addWidget(buildLiveMetadataPanel());
-
-  // ── Live view: recent media + progress/status labels ────────────
+  // Keep the current result and thumbnails scrollable above the progress and actions.
+  auto *liveScroll = new QScrollArea(m_dlg->m_unifiedPage);
+  liveScroll->setObjectName(QStringLiteral("scrapeResultsScroll"));
+  m_dlg->m_liveResultsScroll = liveScroll;
+  liveScroll->setFrameShape(QFrame::NoFrame);
+  liveScroll->setWidgetResizable(true);
+  auto *liveResults = new QWidget;
+  auto *liveLayout = new QVBoxLayout(liveResults);
+  liveLayout->setContentsMargins(0, 0, 0, 0);
+  liveLayout->addWidget(buildLiveMetadataPanel());
   QGroupBox *thumbsGroup = nullptr;
   QWidget *currentLabel = nullptr;
   QWidget *progressBar = nullptr;
@@ -209,7 +217,11 @@ void ScrapeResultDialogUnified::buildUnifiedPanel() {
   QWidget *countsLabel = nullptr;
   QWidget *quotaLabel = nullptr;
   buildProgressLabels(thumbsGroup, currentLabel, progressBar, timingLabel, countsLabel, quotaLabel);
-  root->addWidget(thumbsGroup);
+  liveLayout->addWidget(thumbsGroup);
+  liveLayout->addStretch();
+  liveScroll->setWidget(liveResults);
+  liveScroll->hide();
+  root->addWidget(liveScroll, 1);
   root->addWidget(currentLabel);
   root->addWidget(progressBar);
   root->addWidget(timingLabel);
@@ -220,7 +232,6 @@ void ScrapeResultDialogUnified::buildUnifiedPanel() {
 QWidget *ScrapeResultDialogUnified::buildCollectionAndItemsPanel() {
   // ── Top: collection tree (left) + items list (right) ────────────
   auto *splitter = new QSplitter(Qt::Horizontal, m_dlg->m_unifiedPage);
-  m_dlg->m_unifiedSplitterContainer = splitter; // tracked so we can hide during a run
 
   m_dlg->m_collectionTree = new QTreeWidget(splitter);
   m_dlg->m_collectionTree->setHeaderLabel(tr("Collections"));
@@ -315,7 +326,6 @@ QWidget *ScrapeResultDialogUnified::buildScrapeOptionsGroup() {
   // and userData mirror scrapersettingspanel.cpp verbatim; changes persist back
   // into ScraperOptions via persistScrapeOptions().
   auto *group = new QGroupBox(tr("Scrape options"), m_dlg->m_unifiedPage);
-  m_dlg->m_setupOptionsContainer = group;
   auto *form = new QFormLayout(group);
   form->setContentsMargins(UIConstants::ScrapeResultDialog::CONTENT_MARGIN,
                            UIConstants::ScrapeResultDialog::CONTENT_MARGIN,
@@ -699,7 +709,6 @@ QGroupBox *ScrapeResultDialogUnified::buildLiveMetadataPanel() {
   // group's outer vertical layout.
   metaOuter->addWidget(metaGridHost);
 
-  m_dlg->m_liveMetadataGroup->hide();
   return m_dlg->m_liveMetadataGroup;
 }
 
@@ -711,13 +720,13 @@ void ScrapeResultDialogUnified::buildProgressLabels(QGroupBox *&thumbsGroup, QWi
   // thumbnail visible, no manual scrollbars. Items are tightly
   // packed (small spacing + no text label) so several covers fit
   // across the dialog width.
-  m_dlg->m_liveThumbsGroup = new QGroupBox(tr("Recent media"), m_dlg->m_unifiedPage);
-  auto *thumbsLayout = new QVBoxLayout(m_dlg->m_liveThumbsGroup);
+  thumbsGroup = new QGroupBox(tr("Recent media"), m_dlg->m_unifiedPage);
+  auto *thumbsLayout = new QVBoxLayout(thumbsGroup);
   thumbsLayout->setContentsMargins(UIConstants::ScrapeResultDialog::THUMBS_STRIP_MARGIN,
                                    UIConstants::ScrapeResultDialog::THUMBS_STRIP_MARGIN,
                                    UIConstants::ScrapeResultDialog::THUMBS_STRIP_MARGIN,
                                    UIConstants::ScrapeResultDialog::THUMBS_STRIP_MARGIN);
-  m_dlg->m_liveThumbsStrip = new QListWidget(m_dlg->m_liveThumbsGroup);
+  m_dlg->m_liveThumbsStrip = new QListWidget(thumbsGroup);
   // Kartend-kggn8: hand the loader the filmstrip it appends to instead of it
   // reaching back through a friend pointer.
   m_dlg->m_thumbLoader->setLiveThumbsStrip(m_dlg->m_liveThumbsStrip);
@@ -740,8 +749,6 @@ void ScrapeResultDialogUnified::buildProgressLabels(QGroupBox *&thumbsGroup, QWi
   m_dlg->m_liveThumbsStrip->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
   m_dlg->m_liveThumbsStrip->setFrameShape(QFrame::NoFrame);
   thumbsLayout->addWidget(m_dlg->m_liveThumbsStrip);
-  m_dlg->m_liveThumbsGroup->hide();
-  thumbsGroup = m_dlg->m_liveThumbsGroup;
 
   // ── Progress + status (visible during scrape) ───────────────────
   m_dlg->m_unifiedCurrentLabel = new QLabel(m_dlg->m_unifiedPage);
@@ -762,6 +769,7 @@ void ScrapeResultDialogUnified::buildProgressLabels(QGroupBox *&thumbsGroup, QWi
   timingLabel = m_dlg->m_unifiedTimingLabel;
 
   m_dlg->m_unifiedCountsLabel = new QLabel(m_dlg->m_unifiedPage);
+  m_dlg->m_unifiedCountsLabel->setWordWrap(true);
   m_dlg->m_unifiedCountsLabel->hide();
   // The error count is rendered as a link when non-zero; rich text
   // is needed for the anchor. Clicking it opens the failure list.
@@ -1053,11 +1061,6 @@ void ScrapeResultDialogUnified::setUnifiedSetupEnabled(bool enabled) {
   // (metadata + thumbnails + progress) takes their place and gets the
   // full vertical space. Setup widgets reappear when the scrape ends.
   if (m_dlg->m_scrapeButton) m_dlg->m_scrapeButton->setEnabled(enabled);
-  if (m_dlg->m_unifiedSplitterContainer) m_dlg->m_unifiedSplitterContainer->setVisible(enabled);
-  if (m_dlg->m_mediaTypesGroup) m_dlg->m_mediaTypesGroup->setVisible(enabled);
-  if (m_dlg->m_modeRowContainer) m_dlg->m_modeRowContainer->setVisible(enabled);
-  // Scrape-options group is Setup-only too — no mid-run edits (Kartend-1hose).
-  if (m_dlg->m_setupOptionsContainer) m_dlg->m_setupOptionsContainer->setVisible(enabled);
   // The whole setup view lives in one vertical splitter; hide it as a unit so the
   // live view gets the full height during a run (Kartend-1hose).
   if (m_dlg->m_setupVerticalSplitter) m_dlg->m_setupVerticalSplitter->setVisible(enabled);
@@ -1072,11 +1075,6 @@ void ScrapeResultDialogUnified::setUnifiedSetupEnabled(bool enabled) {
   // setup view always hides it; entering the live view leaves it
   // hidden until that first quota update arrives.
   if (m_dlg->m_unifiedQuotaLabel && !showProgress) m_dlg->m_unifiedQuotaLabel->hide();
-  if (m_dlg->m_liveMetadataGroup) m_dlg->m_liveMetadataGroup->setVisible(showProgress);
-  if (m_dlg->m_liveThumbsGroup) m_dlg->m_liveThumbsGroup->setVisible(showProgress);
+  m_dlg->m_liveResultsScroll->setVisible(showProgress);
   if (m_dlg->m_closeButton) m_dlg->m_closeButton->setVisible(showProgress);
-  // No explicit layout invalidation — Qt handles re-flow when widgets
-  // hide/show, and forcing it was contributing to the dialog auto-
-  // resizing on every toggle. The minimum-size pin in the ctor keeps
-  // the window stable.
 }
