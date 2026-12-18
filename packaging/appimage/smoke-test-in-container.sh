@@ -3,7 +3,7 @@
 # distribution, to see that the AppImage starts there.
 #
 #   packaging/appimage/smoke-test-in-container.sh ubuntu:24.04 build/appimage/Kartend-<version>-x86_64.AppImage
-#   packaging/appimage/smoke-test-in-container.sh --x11 --wayland fedora:44 build/appimage/Kartend-<version>-x86_64.AppImage
+#   packaging/appimage/smoke-test-in-container.sh --x11 --wayland fedora:45 build/appimage/Kartend-<version>-x86_64.AppImage
 #
 # A container image is far barer than a desktop install: it has no graphics,
 # font or X11 libraries at all. The AppImage does not carry those on purpose
@@ -197,7 +197,7 @@ kartend_appimage_note "testing $ARTIFACT_NAME in $IMAGE"
     elif command -v dnf >/dev/null 2>&1; then
       # The library names carry parentheses; keep the list out of word splitting accidents.
       read -r -a packages <<<"$DNF_PACKAGES"
-      timeout 600 dnf install -y --quiet --setopt=install_weak_deps=False --setopt=retries=5 "${packages[@]}" >/dev/null
+      bash /kartend-appimage/install-smoke-deps-dnf.sh "${packages[@]}"
     else
       echo "this image has neither apt-get nor dnf" >&2
       exit 1

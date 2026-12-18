@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Tests for the install-deps composite action's apt refresh and install.
+"""Tests for CI dependency installation with apt and AppImage smoke tests with DNF.
 
 Every Linux job installs its dependencies through that script, and the thing it
 guards against (a mirror that hangs on some files) cannot be had on demand. So
 these tests run the real refresh step and install script with a stand-in apt-get that hangs
 while a named mirror is first in the list, and assert what the script ran, in
 which order, the list it left and its exit status.
+
+The Fedora tests substitute DNF and shorten the download and install deadlines.
+They need no container, root privileges or network.
 
 stdlib unittest — pytest is not available in CI. Run directly
 (`python3 .scripts/tests/test_install_deps.py`) or via `python3 -m unittest`.
@@ -282,6 +285,111 @@ class InstallPackages(unittest.TestCase):
         done = self.run_script()
         self.assertEqual(done.returncode, 2)
         self.assertEqual(self.calls(), [])
+
+
+class FedoraSmokeDependencies(unittest.TestCase):
+    """Run the AppImage helper with a fake DNF and real GNU timeout."""
+
+    def run_dnf(self, scenario):
+        with tempfile.TemporaryDirectory() as tmp:
+            tools = pathlib.Path(tmp)
+            scripts = {
+                # Substitute a short deadline, retaining the kill grace and real exit code.
+                "timeout": r"""
+                    [ "$1" = --kill-after=10 ] || exit 2
+                    echo "$2" >> limits
+                    shift 2
+                    exec "$REAL_TIMEOUT" --kill-after=1 1 "$@"
+                """,
+                "sleep": '[ "$1" = 5 ]',
+                "dnf": r"""
+                    echo "$*" >> calls
+                    case " $* " in
+                        *" --cacheonly "*) phase=install ;;
+                        *" --refresh "*) phase=retry ;;
+                        *) phase=first ;;
+                    esac
+                    case "$SCENARIO:$phase" in
+                        stall:first|outage:first|outage:retry|install-stall:install)
+                            echo "stalled on a mirror or package" >&2
+                            exec /bin/sleep 60 ;;
+                        network:first)
+                            echo "Curl error (28): transfer timed out" >&2
+                            exit 1 ;;
+                        missing:first)
+                            echo "No match for argument: weston" >&2
+                            exit 42 ;;
+                        bad-install:install)
+                            echo "RPM transaction failed" >&2
+                            exit 43 ;;
+                    esac
+                    exit 0
+                """,
+            }
+            for name, script in scripts.items():
+                path = tools / name
+                path.write_text("#!/bin/sh\nset -eu\n" + textwrap.dedent(script))
+                path.chmod(0o755)
+            env = dict(os.environ, SCENARIO=scenario, REAL_TIMEOUT=shutil.which("timeout"),
+                       PATH=tmp + os.pathsep + os.environ["PATH"])
+            done = subprocess.run(
+                ["bash", str(REPO / "packaging/appimage/install-smoke-deps-dnf.sh"),
+                 "libGL.so.1()(64bit)", "xorg-x11-server-Xvfb", "weston"],
+                cwd=tmp, env=env, capture_output=True, text=True, timeout=10, check=False,
+            )
+            self.calls = (tools / "calls").read_text().splitlines()
+            limits = (tools / "limits").read_text().splitlines()
+            self.assertEqual(len(self.calls), len(limits))
+            for i, call in enumerate(self.calls):
+                args = call.split()
+                self.assertIn("libGL.so.1()(64bit)", args)
+                self.assertIn("xorg-x11-server-Xvfb", args)
+                self.assertIn("weston", args)
+                self.assertIn("--setopt=install_weak_deps=False", args)
+                self.assertNotIn("--nogpgcheck", args)
+                if "--cacheonly" in args:
+                    self.assertNotIn("--downloadonly", args)
+                    self.assertEqual(limits[i], "150")
+                else:
+                    self.assertIn("--downloadonly", args)
+                    self.assertEqual(limits[i], "200")
+            return done
+
+    def test_download_then_install_from_cache_once(self):
+        done = self.run_dnf("healthy")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(["--cacheonly" in c for c in self.calls], [False, True])
+
+    def test_transient_download_failure_refreshes_mirrors_once(self):
+        for scenario in ("stall", "network"):
+            with self.subTest(scenario=scenario):
+                done = self.run_dnf(scenario)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(["--cacheonly" in c for c in self.calls], [False, False, True])
+                self.assertIn("--refresh", self.calls[1])
+                self.assertIn("--setopt=fastestmirror=True", self.calls[1])
+                self.assertIn("retrying DNF download", done.stderr)
+
+    def test_download_timeout_exhaustion_never_installs(self):
+        done = self.run_dnf("outage")
+        self.assertEqual(done.returncode, 124, done.stderr)
+        self.assertEqual(["--downloadonly" in c for c in self.calls], [True, True])
+        self.assertIn("stalled on a mirror or package", done.stderr)
+        self.assertRegex(done.stderr, r"download 2/2 finished after \d+s \(exit 124\)")
+
+    def test_missing_package_is_not_retried(self):
+        done = self.run_dnf("missing")
+        self.assertEqual(done.returncode, 42, done.stderr)
+        self.assertIn("No match for argument: weston", done.stderr)
+        self.assertEqual(len(self.calls), 1)
+
+    def test_install_failure_or_timeout_is_never_retried(self):
+        for scenario, status in (("bad-install", 43), ("install-stall", 124)):
+            with self.subTest(scenario=scenario):
+                done = self.run_dnf(scenario)
+                self.assertEqual(done.returncode, status, done.stderr)
+                self.assertEqual(["--cacheonly" in c for c in self.calls], [False, True])
+                self.assertIn("cache-only install finished", done.stderr)
 
 
 if __name__ == "__main__":
