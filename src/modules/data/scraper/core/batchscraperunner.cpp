@@ -37,6 +37,7 @@
 #include <QTimer>
 
 #include "applicationcontext.h"
+#include "databaseschema.h"
 #include "httpclient.h"
 #include "idatabasemanager.h"
 #include "scrapepersistence.h"
@@ -376,7 +377,7 @@ void BatchScrapeRunner::startItem(const std::shared_ptr<ItemState> &state) {
       }
       const auto *manager = dbMgr();
       if (!manager || m_collectionUuid.isEmpty()) return false;
-      auto db = QSqlDatabase::database(manager->connectionName(), /*open=*/false);
+      auto db = DatabaseSchema::lookupConnection(manager->connectionName());
       auto loaded =
           ScrapeNotFoundStore::load(db, m_collectionUuid, current->path, m_provider->id());
       if (loaded.isError()) return false;

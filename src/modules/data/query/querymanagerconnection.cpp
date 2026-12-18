@@ -21,6 +21,7 @@
 #include <QTimer>
 
 #include "connectionpragmas.h"
+#include "databaseschema.h"
 #include "dbmigrations.h"
 #include "errorutils.h"
 #include "querymanagersql.h"
@@ -167,11 +168,7 @@ auto QueryManager::ensureDatabaseAvailable(const char *callerContext) -> bool {
 
 void QueryManager::initDatabase() {
   assertOwnerThread();
-  if (QSqlDatabase::contains(m_connectionName)) {
-    m_db = QSqlDatabase::database(m_connectionName);
-  } else {
-    m_db = QSqlDatabase::addDatabase("QSQLITE", m_connectionName);
-  }
+  m_db = DatabaseSchema::registerConnection(m_connectionName);
   m_statementCache.setDatabase(m_db);
 
   QString dbPath = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);

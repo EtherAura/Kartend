@@ -28,22 +28,26 @@
  * `DatabaseSchema::createTables` path on a separate setup connection, exactly
  * the way DatabaseManager seeds it in production before any worker connects.
  */
+#include <barrier>
 #include <memory>
 #include <QCoreApplication>
 #include <QDir>
 #include <QEventLoop>
 #include <QMetaObject>
+#include <QRegularExpression>
 #include <QSqlDatabase>
 #include <QStandardPaths>
 #include <QString>
 #include <QTest>
 #include <QThread>
 #include <QTimer>
+#include <thread>
 
 #include "../../support/testsandbox.h"
 #include "databaseschema.h"
 #include "itemartwork.h"
 #include "itemmetadata.h"
+#include "querymanager.h"
 #include "scrapepersistence.h"
 #include "scrapertypes.h"
 #include "scrapewriteworker.h"
@@ -156,6 +160,7 @@ private slots:
   void failedWriteLeavesNoMetadataRow();
   void connectionRemovedOnWorkerDestruction();
   void closeConnectionRemovesConnectionName();
+  void concurrentScanAndWriteConnections();
 
 private:
   /// Start a worker on its own QThread, mirroring BatchScrapeRunner's
@@ -196,6 +201,42 @@ void TestScrapeWriteWorker::init() {
   QFile::remove(appDataDir() + QStringLiteral("/media.db-wal"));
   QFile::remove(appDataDir() + QStringLiteral("/media.db-shm"));
   seedSchemaOnDisk();
+}
+
+// Race the scan and scrape worker lifetimes on the same media.db. Neither
+// thread may use the other's handle, even to check that the open succeeded.
+void TestScrapeWriteWorker::concurrentScanAndWriteConnections() {
+  const QString scanName = QStringLiteral("test_concurrent_scan");
+  const QString writeName = QStringLiteral("test_concurrent_write");
+  QTest::failOnWarning(QRegularExpression(QStringLiteral(".*test_concurrent_.*still in use.*")));
+  constexpr int rounds = 8;
+  std::barrier<> phase(2);
+  bool writeOk = true;
+  std::thread writer([&] {
+    for (int i = 0; i < rounds; ++i) {
+      Scraper::ScrapeWriteWorker worker(writeName);
+      phase.arrive_and_wait();
+      worker.openConnection();
+      phase.arrive_and_wait();
+      if (!QSqlDatabase::database(writeName, false).isOpen()) writeOk = false;
+      phase.arrive_and_wait();
+      worker.closeConnection();
+    }
+  });
+  bool scanOk = true;
+  for (int i = 0; i < rounds; ++i) {
+    QueryManager query(nullptr, scanName);
+    phase.arrive_and_wait();
+    query.initDatabase();
+    phase.arrive_and_wait();
+    if (!QSqlDatabase::database(scanName, false).isOpen()) scanOk = false;
+    phase.arrive_and_wait();
+  }
+  writer.join();
+  QVERIFY(scanOk);
+  QVERIFY(writeOk);
+  QVERIFY(!QSqlDatabase::contains(scanName));
+  QVERIFY(!QSqlDatabase::contains(writeName));
 }
 
 // ── Failure mode 1: a scraped item persists atomically ─────────────────────

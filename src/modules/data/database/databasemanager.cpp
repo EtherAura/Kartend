@@ -391,7 +391,7 @@ DatabaseManager::~DatabaseManager() {
     QString connectionName = m_db.connectionName();
     m_db.close();
     m_db = QSqlDatabase();
-    QSqlDatabase::removeDatabase(connectionName);
+    DatabaseSchema::removeConnection(connectionName);
   }
 }
 
@@ -400,7 +400,7 @@ void DatabaseManager::initDatabase() {
     QString connectionName = m_db.connectionName();
     m_db.close();
     m_db = QSqlDatabase();
-    QSqlDatabase::removeDatabase(connectionName);
+    DatabaseSchema::removeConnection(connectionName);
   }
 
   // Reconnecting can re-open the same file with a different on-disk
@@ -409,7 +409,7 @@ void DatabaseManager::initDatabase() {
   // to reflect what we're about to read, so drop it.
   m_metadataCache.clear();
 
-  m_db = QSqlDatabase::addDatabase("QSQLITE", m_connectionName);
+  m_db = DatabaseSchema::registerConnection(m_connectionName);
   const QString dbPath = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
   if (!DatabaseSchema::openConnection(m_db, dbPath)) {
     return;

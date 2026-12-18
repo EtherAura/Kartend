@@ -2,6 +2,7 @@
 // filtering.
 #include "querymanager.h"
 #include "collectiontypes.h"
+#include "databaseschema.h"
 #include "dbmigrations.h"
 #include "errorutils.h"
 #include "isessionmanager.h"
@@ -70,12 +71,13 @@ QueryManager::QueryManager(ISessionManager *sessionManager, const QString &conne
 }
 
 QueryManager::~QueryManager() {
-  clearStatementCache();
+  // clear() alone leaves the statement cache's database handle alive.
+  m_statementCache.setDatabase(QSqlDatabase());
   if (m_db.isValid()) {
     QString connectionName = m_db.connectionName();
     m_db.close();
     m_db = QSqlDatabase();
-    QSqlDatabase::removeDatabase(connectionName);
+    DatabaseSchema::removeConnection(connectionName);
   }
 }
 
