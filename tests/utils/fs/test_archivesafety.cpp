@@ -3,7 +3,10 @@
 // the write-through-symlink zip-slip class lands its payload outside the
 // extraction root, where the post-extraction NoSymLinks walks never look.
 
+#include <array>
+#include <barrier>
 #include <filesystem>
+#include <thread>
 #include <utility>
 
 #include <QDir>
@@ -50,6 +53,13 @@ private slots:
   void sevenZipPredatesSymlinkHardening_data();
   void sevenZipPredatesSymlinkHardening();
   void sevenZipVersionToStringPadsMinor();
+#ifndef Q_OS_WIN
+  void outdatedSevenZipWarningIsReturnedOnce();
+  void concurrentCallersShareOneSevenZipWarning();
+  void distinctSevenZipExecutablesEachWarn();
+  void unavailableSevenZipDoesNotWarn_data();
+  void unavailableSevenZipDoesNotWarn();
+#endif
 
 private:
   // Builds a tar at `tarPath` from the contents of `srcDir` using bsdtar.
@@ -780,6 +790,119 @@ void TestArchiveSafety::sevenZipVersionToStringPadsMinor() {
   QCOMPARE(ArchiveSafety::kSevenZipSymlinkHardeningVersion.toString(), QStringLiteral("25.01"));
   QVERIFY(ArchiveSafety::SevenZipVersion{}.toString().isEmpty());
 }
+
+#ifndef Q_OS_WIN
+namespace {
+
+bool writeVersionStub(const QString &directory,
+                      const QByteArray &body = "printf '\\n7-Zip 24.09 (x64)\\n'") {
+  QFile file(directory + QStringLiteral("/7z"));
+  if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly)) return false;
+  const QByteArray script = "#!/bin/sh\n" + body + '\n';
+  if (file.write(script) != script.size() || !file.flush()) return false;
+  return file.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+}
+
+} // namespace
+
+void TestArchiveSafety::outdatedSevenZipWarningIsReturnedOnce() {
+  KARTEND_SKIP_QPROCESS_UNDER_TSAN();
+  QTemporaryDir bin;
+  QTemporaryDir aliasBin;
+  QVERIFY(bin.isValid() && aliasBin.isValid());
+  QVERIFY(writeVersionStub(bin.path()));
+  const QByteArray oldPath = qgetenv("PATH");
+  const auto restorePath = qScopeGuard([&oldPath] { qputenv("PATH", oldPath); });
+  QVERIFY(qputenv("PATH", bin.path().toUtf8()));
+
+  QCOMPARE(ArchiveSafety::probeSevenZipVersion().toString(), QStringLiteral("24.09"));
+  const QString warning = ArchiveSafety::outdatedSevenZipWarning();
+  QVERIFY(warning.contains(QStringLiteral("version 24.09")));
+  QVERIFY(warning.contains(QStringLiteral("7-Zip 25.01 or newer")));
+  QVERIFY(ArchiveSafety::outdatedSevenZipWarning().isEmpty());
+  QCOMPARE(ArchiveSafety::probeSevenZipVersion().toString(), QStringLiteral("24.09"));
+
+  QVERIFY(QFile::link(bin.filePath(QStringLiteral("7z")), aliasBin.filePath(QStringLiteral("7z"))));
+  QVERIFY(qputenv("PATH", aliasBin.path().toUtf8()));
+  QVERIFY(ArchiveSafety::outdatedSevenZipWarning().isEmpty());
+}
+
+void TestArchiveSafety::concurrentCallersShareOneSevenZipWarning() {
+  KARTEND_SKIP_QPROCESS_UNDER_TSAN();
+  QTemporaryDir bin;
+  QVERIFY(bin.isValid());
+  QVERIFY(writeVersionStub(bin.path()));
+  const QByteArray oldPath = qgetenv("PATH");
+  const auto restorePath = qScopeGuard([&oldPath] { qputenv("PATH", oldPath); });
+  QVERIFY(qputenv("PATH", bin.path().toUtf8()));
+
+  constexpr int callerCount = 8;
+  std::array<std::thread, callerCount> callers;
+  std::array<QString, callerCount> warnings;
+  std::barrier start(callerCount);
+  for (size_t i = 0; i < callers.size(); ++i) {
+    callers[i] = std::thread([&start, &warning = warnings[i]] {
+      start.arrive_and_wait();
+      warning = ArchiveSafety::outdatedSevenZipWarning();
+    });
+  }
+  for (auto &caller : callers) caller.join();
+  int warningCount = 0;
+  for (const auto &warning : warnings) {
+    if (!warning.isEmpty()) ++warningCount;
+  }
+  QCOMPARE(warningCount, 1);
+  QVERIFY(ArchiveSafety::outdatedSevenZipWarning().isEmpty());
+}
+
+void TestArchiveSafety::distinctSevenZipExecutablesEachWarn() {
+  KARTEND_SKIP_QPROCESS_UNDER_TSAN();
+  QTemporaryDir bin;
+  QVERIFY(bin.isValid());
+  const QString other = bin.filePath(QStringLiteral("other 7z\nbin"));
+  const QString pathFile = bin.filePath(QStringLiteral("path-file"));
+  QVERIFY(QDir().mkdir(other));
+  QVERIFY(QFile(pathFile).open(QIODevice::WriteOnly | QIODevice::NewOnly));
+  QVERIFY(writeVersionStub(bin.path()));
+  QVERIFY(writeVersionStub(other));
+  const QByteArray oldPath = qgetenv("PATH");
+  const auto restorePath = qScopeGuard([&oldPath] { qputenv("PATH", oldPath); });
+
+  QVERIFY(qputenv("PATH", pathFile.toUtf8() + ':' + bin.path().toUtf8() + ':' + other.toUtf8()));
+  const QString firstWarning = ArchiveSafety::outdatedSevenZipWarning();
+  QVERIFY(!firstWarning.isEmpty());
+  QVERIFY(qputenv("PATH", other.toUtf8() + ':' + bin.path().toUtf8()));
+  QCOMPARE(ArchiveSafety::outdatedSevenZipWarning(), firstWarning);
+  QVERIFY(ArchiveSafety::outdatedSevenZipWarning().isEmpty());
+  QVERIFY(qputenv("PATH", bin.path().toUtf8()));
+  QVERIFY(ArchiveSafety::outdatedSevenZipWarning().isEmpty());
+}
+
+void TestArchiveSafety::unavailableSevenZipDoesNotWarn_data() {
+  QTest::addColumn<QByteArray>("body");
+  QTest::newRow("missing") << QByteArray();
+  QTest::newRow("empty banner") << QByteArray("exit 0");
+  QTest::newRow("failed partial banner") << QByteArray("printf '7-Zip 24.'; exit 2");
+  QTest::newRow("timed out after banner") << QByteArray("echo '7-Zip 24.09'; exec /bin/sleep 10");
+  QTest::newRow("newer release containing old major") << QByteArray("echo '7-Zip 124.09'");
+}
+
+void TestArchiveSafety::unavailableSevenZipDoesNotWarn() {
+  KARTEND_SKIP_QPROCESS_UNDER_TSAN();
+  QFETCH(QByteArray, body);
+  QTemporaryDir bin;
+  QVERIFY(bin.isValid());
+  const QByteArray oldPath = qgetenv("PATH");
+  const auto restorePath = qScopeGuard([&oldPath] { qputenv("PATH", oldPath); });
+  QVERIFY(qputenv("PATH", bin.path().toUtf8()));
+  if (!body.isNull()) QVERIFY(writeVersionStub(bin.path(), body));
+  QVERIFY(ArchiveSafety::outdatedSevenZipWarning().isEmpty());
+  if (body.isNull()) {
+    QVERIFY(writeVersionStub(bin.path()));
+    QVERIFY(!ArchiveSafety::outdatedSevenZipWarning().isEmpty());
+  }
+}
+#endif
 
 QTEST_MAIN(TestArchiveSafety)
 #include "test_archivesafety.moc"
