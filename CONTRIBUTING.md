@@ -139,35 +139,17 @@ flow, and ownership model. A few rules are load-bearing and enforced:
   src/<module>` and confirm no live path depends on it. See
   [docs/dev/architecture.md](docs/dev/architecture.md) (§ QObject lifecycle).
 
-## Issue tracking conventions (beads / `bd`)
+## Issue tracking
 
-Kartend uses [beads](https://github.com/steveyegge/beads) for internal task
-tracking. Most contributors don't need to interact with it directly — GitHub
-issues remain the public-facing entry point for bug reports and feature
-requests (see below). For PRs that touch the codebase, the convention is:
+Use the GitHub issue templates to report bugs or request features.
 
-**Beads IDs (`Kartend-XXXX`) may appear in:** code comments, commit messages
-and PR descriptions, `CHANGELOG.md`, and contributor-facing dev docs
-under `docs/` (architecture, layering, testing, building, …). The IDs serve
-as cross-references to historical extraction or refactor work.
+You may see internal IDs such as `Kartend-XXXX` in commits, pull requests,
+code comments, the changelog, or developer docs. The public repository
+doesn't include the internal tracker, so describe each change in enough
+detail for readers to understand it without looking up the ID.
 
-**Beads IDs must NOT appear in:** user-facing string literals (tooltips,
-labels, dialogs, error messages), `readme.md`, AppStream metadata under
-`packaging/`, or the wiki content under `docs/user/*.md`. End users see
-those surfaces and a `Kartend-XXXX` reference there is noise to them.
-
-**The `.beads/` database is not committed.** It's gitignored, so a fresh
-clone has no way to resolve a `Kartend-XXXX` reference back to its issue —
-`bd show Kartend-XXXX` only works for maintainers who carry the local
-database. Treat the IDs as opaque provenance markers, not links: every commit
-message, PR description, and code comment that cites one is written to stand
-on its own, so you are never expected to look an ID up to understand a change.
-Maintainers can still resolve them through the bd/Dolt sync when deeper
-archaeology is needed.
-
-## Reporting Issues
-
-Use the GitHub issue templates for bugs and feature requests.
+Keep internal IDs out of user-facing strings, `readme.md`, AppStream
+metadata under `packaging/`, and the wiki pages under `docs/user/`.
 
 ## Translations
 

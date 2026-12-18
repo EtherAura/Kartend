@@ -261,9 +261,8 @@ facing equivalents are now in proper dev docs:
 
 If you find yourself reaching for `.github/copilot-instructions.md`
 for a rule that should be in the dev docs, move it — the
-copilot-instructions file is for agent-specific workflow (beads,
-prompt-injection mitigation, etc.), not architectural facts every
-contributor needs.
+copilot-instructions file covers agent-specific workflows. Architectural
+guidance belongs where every contributor can find it.
 
 ## Related code
 

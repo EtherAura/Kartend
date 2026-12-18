@@ -101,9 +101,7 @@ venv/
 # Obsidian vault metadata (personal note-taking, not project state)
 .obsidian/
 
-# Beads — local-only issue tracker; the whole dir is untracked (bd still
-# uses it on disk, it's just not shared via git).
-# .beads internals are excluded by .beads/.gitignore; issues.jsonl/config/metadata ARE tracked (g6p)
+# Local tracker data. Not shared via git.
 .dolt/
 *.db
 .beads-credential-key

@@ -28,11 +28,10 @@ The installer:
 
 - Symlinks each script in `.scripts/git-hooks/` (except itself and
   README) into the active hooks directory.
-- Honors `git config core.hooksPath` so it coexists with **beads**
-  (`bd hooks install` writes to `.beads/hooks/`). When a hook file
-  already carries the `# --- BEGIN BEADS INTEGRATION ---` markers,
-  the installer appends a `# --- BEGIN KARTEND PROJECT HOOK v1.0.0 ---`
-  section after them rather than overwriting.
+- Honors `git config core.hooksPath`, including a hooks directory outside
+  `.git/hooks`. If an existing hook contains `BEGIN BEADS INTEGRATION`,
+  the installer preserves it and appends the Kartend hook section.
+  Running the installer again leaves that section in place.
 - Won't clobber a plain file already at the destination — skip with
   a message rather than risk destroying handcrafted hooks. Remove or
   merge by hand if you want the project version.
@@ -149,8 +148,8 @@ thought about testing this."
 
 Blocks `Kartend-XXXX` issue IDs from leaking into user-facing surfaces
 (`readme.md`, `docs/user/` wiki content, AppStream metadata). IDs are
-fine in code comments, the CHANGELOG, and dev docs. See CONTRIBUTING.md
-→ "Issue tracking conventions".
+fine in code comments, the CHANGELOG, and dev docs. See
+[Issue tracking](../../CONTRIBUTING.md#issue-tracking).
 
 ### 5. `shellcheck` (when installed)
 
