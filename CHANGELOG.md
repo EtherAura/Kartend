@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **View → Touchscreen Mode** enlarges controls and lets you swipe through
+  the library, tap to select, double-tap to open and hold for the item menu.
+  Kartend remembers the setting. On small displays, windows fit the available
+  desktop and oversized forms scroll so you can reach their controls.
+  Grid and Horizontal views wrap tiles to fit the space between sidebars.
+
 - Help → About now credits the RetroArch system icons shown in the sidebar
   (libretro's retroarch-assets, CC BY 4.0) with links to the icons and the licence.
 - Game platform details now show the console's memory (for example "4 MB") when

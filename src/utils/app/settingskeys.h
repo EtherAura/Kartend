@@ -225,6 +225,7 @@ inline constexpr auto kShowMenuBar = "showMenuBar";
 inline constexpr auto kShowStatusBar = "showStatusBar";
 inline constexpr auto kShowTitleInPlaceholder = "showTitleInPlaceholder";
 inline constexpr auto kShowToolbar = "showToolbar";
+inline constexpr auto kTouchMode = "touchMode";
 inline constexpr auto kScrollbarsOnHoverOnly = "scrollbarsOnHoverOnly";
 inline constexpr auto kShowToolbarBreadcrumbs = "showToolbarBreadcrumbs";
 inline constexpr auto kSidebarAccentColor = "sidebarAccentColor";

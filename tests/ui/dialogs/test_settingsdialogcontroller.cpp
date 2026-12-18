@@ -190,7 +190,9 @@ struct GridHarness {
     collections = {c};
     sm.lastSaved = collections;
 
-    scrollArea.resize(1200, 800);
+    // Keep the full six-column and five-row alternatives visible. This
+    // fixture checks saved preferences independently of compact reflow.
+    scrollArea.resize(1600, 1400);
     scrollArea.setWidget(gridContainer);
     ctx.collection.collections = &collections;
     ctx.collection.currentCollectionIndex = &currentIndex;

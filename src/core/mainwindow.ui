@@ -54,11 +54,11 @@
         </property>
         <item>
          <widget class="QWidget" name="itemsTopBar">
-          <property name="maximumSize">
-           <size>
-            <width>16777215</width>
-            <height>50</height>
-           </size>
+          <property name="sizePolicy">
+           <sizepolicy hsizetype="Preferred" vsizetype="Fixed">
+            <horstretch>0</horstretch>
+            <verstretch>0</verstretch>
+           </sizepolicy>
           </property>
           <layout class="QHBoxLayout" name="itemsTopBarLayout">
            <property name="spacing">
@@ -152,6 +152,12 @@
            </item>
            <item>
             <widget class="QLabel" name="itemsTitleLabel">
+             <property name="minimumSize">
+              <size>
+               <width>1</width>
+               <height>0</height>
+              </size>
+             </property>
              <property name="font">
               <font>
                <pointsize>14</pointsize>
@@ -171,6 +177,12 @@
            </item>
            <item>
             <widget class="QLabel" name="subfolderPathLabel">
+             <property name="minimumSize">
+              <size>
+               <width>1</width>
+               <height>0</height>
+              </size>
+             </property>
              <property name="font">
               <font>
                <pointsize>12</pointsize>
@@ -592,6 +604,7 @@
     </widget>
     <addaction name="actionShowMenuBar"/>
     <addaction name="actionShowToolbar"/>
+    <addaction name="actionTouchMode"/>
     <addaction name="actionShowStatusBar"/>
     <addaction name="actionShowSidebar"/>
     <addaction name="actionShowCollectionTree"/>
@@ -680,6 +693,17 @@
    </property>
    <property name="shortcut">
     <string>F8</string>
+   </property>
+  </action>
+  <action name="actionTouchMode">
+   <property name="text">
+    <string>Touchscreen Mode</string>
+   </property>
+   <property name="checkable">
+    <bool>true</bool>
+   </property>
+   <property name="toolTip">
+    <string>Use larger controls, swipe to scroll and hold an item for its menu.</string>
    </property>
   </action>
   <action name="actionShowStatusBar">

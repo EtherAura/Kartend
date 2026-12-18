@@ -29,6 +29,7 @@ struct ViewSettings {
   // "all visible, not fullscreen" state.
   bool showMenuBar = true;
   bool showToolbar = true;
+  bool touchMode = false;
   /// View → Show Status Bar (user request 2026-11-21). The bar itself is
   /// created lazily by the first status message, so `true` means "show it
   /// once there is something to say", not "always reserve the strip".

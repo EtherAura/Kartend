@@ -260,6 +260,8 @@ void TestScrollManager::sidebarWidthRelayout_preservesVisibleArtwork() {
 
   const GridMetrics before = scroll->getMetrics();
   auto *viewport = area->viewport();
+  QCOMPARE(scroll->getCurrentGridWidth(), before.itemsPerRow);
+  QVERIFY(before.totalWidth <= viewport->width());
   const auto intersectsViewport = [viewport](ItemWidget *tile) {
     return tile && tile->isVisibleTo(viewport) && viewport->isAncestorOf(tile) &&
            viewport->rect().intersects(QRect(tile->mapTo(viewport, QPoint()), tile->size()));

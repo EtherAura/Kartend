@@ -162,6 +162,7 @@ Button names are the SDL / Qt6::Gamepad standard labels (`A`, `B`, `X`,
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `showMenuBar` | bool | `true` | Persistent state of `F10`. |
+| `touchMode` | bool | `false` | [Touchscreen Mode](Input-and-Controls.md#touchscreens-and-small-displays) in the View menu. |
 | `showToolbar` | bool | `true` | Persistent state of `F8`. |
 | `showStatusBar` | bool | `true` | Persistent state of **View → Show Status Bar**. |
 | `fullscreen` | bool | `false` | Persistent state of `F11`. |

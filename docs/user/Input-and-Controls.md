@@ -122,6 +122,25 @@ and list views:
 List view's faster default is intentional — you're often scanning
 linearly through hundreds of rows.
 
+## Touchscreens and small displays
+
+Turn on **View → Touchscreen Mode** for larger controls and touch scrolling.
+It starts off and Kartend remembers your choice. You can still use a mouse,
+keyboard or controller while it is on.
+
+| In the library | Action |
+|---|---|
+| Tap an item | Select it when you lift your finger |
+| Double-tap | Use the same action as a double-click, such as opening a folder |
+| Press and hold | Open the item menu |
+| Swipe | Scroll without selecting the item under your finger |
+| Tap during a glide | Stop scrolling |
+
+Window fitting works with either setting. Kartend uses the space left by
+your desktop panels and the system display scale. If a form needs more
+room, scroll through it or press Tab to bring the next control into view.
+The wizard navigation stays outside the scrolling page.
+
 ## Mouse
 
 ### Click defaults

@@ -701,11 +701,15 @@ void ScrollManager::notifyUserActivity() {
 }
 
 auto ScrollManager::getCurrentGridWidth() const -> int {
-  // returns the items-per-row currently driving the layout —
-  // matches what calculateMetrics() picks (alt when sidebar is hidden in
-  // Expand mode and the alt is configured, otherwise primary). Callers that
-  // navigate by visual rows (arrow keys, mouse wheel selection) must see the
-  // active value, not the persisted primary.
+  // Sidebar visibility can change before the next layout pass. Read the
+  // live preference and capacity so navigation never uses a stale stride.
+  if (m_mediaScrollArea && m_mediaScrollArea->isVisible() &&
+      (m_context.config.viewType == ViewType::Grid ||
+       m_context.config.viewType == ViewType::Horizontal)) {
+    return GridLayoutCalculator::calculateMetrics(m_context.config, 0, m_sidebarShrinkingActive,
+                                                  m_mediaScrollArea->viewport()->size())
+        .itemsPerRow;
+  }
   return CollectionUtils::effectiveGridWidth(m_context.config, m_sidebarShrinkingActive);
 }
 
