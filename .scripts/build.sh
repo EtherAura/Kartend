@@ -370,7 +370,7 @@ COLLECTED_WARNINGS=""
 # The hooks (clang-format + version-consistency) are opt-in, so a contributor who
 # hasn't run .scripts/git-hooks/install.sh only learns about format/version drift
 # from the slow maintenance-check CI job. Resolve the active hooks dir the same
-# way install.sh does (honoring core.hooksPath, e.g. beads' .beads/hooks) and
+# way install.sh does (honoring core.hooksPath, including a path outside .git/hooks) and
 # look for the project hook marker install.sh writes. Printed directly to stderr
 # (not via warn(), whose COLLECTED_WARNINGS buffer is currently never flushed).
 if command -v git >/dev/null 2>&1 && git -C "$root_dir" rev-parse --git-dir >/dev/null 2>&1; then
