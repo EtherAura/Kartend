@@ -402,6 +402,21 @@ packaging/appimage/smoke-test-in-container.sh --x11 --wayland fedora:45 \
   build/appimage/Kartend-<version>-x86_64.AppImage
 ```
 
+On Fedora, look for `DNF download` and `DNF cache-only install` in the job
+log. Each phase reports elapsed time and exit status. Failures include the
+last 40 lines from DNF. For a stalled download or a transient connection
+error, the helper waits five seconds, refreshes repository metadata and
+asks DNF to prefer the fastest mirror. Each of the two download attempts
+has a 200-second limit. The install uses the container's package cache
+once, with a 150-second limit. Even allowing ten seconds to stop each
+command, the total stays within the previous ten-minute budget.
+
+A missing package, failed transaction or exhausted download retry stops
+the job before the AppImage starts. Headless, X11 and Wayland tests still
+run on a successful install. To exercise timeout handling without Docker
+or a network connection, run
+`python3 .scripts/tests/test_install_deps.py FedoraSmokeDependencies`.
+
 | File | What it is for |
 |------|----------------|
 | `common.sh` | Every pin, once: the base image, CMake, Qt, QtKeychain, the packaging tools with their checksums, the base's package list, and the list of libraries the AppImage expects from the user's system. |
@@ -411,6 +426,7 @@ packaging/appimage/smoke-test-in-container.sh --x11 --wayland fedora:45 \
 | `build-in-container.sh` | Runs the two above in the base image with Docker. |
 | `smoke-test.sh` | Starts an AppImage headless on the system it is run on and checks it used its own Qt. |
 | `smoke-test-in-container.sh` | Runs `smoke-test.sh` in a clean container of a given distribution. |
+| `install-smoke-deps-dnf.sh` | Downloads the requested host libraries and test tools, then installs them from cache inside the Fedora container. |
 | `probe/` | A small test program, built against the bundled Qt and run inside the unpacked AppImage: SQLite, TLS, image formats, and playback of two one-second test clips (H.264 with AAC, VP9 with Opus). Not shipped. |
 | `sbom-components.py`, `syft.yaml` | Adds libarchive source metadata and other details the SBOM scanner cannot infer. |
 
