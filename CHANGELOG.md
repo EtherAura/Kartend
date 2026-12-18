@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Rescanning a collection now updates whether you can search **All collections**
   after adding the first matching file or removing the last one.
 - Holding down an arrow key on the Home view now keeps moving the selection.
+- itch.io import can now find Flatpak games when a folder or broken link occupies the native
+  installation's database path.
 - Saving a play count during a collection rescan no longer causes a false
   “database is locked” error when you close Kartend.
 - Turning off multi-disc grouping keeps existing playlists if the rescan fails to save.

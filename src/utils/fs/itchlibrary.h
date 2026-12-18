@@ -28,8 +28,8 @@ struct Game {
   QString coverUrl;
 };
 
-/// First existing itch config dir: ~/.config/itch, then the Flatpak app-config
-/// location. Empty when the itch app isn't found (no butler.db).
+/// First itch config dir with a regular butler.db file (or a symlink to one):
+/// ~/.config/itch, then the Flatpak app-config location. Empty if neither qualifies.
 [[nodiscard]] QString defaultConfigDir();
 
 /// Installed games from `<configDir>/db/butler.db`, sorted by title. Caves

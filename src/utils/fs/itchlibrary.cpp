@@ -41,7 +41,7 @@ auto defaultConfigDir() -> QString {
       QDir::homePath() + QStringLiteral("/.var/app/io.itch.itch/config/itch"),
   };
   for (const QString &dir : candidates) {
-    if (QFileInfo::exists(databasePath(dir))) {
+    if (QFileInfo(databasePath(dir)).isFile()) {
       return dir;
     }
   }
