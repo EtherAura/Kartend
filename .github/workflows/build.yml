@@ -498,6 +498,7 @@ jobs:
           df -h /
 
       - name: Run Tests (ASan/UBSan)
+        shell: bash
         env:
           QT_QPA_PLATFORM: offscreen
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
@@ -508,8 +509,32 @@ jobs:
           # silent QSKIP (same guard as the build job, Kartend-68wbk).
           KARTEND_REQUIRE_ARCHIVE_TOOLS: 1
         run: |
-          cd build/Sanitize
-          ctest --output-on-failure -LE benchmark
+          cd ./build/Sanitize || exit
+          ctest_banner=$(ctest --version)
+          ctest_version=${ctest_banner%%$'\n'*}
+          if [[ ! $ctest_version =~ ^ctest\ version\ ([0-9]+)\.([0-9]+)\.[0-9]+([-+][[:alnum:].+-]+)?$ ]]; then
+            echo "::error::Could not parse the CTest version"
+            exit 1
+          fi
+          # --output-junit was added in CTest 3.21.
+          junit_args=()
+          if (( 10#${BASH_REMATCH[1]} > 3 ||
+                (10#${BASH_REMATCH[1]} == 3 && 10#${BASH_REMATCH[2]} >= 21) )); then
+            junit_args=(--output-junit ctest-junit.xml)
+          fi
+          ctest --output-on-failure -LE benchmark "${junit_args[@]}"
+
+      - name: Upload ASan/UBSan JUnit report
+        if: >-
+          ${{ !cancelled() &&
+              (github.event_name == 'pull_request' ||
+               (github.event_name == 'push' && github.ref == 'refs/heads/main')) &&
+              hashFiles('build/Sanitize/ctest-junit.xml') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: asan-ubsan-junit
+          path: build/Sanitize/ctest-junit.xml
+          if-no-files-found: error
 
       - name: Dump failed-test diagnostics (ASan/UBSan)
         if: ${{ failure() }}
