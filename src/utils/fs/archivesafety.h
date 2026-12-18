@@ -100,8 +100,10 @@ inline constexpr SevenZipVersion kSevenZipSymlinkHardeningVersion{25, 1};
 
 /// The log line extraction sites emit before running 7z: a message naming
 /// the detected version and recommending 7-Zip 25.01 or newer when the
-/// probed 7z predates kSevenZipSymlinkHardeningVersion; empty otherwise
-/// (newer, or version unknown). Advisory only — callers still extract.
+/// probed 7z predates kSevenZipSymlinkHardeningVersion. Returned at most once
+/// per resolved executable (including symlink aliases) per process, even
+/// across concurrent callers. Empty for newer or unknown versions. Advisory
+/// only — callers still extract.
 [[nodiscard]] QString outdatedSevenZipWarning();
 
 } // namespace ArchiveSafety

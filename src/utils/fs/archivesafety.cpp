@@ -8,6 +8,7 @@
 #include <QMutexLocker>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QSet>
 #include <QStandardPaths>
 #include <QStringList>
 
@@ -400,10 +401,7 @@ SevenZipVersion runSevenZipVersionProbe(const QString &executable) {
   return version;
 }
 
-} // namespace
-
-SevenZipVersion probeSevenZipVersion() {
-  const QString executable = QStandardPaths::findExecutable(QStringLiteral("7z"));
+SevenZipVersion probeSevenZipVersionAt(const QString &executable) {
   if (executable.isEmpty()) return {};
   static QMutex cacheMutex;
   static QHash<QString, SevenZipVersion> cache;
@@ -417,9 +415,26 @@ SevenZipVersion probeSevenZipVersion() {
   return version;
 }
 
+} // namespace
+
+SevenZipVersion probeSevenZipVersion() {
+  return probeSevenZipVersionAt(QStandardPaths::findExecutable(QStringLiteral("7z")));
+}
+
 QString outdatedSevenZipWarning() {
-  const SevenZipVersion version = probeSevenZipVersion();
+  const QString executable = QStandardPaths::findExecutable(QStringLiteral("7z"));
+  if (executable.isEmpty()) return {};
+  const QString canonicalPath = QFileInfo(executable).canonicalFilePath();
+  const QString &warningKey = canonicalPath.isEmpty() ? executable : canonicalPath;
+  const SevenZipVersion version = probeSevenZipVersionAt(executable);
   if (!sevenZipPredatesSymlinkHardening(version)) return {};
+  {
+    static QMutex warningMutex;
+    static QSet<QString> warnedExecutables;
+    const QMutexLocker lock(&warningMutex);
+    if (warnedExecutables.contains(warningKey)) return {};
+    warnedExecutables.insert(warningKey);
+  }
   return QStringLiteral("The system's 7-Zip is version %1, older than %2. 7-Zip %2 or newer is "
                         "recommended for safe symbolic link handling during extraction.")
       .arg(version.toString(), kSevenZipSymlinkHardeningVersion.toString());
