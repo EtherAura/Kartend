@@ -7583,6 +7583,16 @@ Click Next to continue, or Cancel to skip — you can re-run this wizard any tim
     </message>
     <message>
         <location line="+5"/>
+        <source>Touchscreen Mode</source>
+        <translation>Touchscreen Mode</translation>
+    </message>
+    <message>
+        <location line="+6"/>
+        <source>Use larger controls, swipe to scroll and hold an item for its menu.</source>
+        <translation>Use larger controls, swipe to scroll and hold an item for its menu.</translation>
+    </message>
+    <message>
+        <location line="+5"/>
         <source>Show Status Bar</source>
         <translation type="unfinished"></translation>
     </message>
