@@ -5,10 +5,10 @@
 #include <QColor>
 #include <QHash>
 #include <QImage>
-#include <QReadWriteLock>
 #include <QSet>
 #include <QString>
 #include <QStringList>
+#include <shared_mutex>
 
 /**
  * @brief Utility functions for artwork file operations.
@@ -272,7 +272,10 @@ private:
   // only reads, so lookups take a shared read lock and run concurrently.
   // The write lock is reserved for inserts/patches/clear, which are brief
   // (directory scans happen outside the lock).
-  mutable QReadWriteLock m_lock;
+  // Keep both sides of the lock visible to ThreadSanitizer. With the
+  // uninstrumented Qt 6.4 lock, a contended unlock can be observed without
+  // the matching acquisition, on either the read or the write path.
+  mutable std::shared_mutex m_lock;
   // Kartend-235kv: one listing per directory, with paths stored factored.
   // Storing the full absolute path per file meant the directory half repeated
   // for every entry — heaptrack measured 68.5M retained across 277k artwork

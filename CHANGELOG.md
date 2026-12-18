@@ -34,6 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Artwork lookups can run alongside background cache warming without triggering
+  spurious lock warnings under ThreadSanitizer. Concurrent lookups also update
+  the optional debug log counter safely.
 - The Scraper fits short or scaled displays and keeps its action buttons visible while its settings and results scroll.
 - Kart export skips folders when looking for matching artwork and video files, so it can include available files.
 - Kart import preflight now flags folders and symbolic links to folders as non-executable launchers.
