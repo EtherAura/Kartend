@@ -28,6 +28,12 @@ and List without losing your place.
 The default. Tiles flow left-to-right, wrapping into rows. Vertical
 scroll is primary.
 
+On a narrow screen the grid shows as many whole columns as fit. In
+Horizontal view the same rule applies to rows. If even one tile is too
+large, Kartend narrows it in Grid view or reduces its height in Horizontal
+view. Widen the library or hide a sidebar to see more tiles again.
+Your saved column count, row count and tile sizes stay unchanged.
+
 | Setting | INI key | Notes |
 |---------|---------|-------|
 | Items per row | `gridWidth` | Default `4`. Adjust live with `Ctrl++` / `Ctrl+-`. |

@@ -590,3 +590,13 @@ if (TARGET kartend_core)
                    rightStickTree_cooldownCommitsOnlyTheRestingRow)
   set_tests_properties(InteractionTreeCooldown PROPERTIES TIMEOUT 900)
 endif()
+
+# Window fitting and touch input exercise real scroll areas on a virtual screen.
+kartend_add_test(NAME WindowAdaptation
+  SOURCES core/test_windowadaptation.cpp
+          ${SRC_DIR}/core/windowadaptation.cpp
+          ${SRC_DIR}/core/touchbrowser.cpp
+  LINK Qt6::Widgets
+)
+target_include_directories(test_windowadaptation PRIVATE ${SRC_DIR}/core)
+set_tests_properties(WindowAdaptation PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

@@ -9,7 +9,8 @@
 #include <uiconstants/listview.h>
 
 auto GridLayoutCalculator::calculateMetrics(const CollectionConfig &config, int totalItems,
-                                            bool sidebarShrinkingActive) -> GridMetrics {
+                                            bool sidebarShrinkingActive, QSize viewport)
+    -> GridMetrics {
   GridMetrics metrics;
   metrics.isHorizontal = (config.viewType == ViewType::Horizontal);
 
@@ -49,6 +50,21 @@ auto GridLayoutCalculator::calculateMetrics(const CollectionConfig &config, int 
   }
 
   metrics.margins = UIConstants::Grid::MARGINS;
+
+  // A centered grid wider than its viewport loses both outside columns.
+  // Reflow on the non-scrolling axis before calculating rows, total extents
+  // and scroll scaling. Keep the configured tile size if a single tile fits.
+  if (!viewport.isEmpty() && (config.viewType == ViewType::Grid || metrics.isHorizontal)) {
+    const int extent = metrics.isHorizontal ? viewport.height() : viewport.width();
+    const int spacing = metrics.isHorizontal ? metrics.verticalSpacing : metrics.horizontalSpacing;
+    int &cell = metrics.isHorizontal ? metrics.itemHeight : metrics.itemWidth;
+    const int usable = qMax(1, extent - 2 * metrics.margins);
+    cell = qMin(cell, usable);
+    // Negative spacing is supported for overlapping artwork.
+    const qint64 pitch = qMax<qint64>(1, static_cast<qint64>(cell) + spacing);
+    const int capacity = 1 + static_cast<int>((usable - cell) / pitch);
+    metrics.itemsPerRow = qMin(metrics.itemsPerRow, capacity);
+  }
 
   if (metrics.isHorizontal) {
     // axis-flipped layout. itemsPerRow is reinterpreted as

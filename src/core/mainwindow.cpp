@@ -85,6 +85,7 @@
 #include "ui_mainwindow.h"
 #include "uiconstants/timing.h"
 #include "videopreviewwidget.h"
+#include "windowadaptation.h"
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QFileDialog>
@@ -122,6 +123,7 @@ MainWindow::MainWindow(QWidget *parent)
   m_overlayZOrderRegistry = std::make_unique<OverlayZOrderRegistry>(nullptr);
 
   ui->setupUi(this);
+  new WindowAdaptation(this, ui->actionTouchMode, ui->itemScrollArea);
   // Chrome tone (field reports 2026-08-17/18). The top bar first took the
   // GRID's role to kill a seam above the grid; the user then read the
   // result as two-tone against the sidebars, which paint Window. One role

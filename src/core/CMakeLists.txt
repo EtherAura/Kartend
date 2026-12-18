@@ -22,6 +22,10 @@ target_sources(kartend_core PRIVATE
   scrolleventscontroller.cpp
   titlecountshelpers.cpp
   toolbarcontroller.cpp
+  windowadaptation.cpp
+  windowadaptation.h
+  touchbrowser.cpp
+  touchbrowser.h
   datauditcontroller.h
   dbeventscontroller.h
   dialogcontroller.h

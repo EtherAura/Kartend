@@ -15,6 +15,7 @@ class TestMainWindowSmoke : public QObject {
 private slots:
   void testFixtureBuildsWithoutTouchingRealConfig();
   void testTopLevelManagersAreWired();
+  void testCompactWindows();
   void testGridWidthAndZoomShortcutsAreDisambiguated();
 };
 

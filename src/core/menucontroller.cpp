@@ -147,6 +147,9 @@ void MenuController::setupMenuBar() {
   // --- View -------------------------------------------------------------
   setupActionShowMenuBar();
   setupActionShowToolbar();
+  if (m_ctx.ui) {
+    connectVisibilityToggle(m_ctx.ui->actionTouchMode, {}, &ViewSettings::touchMode);
+  }
   setupActionShowStatusBar();
   setupActionShowSidebar();
   setupActionShowCollectionTree();
@@ -517,6 +520,10 @@ void MenuController::applyPersistedViewState() {
   if (m_ctx.ui && m_ctx.ui->actionShowMenuBar && m_ctx.ui->menubar) {
     m_ctx.ui->actionShowMenuBar->setChecked(settings->view.showMenuBar);
     m_ctx.ui->menubar->setVisible(settings->view.showMenuBar);
+  }
+
+  if (m_ctx.ui && m_ctx.ui->actionTouchMode) {
+    m_ctx.ui->actionTouchMode->setChecked(settings->view.touchMode);
   }
 
   // Toolbar

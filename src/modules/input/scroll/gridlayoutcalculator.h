@@ -7,6 +7,7 @@
 #include "uiconstants/listview.h"
 #include <QPoint>
 #include <QRect>
+#include <QSize>
 
 /**
  * @brief Layout metrics for virtual scrolling grid.
@@ -134,10 +135,13 @@ public:
    *        gridWidthSidebarHidden / horizontalGridHeightSidebarHidden values
    *        when configured. Defaults to false so existing call sites that don't
    *        care about sidebar state keep using the primary fields.
+   * @param viewport Visible space in logical pixels. An empty size means the
+   *        collection is being measured before the view is shown.
    * @return Computed grid metrics.
    */
   [[nodiscard]] static GridMetrics calculateMetrics(const CollectionConfig &config, int totalItems,
-                                                    bool sidebarShrinkingActive = false);
+                                                    bool sidebarShrinkingActive = false,
+                                                    QSize viewport = {});
 
   /**
    * @brief Recalculate metrics for filtered view with fewer items.

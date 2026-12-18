@@ -19,6 +19,7 @@ void load(QSettings &settings, ViewSettings &opts) {
   opts.showTitleInPlaceholder = settings.value(keys::kShowTitleInPlaceholder, false).toBool();
   opts.showMenuBar = settings.value(keys::kShowMenuBar, true).toBool();
   opts.showToolbar = settings.value(keys::kShowToolbar, true).toBool();
+  opts.touchMode = settings.value(keys::kTouchMode, false).toBool();
   opts.showStatusBar = settings.value(keys::kShowStatusBar, ViewSettings{}.showStatusBar).toBool();
   opts.scrollbarsOnHoverOnly =
       settings.value(keys::kScrollbarsOnHoverOnly, ViewSettings{}.scrollbarsOnHoverOnly).toBool();
@@ -37,6 +38,7 @@ void save(QSettings &settings, const ViewSettings &opts) {
   settings.setValue(keys::kShowTitleInPlaceholder, opts.showTitleInPlaceholder);
   settings.setValue(keys::kShowMenuBar, opts.showMenuBar);
   settings.setValue(keys::kShowToolbar, opts.showToolbar);
+  settings.setValue(keys::kTouchMode, opts.touchMode);
   settings.setValue(keys::kShowStatusBar, opts.showStatusBar);
   settings.setValue(keys::kScrollbarsOnHoverOnly, opts.scrollbarsOnHoverOnly);
   settings.setValue(keys::kShowToolbarBreadcrumbs, opts.showToolbarBreadcrumbs);

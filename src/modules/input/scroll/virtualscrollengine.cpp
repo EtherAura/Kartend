@@ -544,9 +544,13 @@ void VirtualScrollEngine::cleanupVirtualContainer() {
 }
 
 void VirtualScrollEngine::calculateVirtualMetrics() {
-  // Use GridLayoutCalculator for metrics calculation
-  m_owner->m_metrics = GridLayoutCalculator::calculateMetrics(
-      m_owner->m_context.config, m_owner->m_totalItems, m_owner->m_sidebarShrinkingActive);
+  // Before show, Qt supplies a placeholder viewport size. The resize
+  // handler recalculates once the layout has assigned real space.
+  const auto *area = m_owner->m_mediaScrollArea;
+  const QSize viewport = area && area->isVisible() ? area->viewport()->size() : QSize{};
+  m_owner->m_metrics =
+      GridLayoutCalculator::calculateMetrics(m_owner->m_context.config, m_owner->m_totalItems,
+                                             m_owner->m_sidebarShrinkingActive, viewport);
 
   // List mode: set item width to fill available viewport (minus scrollbar and
   // margins)

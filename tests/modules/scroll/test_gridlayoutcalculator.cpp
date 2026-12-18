@@ -17,6 +17,7 @@ private slots:
 
   // calculateMetrics tests
   void testCalculateMetrics_basicGrid();
+  void viewportLimitsOnlyTheFixedAxis();
   void testCalculateMetrics_singleColumn();
   void testCalculateMetrics_emptyCollection();
 
@@ -80,6 +81,31 @@ void TestGridLayoutCalculator::testCalculateMetrics_basicGrid() {
   QCOMPARE(m_metrics.horizontalSpacing, 10);
   QCOMPARE(m_metrics.verticalSpacing, 10);
   QCOMPARE(m_metrics.totalRows, 5); // 20 items / 4 per row = 5 rows
+}
+
+void TestGridLayoutCalculator::viewportLimitsOnlyTheFixedAxis() {
+  CollectionConfig config = m_config;
+  config.viewType = ViewType::Grid;
+  const auto fit = [&](QSize viewport) {
+    return GridLayoutCalculator::calculateMetrics(config, 11, false, viewport);
+  };
+  const auto grid = fit({430, 300});
+  QCOMPARE(grid.itemsPerRow, 2);
+  QCOMPARE(grid.totalWidth, 430);
+  QCOMPARE(grid.totalRows, 6);
+  QCOMPARE(fit({429, 300}).itemsPerRow, 1);
+  QCOMPARE(fit({160, 300}).itemWidth, 140);
+  QCOMPARE(fit({1200, 300}).itemsPerRow, 4);
+  config.viewType = ViewType::Horizontal;
+  config.gridLayout.horizontalGridHeight = 5;
+  const auto horizontal = fit({430, 590});
+  QCOMPARE(horizontal.itemsPerRow, 2);
+  QCOMPARE(horizontal.totalHeight, 590);
+  QCOMPARE(horizontal.totalRows, 6);
+  QCOMPARE(fit({430, 240}).itemHeight, 220);
+  config.gridLayout.verticalSpacing = -30;
+  QCOMPARE(fit({430, 550}).itemsPerRow, 2);
+  QCOMPARE(config.gridLayout.horizontalGridHeight, 5);
 }
 
 void TestGridLayoutCalculator::testCalculateMetrics_singleColumn() {

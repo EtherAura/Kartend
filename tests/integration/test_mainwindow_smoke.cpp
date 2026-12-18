@@ -1,22 +1,66 @@
 #include "test_mainwindow_smoke.h"
 
 #include "applicationmanager.h"
+#include "applysettingsdialog.h"
 #include "artworkmanager.h"
+#include "artworkwizarddialog.h"
+#include "bindingvisualizerdialog.h"
+#include "bulkeditdialog.h"
 #include "cachemanager.h"
+#include "collectionhealthdialog.h"
+#include "collectionpickerdialog.h"
+#include "commandpalettedialog.h"
+#include "createcollectiondialog.h"
+#include "createsmartplaylistdialog.h"
 #include "databasemanager.h"
+#include "datauditdialog.h"
+#include "datauditfixdialog.h"
+#include "datauditprofiledialog.h"
+#include "datlibraryreviewdialog.h"
 #include "detailspanemanager.h"
+#include "editmetadatadialog.h"
+#include "errordialog.h"
+#include "firstrunwizard.h"
 #include "interactionmanager.h"
+#include "itemartworklinksdialog.h"
+#include "kartmergedialog.h"
+#include "kartpreflightdialog.h"
+#include "kartprogressdialog.h"
+#include "launcherchooserdialog.h"
+#include "launchereditordialog.h"
+#include "launcherimportdialog.h"
+#include "launchpreviewdialog.h"
+#include "layoutprofilesdialog.h"
+#include "libraryonboardingwizard.h"
 #include "mainwindow.h"
 #include "mainwindowfixture.h"
+#include "metadatareviewdialog.h"
+#include "mocks/mockedmainwindowfixture.h"
 #include "navigationmanager.h"
+#include "presentationprofilesdialog.h"
+#include "scrapercredentialsdialog.h"
+#include "scraperesultdialog.h"
+#include "scraperprovidersdialog.h"
 #include "scrollmanager.h"
+#include "searchpresetsdialog.h"
 #include "sessionmanager.h"
+#include "settingsdialog.h"
 #include "settingsmanager.h"
+#include "shortcutsdialog.h"
+#include "statisticsdialog.h"
+#include "variantgroupingdialog.h"
+#include <QAbstractButton>
+#include <QDialogButtonBox>
+#include <QLabel>
+#include <QLineEdit>
+#include <QScrollArea>
+#include <QToolButton>
 
 #include <QAction>
 #include <QDir>
 #include <QKeySequence>
 #include <QList>
+#include <QScreen>
 #include <QStandardPaths>
 #include <QString>
 #include <QTest>
@@ -106,4 +150,104 @@ void TestMainWindowSmoke::testGridWidthAndZoomShortcutsAreDisambiguated() {
     QVERIFY2(!gridInc->shortcuts().contains(seq),
              "zoom-in and grid add-column must not share a QKeySequence");
   }
+}
+
+void TestMainWindowSmoke::testCompactWindows() {
+  CollectionConfig collection;
+  collection.name = QStringLiteral("Example");
+  KartendTest::MockedMainWindowFixture fixture({collection});
+  auto *window = fixture.window();
+  auto *toggle = window->findChild<QAction *>(QStringLiteral("actionTouchMode"));
+  QVERIFY(toggle);
+  auto *library = window->findChild<QScrollArea *>(QStringLiteral("itemScrollArea"));
+  QVERIFY(library);
+  auto *home = window->findChild<QToolButton *>(QStringLiteral("homeButton"));
+  QVERIFY(home);
+  const QRect screen = window->screen()->availableGeometry();
+  auto *title = window->findChild<QLabel *>(QStringLiteral("itemsTitleLabel"));
+  auto *search = window->findChild<QLineEdit *>(QStringLiteral("searchBar"));
+  auto *panel = window->findChild<QWidget *>(QStringLiteral("detailsPaneWidget"));
+  QVERIFY(title && search && panel);
+  // Desktop state restored on a handheld must leave a usable library,
+  // even with an unbroken name and a wide saved sidebar.
+  title->setText(QString(200, u'W'));
+  panel->setFixedWidth(750);
+  window->show();
+  auto *app = window->getApplicationManager();
+  GeneralSettings general;
+  const QList<CollectionConfig> collections{collection};
+  for (bool touch : {false, true}) {
+    toggle->setChecked(touch);
+    auto check = [&](QWidget &widget) {
+      widget.show();
+      // Let child size changes reach the dialog, then lay out its final shell.
+      QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+      QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+      QVERIFY2(screen.contains(widget.frameGeometry()), widget.metaObject()->className());
+      for (auto *box : widget.findChildren<QDialogButtonBox *>()) {
+        if (!box->isVisibleTo(&widget) || box->window() != &widget) continue;
+        for (auto *button : box->buttons()) {
+          if (button->isVisibleTo(box)) {
+            QVERIFY2(box->rect().contains(button->geometry()), widget.metaObject()->className());
+          }
+        }
+      }
+    };
+    check(*window);
+    QVERIFY(library->viewport()->width() >= 180);
+    QVERIFY(search->parentWidget()->rect().contains(search->geometry()));
+    if (touch) {
+      QVERIFY(search->height() >= 44);
+      QVERIFY(home->minimumWidth() >= 44);
+    }
+    const auto checkDialog = [&](QDialog &&dialog) {
+      check(dialog);
+      if (auto *wizard = qobject_cast<QWizard *>(&dialog)) {
+        for (int id : wizard->pageIds()) {
+          wizard->setStartId(id);
+          wizard->restart();
+          check(dialog);
+        }
+      }
+      dialog.hide();
+    };
+    checkDialog(ShortcutsDialog(window));
+    checkDialog(DatAuditDialog(window));
+    checkDialog(SettingsDialog(window, collections, 0));
+    checkDialog(FirstRunWizard(false, window));
+    checkDialog(LibraryOnboardingWizard(window));
+    checkDialog(BindingVisualizerDialog(&general, nullptr, window));
+    checkDialog(CommandPaletteDialog(window));
+    checkDialog(ErrorDialog(window));
+    checkDialog(SearchPresetsDialog(window));
+    checkDialog(StatisticsDialog(app->getDatabaseManager(), &collections, false, &general,
+                                 app->getSettingsManager(), window));
+    checkDialog(CollectionPickerDialog(collections, {}, {}, window));
+    checkDialog(CreateCollectionDialog(window));
+    checkDialog(CreateSmartPlaylistDialog(window));
+    checkDialog(ItemArtworkLinksDialog(window));
+    checkDialog(LauncherImportDialog(window));
+    checkDialog(DatAuditFixDialog({}, window));
+    checkDialog(DatAuditProfileDialog({}, &collections, window));
+    checkDialog(DatLibraryReviewDialog({}, {}, {}, {}, window));
+    checkDialog(ArtworkWizardDialog(window));
+    checkDialog(BulkEditDialog(window));
+    checkDialog(CollectionHealthDialog(window));
+    checkDialog(EditMetadataDialog(window));
+    checkDialog(LaunchPreviewDialog(window));
+    checkDialog(MetadataReviewDialog(window));
+    checkDialog(VariantGroupingDialog({}, window));
+    checkDialog(KartMergeDialog({}, {}, {}, window));
+    checkDialog(KartPreflightDialog({}, window));
+    checkDialog(KartProgressDialog(QStringLiteral("Loading"), window));
+    checkDialog(LauncherChooserDialog(window, collection.name, {QStringLiteral("Player")}, 0));
+    checkDialog(LauncherEditorDialog(window, {}, QStringLiteral("Player")));
+    checkDialog(ScraperCredentialsDialog(&general, app->getSettingsManager(), window));
+    checkDialog(ScraperProvidersDialog(&general, window));
+    checkDialog(LayoutProfilesDialog(window));
+    checkDialog(PresentationProfilesDialog(window));
+    checkDialog(ApplySettingsDialog(ApplySettingsDialog::Mode::Push, collections, 0));
+    checkDialog(ScrapeResultDialog(nullptr, {}, window));
+  }
+  toggle->setChecked(false);
 }
