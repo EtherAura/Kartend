@@ -1,5 +1,6 @@
 #include "databaseschema.h"
 
+#include <mutex>
 #include <QDir>
 #include <QSqlDatabase>
 #include <QSqlError>
@@ -14,6 +15,32 @@ using ErrorUtils::ErrorCode;
 using ErrorUtils::ErrorContext;
 
 namespace DatabaseSchema {
+
+namespace {
+// A scan can start as a scrape writer registers or removes its own connection.
+// Distinct names still contend on Qt's global registry. Use one visible lock
+// across those calls so TSan sees the ordering even with uninstrumented Qt.
+// Never hold it for SQLite I/O, queries, or worker shutdown.
+std::mutex registryMutex;
+} // namespace
+
+QSqlDatabase registerConnection(const QString &name) {
+  std::lock_guard guard(registryMutex);
+  if (QSqlDatabase::contains(name)) {
+    return QSqlDatabase::database(name, /*open=*/false);
+  }
+  return QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), name);
+}
+
+QSqlDatabase lookupConnection(const QString &name) {
+  std::lock_guard guard(registryMutex);
+  return QSqlDatabase::database(name, /*open=*/false);
+}
+
+void removeConnection(const QString &name) {
+  std::lock_guard guard(registryMutex);
+  QSqlDatabase::removeDatabase(name);
+}
 
 bool openConnection(QSqlDatabase &db, const QString &dbPath) {
   if (!QDir().mkpath(dbPath)) {

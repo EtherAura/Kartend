@@ -63,6 +63,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed blank tiles at the end of a collection after launcher imports refreshed in the background.
 - Fixed an issue that could leave artwork missing from a newly created game tile after another tile was removed.
 - The Scraper saves item art to inherited artwork folders, reports missing destinations, and counts media saved during interactive scrapes.
+- When a library scan and a metadata scrape start together, they now register
+  their database connections one at a time. Scan workers release their cached
+  connection before removing it at shutdown.
 
 ## [0.0.29] - 2026-12-11
 

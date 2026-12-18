@@ -34,14 +34,14 @@ ScrapeWriteWorker::~ScrapeWriteWorker() {
   if (m_db.isValid()) {
     m_db.close();
     m_db = QSqlDatabase();
-    QSqlDatabase::removeDatabase(m_connectionName);
+    DatabaseSchema::removeConnection(m_connectionName);
   }
 }
 
 void ScrapeWriteWorker::openConnection() {
   if (m_db.isValid() && m_db.isOpen()) return;
 
-  m_db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), m_connectionName);
+  m_db = DatabaseSchema::registerConnection(m_connectionName);
   const QString dbPath = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
   if (!DatabaseSchema::openConnection(m_db, dbPath)) {
     qCWarning(lcScrapeWriteWorker)
@@ -49,7 +49,7 @@ void ScrapeWriteWorker::openConnection() {
     // Leave m_db invalid; performWrite will fail-fast and the runner
     // surfaces per-item save errors via its existing error path.
     m_db = QSqlDatabase();
-    QSqlDatabase::removeDatabase(m_connectionName);
+    DatabaseSchema::removeConnection(m_connectionName);
     return;
   }
   // Same pragmas as the main connection (WAL, synchronous=NORMAL, etc.) —
@@ -80,7 +80,7 @@ void ScrapeWriteWorker::openConnection() {
            "failures.";
     m_db.close();
     m_db = QSqlDatabase();
-    QSqlDatabase::removeDatabase(m_connectionName);
+    DatabaseSchema::removeConnection(m_connectionName);
   }
 }
 
@@ -88,7 +88,7 @@ void ScrapeWriteWorker::closeConnection() {
   if (!m_db.isValid()) return;
   m_db.close();
   m_db = QSqlDatabase();
-  QSqlDatabase::removeDatabase(m_connectionName);
+  DatabaseSchema::removeConnection(m_connectionName);
 }
 
 void ScrapeWriteWorker::performWrite(quint64 requestId, const QString &collectionUuid,
