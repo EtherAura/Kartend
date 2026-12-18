@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <initializer_list>
+#include <mutex>
+#include <shared_mutex>
 
 #include <QDir>
 #include <QDirIterator>
@@ -13,7 +15,6 @@
 #include <QFileInfo>
 #include <QPainter>
 #include <QPainterPath>
-#include <QReadWriteLock>
 #include <QtConcurrent>
 #include <QThreadPool>
 
@@ -225,7 +226,7 @@ void DirectoryCache::ensureDirectoryCached(const QString &directory) {
   // NOTE: This is now called WITHOUT the lock held.
   // Check if already cached first (with brief read lock).
   {
-    QReadLocker locker(&m_lock);
+    std::shared_lock locker(m_lock);
     if (m_cache.contains(directory)) {
       return;
     }
@@ -241,7 +242,7 @@ void DirectoryCache::ensureDirectoryCached(const QString &directory) {
 
   // Now briefly lock to insert results
   {
-    QWriteLocker locker(&m_lock);
+    std::lock_guard locker(m_lock);
     // Double-check another thread didn't cache it while we were scanning
     if (!m_cache.contains(directory)) {
       m_cache.insert(directory, dirContents);
@@ -284,7 +285,7 @@ QString DirectoryCache::findDiscFallbackInDirectory(const QString &baseName,
     return {};
   }
   const QString key = baseMatchKey(baseName);
-  QReadLocker locker(&m_lock);
+  std::shared_lock locker(m_lock);
   const auto dirIt = m_cache.constFind(artworkDirectory);
   if (dirIt == m_cache.constEnd()) {
     // Cold. Not queued from here on purpose: every caller arrives after an
@@ -319,7 +320,7 @@ QString DirectoryCache::findInDirectory(const QString &baseName, const QString &
     // Shared read lock (Kartend-s723v): the hit path only reads, so
     // concurrent per-tile lookups from the GUI + worker threads no longer
     // serialise on one global mutex during scroll storms.
-    QReadLocker locker(&m_lock);
+    std::shared_lock locker(m_lock);
 
     qint64 afterLock = lcPerfTrace().isDebugEnabled() ? timer.elapsed() : 0;
 
@@ -345,8 +346,9 @@ QString DirectoryCache::findInDirectory(const QString &baseName, const QString &
                              << "dir=" << artworkDirectory;
       }
     } else if (lcPerfTrace().isDebugEnabled()) {
-      static int queuedLogCount = 0;
-      if (++queuedLogCount <= 10) {
+      // Readers run concurrently even when tracing is enabled.
+      static QAtomicInteger<unsigned> queuedLogCount{0};
+      if (queuedLogCount.fetchAndAddRelaxed(1) < 10) {
         qCDebug(lcPerfTrace) << "findInDirectory: QUEUED lockMs=" << afterLock
                              << "cacheSize=" << m_cache.size()
                              << "queueSize=" << m_queuedDirectories.size()
@@ -358,7 +360,7 @@ QString DirectoryCache::findInDirectory(const QString &baseName, const QString &
   // Non-blocking: if not cached, queue for background scan and return empty.
   // The queue insert needs the write lock, taken only on this cold path.
   if (!dirCached) {
-    QWriteLocker locker(&m_lock);
+    std::lock_guard locker(m_lock);
     m_queuedDirectories.insert(artworkDirectory);
     return {};
   }
@@ -385,7 +387,7 @@ QString DirectoryCache::findInDirectory(const QString &baseName, const QString &
     // Found a new file on disk. Patch the cache and return. Both lock
     // scopes are short — the filesystem probe runs unlocked so other
     // lookups aren't serialised behind it.
-    QWriteLocker patchLocker(&m_lock);
+    std::lock_guard patchLocker(m_lock);
     DirectoryListing &listing = m_cache[artworkDirectory];
     const QString candidateFileName = QFileInfo(candidate).fileName();
     // A listing patched before any scan entry exists (dir cached empty, file
@@ -401,7 +403,7 @@ QString DirectoryCache::findInDirectory(const QString &baseName, const QString &
     return candidate;
   }
   {
-    QWriteLocker patchLocker(&m_lock);
+    std::lock_guard patchLocker(m_lock);
     m_cache[artworkDirectory].byKey.insert(key, QString());
     ++m_contentsGeneration;
   }
@@ -435,7 +437,7 @@ void DirectoryCache::prewarmDirectories(const QStringList &directories) {
   // Filter out empty directories and already-cached ones
   QStringList toProcess;
   {
-    QReadLocker locker(&m_lock);
+    std::shared_lock locker(m_lock);
     for (const QString &dir : expanded) {
       if (!dir.isEmpty() && !m_cache.contains(dir)) {
         toProcess.append(dir);
@@ -455,7 +457,7 @@ void DirectoryCache::prewarmDirectories(const QStringList &directories) {
     ensureDirectoryCached(dir);
     // Brief lock to update queue
     {
-      QWriteLocker locker(&m_lock);
+      std::lock_guard locker(m_lock);
       m_queuedDirectories.remove(dir);
     }
   });
@@ -483,7 +485,7 @@ void DirectoryCache::refreshDirectories(const QStringList &directories) {
     listings.append(scanListing(dir));
   }
 
-  QWriteLocker locker(&m_lock);
+  std::lock_guard locker(m_lock);
   for (int i = 0; i < toProcess.size(); ++i) {
     m_cache.insert(toProcess.at(i), listings.at(i));
     // These are cached now, so nothing is left waiting on a background walk.
@@ -515,7 +517,7 @@ void DirectoryCache::schedulePrewarm(const QStringList &directories) {
   // processQueuedDirectories(), so whatever lands here still gets scanned by
   // the walk that displaced us.
   {
-    QWriteLocker locker(&m_lock);
+    std::lock_guard locker(m_lock);
     for (const QString &dir : directories) {
       if (!dir.isEmpty() && !m_cache.contains(dir)) {
         m_queuedDirectories.insert(dir);
@@ -538,7 +540,7 @@ void DirectoryCache::schedulePrewarm(const QStringList &directories) {
     // queueing continuously cannot pin this thread.
     for (int pass = 0; pass < 3; ++pass) {
       processQueuedDirectories();
-      QReadLocker locker(&m_lock);
+      std::shared_lock locker(m_lock);
       if (m_queuedDirectories.isEmpty()) {
         break;
       }
@@ -553,7 +555,7 @@ void DirectoryCache::processQueuedDirectories() {
   // Called from background thread - uses parallel processing for speed.
   QStringList toProcess;
   {
-    QReadLocker locker(&m_lock);
+    std::shared_lock locker(m_lock);
     toProcess = m_queuedDirectories.values();
   }
 
@@ -568,7 +570,7 @@ void DirectoryCache::processQueuedDirectories() {
     ensureDirectoryCached(dir);
     // Brief lock just to update queue
     {
-      QWriteLocker locker(&m_lock);
+      std::lock_guard locker(m_lock);
       m_queuedDirectories.remove(dir);
     }
   });
@@ -578,7 +580,7 @@ bool DirectoryCache::isDirectoryQueued(const QString &directory) const {
   if (directory.isEmpty()) {
     return false;
   }
-  QReadLocker locker(&m_lock);
+  std::shared_lock locker(m_lock);
   return m_queuedDirectories.contains(directory);
 }
 
@@ -586,7 +588,7 @@ bool DirectoryCache::isDirectoryCached(const QString &directory) const {
   if (directory.isEmpty()) {
     return false;
   }
-  QReadLocker locker(&m_lock);
+  std::shared_lock locker(m_lock);
   return m_cache.contains(directory);
 }
 
@@ -594,7 +596,7 @@ bool DirectoryCache::areDirectoriesCached(const QStringList &directories) const 
   if (directories.isEmpty()) {
     return false;
   }
-  QReadLocker locker(&m_lock);
+  std::shared_lock locker(m_lock);
   for (const QString &dir : directories) {
     if (dir.isEmpty() || !m_cache.contains(dir)) {
       return false;
@@ -604,7 +606,7 @@ bool DirectoryCache::areDirectoriesCached(const QStringList &directories) const 
 }
 
 quint64 DirectoryCache::contentsGeneration() const {
-  QReadLocker locker(&m_lock);
+  std::shared_lock locker(m_lock);
   return m_contentsGeneration;
 }
 
@@ -612,7 +614,7 @@ QSet<QString> DirectoryCache::collectPositiveKeys(const QStringList &directories
   QSet<QString> keys;
   QStringList uncached;
   {
-    QReadLocker locker(&m_lock);
+    std::shared_lock locker(m_lock);
     for (const QString &dir : directories) {
       const auto dirIt = m_cache.constFind(dir);
       if (dirIt == m_cache.constEnd()) {
@@ -638,7 +640,7 @@ QSet<QString> DirectoryCache::collectPositiveKeys(const QStringList &directories
   // Mirror findInDirectory's non-blocking contract: uncached directories are
   // queued for a background scan instead of being scanned here.
   if (!uncached.isEmpty()) {
-    QWriteLocker locker(&m_lock);
+    std::lock_guard locker(m_lock);
     for (const QString &dir : uncached) {
       m_queuedDirectories.insert(dir);
     }
@@ -650,7 +652,7 @@ QHash<QString, QString> DirectoryCache::collectPositivePaths(const QStringList &
   QHash<QString, QString> paths;
   QStringList uncached;
   {
-    QReadLocker locker(&m_lock);
+    std::shared_lock locker(m_lock);
     // Pass 1 — exact names, in cascade order. `contains` is the priority rule:
     // the first directory that carries a key keeps it, so front/ outranks the
     // flat root, which outranks box/ (Kartend-u67w0), matching
@@ -693,7 +695,7 @@ QHash<QString, QString> DirectoryCache::collectPositivePaths(const QStringList &
   // Mirror findInDirectory's non-blocking contract: uncached directories are
   // queued for a background scan instead of being scanned here.
   if (!uncached.isEmpty()) {
-    QWriteLocker locker(&m_lock);
+    std::lock_guard locker(m_lock);
     for (const QString &dir : uncached) {
       m_queuedDirectories.insert(dir);
     }
@@ -702,7 +704,7 @@ QHash<QString, QString> DirectoryCache::collectPositivePaths(const QStringList &
 }
 
 void DirectoryCache::clear() {
-  QWriteLocker locker(&m_lock);
+  std::lock_guard locker(m_lock);
   m_cache.clear();
   m_queuedDirectories.clear();
   ++m_contentsGeneration;

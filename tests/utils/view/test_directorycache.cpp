@@ -7,6 +7,7 @@
 // so every slot starts with clear() and uses its own QTemporaryDir.
 #include "artworkutils.h"
 
+#include <barrier>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -15,6 +16,7 @@
 #include <QSet>
 #include <QTemporaryDir>
 #include <QTest>
+#include <thread>
 
 using ArtworkUtils::DirectoryCache;
 
@@ -40,6 +42,7 @@ private slots:
   void nonexistentDirectory_cachedAsEmpty();
   void baseNameLookup_doesNotDoubleStripDottedStems();
   void schedulePrewarm_queuesEvenWhenAWalkIsAlreadyInFlight();
+  void schedulePrewarm_preservesConcurrentLookups();
   void artworkLookupDirectories_listsFrontThenRootThenSubdirs();
   void areDirectoriesCached_falseWhileAnyCascadeEntryIsCold();
 
@@ -77,6 +80,41 @@ void TestDirectoryCache::coldDirectory_queuesAndReturnsEmpty() {
   QVERIFY(!DirectoryCache::instance().isDirectoryQueued(tmp.path()));
   QCOMPARE(DirectoryCache::instance().findInDirectory(QStringLiteral("title"), tmp.path()),
            tmp.path() + "/title.png");
+}
+
+// Repeated collection changes can request a prewarm while another thread
+// is using the same listing. Start both sides together on every pass so the
+// lock is exercised under contention even on a very small fixture.
+void TestDirectoryCache::schedulePrewarm_preservesConcurrentLookups() {
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  const QString root = tmp.path();
+  const QString cover = tmp.filePath(QStringLiteral("cover.png"));
+  writeFile(cover);
+  auto &cache = DirectoryCache::instance();
+  cache.refreshDirectories({root});
+  const quint64 generation = cache.contentsGeneration();
+
+  constexpr int rounds = 64;
+  std::barrier<> nextRound(2);
+  bool allFound = true;
+  std::thread reader([&] {
+    for (int i = 0; i < rounds; ++i) {
+      nextRound.arrive_and_wait();
+      for (int j = 0; j < 8; ++j) {
+        if (cache.findInDirectory(QStringLiteral("cover"), root) != cover) allFound = false;
+      }
+    }
+  });
+  for (int i = 0; i < rounds; ++i) {
+    nextRound.arrive_and_wait();
+    cache.schedulePrewarm({root});
+  }
+  reader.join();
+
+  QVERIFY(allFound);
+  QVERIFY(!cache.isDirectoryQueued(root));
+  QCOMPARE(cache.contentsGeneration(), generation);
 }
 
 void TestDirectoryCache::cachedDirectory_findsExistingFile() {
