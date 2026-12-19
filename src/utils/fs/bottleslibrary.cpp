@@ -273,7 +273,7 @@ auto parseConfig(const QString &configPath) -> Bottle {
     } else if (field == QLatin1String("icon")) {
       // Bottles stores a themed icon name ("com.usebottles.bottles-program")
       // for most programs; only an actual file is usable as artwork.
-      if (QDir::isAbsolutePath(parsed) && QFileInfo::exists(parsed)) {
+      if (QDir::isAbsolutePath(parsed) && QFileInfo(parsed).isFile()) {
         current.iconPath = parsed;
       }
     }
