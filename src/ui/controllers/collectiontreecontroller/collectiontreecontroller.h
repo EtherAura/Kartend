@@ -115,13 +115,14 @@ public:
   /// moves on, and the two visibly disagree.
   void refreshDesktopTint();
 
+  /// Whether the panel itself is shown, even before the window is visible.
   [[nodiscard]] bool isPanelVisible() const;
   /// The tree widget, for focus checks (EventManager bypass) and tests.
   [[nodiscard]] QTreeWidget *treeWidget() const { return m_tree; }
   [[nodiscard]] QWidget *panel() const { return m_panel; }
 
 signals:
-  /// Mirrors the panel's effective visibility for menu-action sync.
+  /// Mirrors the panel's own visibility for menu-action sync.
   void visibilityChanged(bool visible);
 
 protected:

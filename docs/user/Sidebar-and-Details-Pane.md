@@ -47,6 +47,8 @@ It has its own settings, its own dock side, and its own toggle:
 | Settings | Settings Dialog → **Sidebar** tab | Same tab, its own group |
 
 **Toggling it.** Press `F6` or choose **View → Show Collection Tree**.
+The checkmark follows the current collection’s saved visibility when
+you start Kartend or switch collections.
 The optional alternate key is unbound by default. Set it under Settings
 Dialog → **Controls** → *Toggle Collection Tree*. On a gamepad it is
 **L1** by default, rebindable in the same place.

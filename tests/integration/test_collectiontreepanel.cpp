@@ -77,6 +77,88 @@ void TestCollectionTreePanel::hiddenTree_leavesNoIndicatorBehind() {
            "a hidden tree must leave nothing on screen");
 }
 
+void TestCollectionTreePanel::showCollectionTree_tracksStartupTogglesAndCollectionSwitches() {
+  QTemporaryDir shownDir;
+  QTemporaryDir hiddenDir;
+  for (const auto *dir : {&shownDir, &hiddenDir}) {
+    QVERIFY(dir->isValid());
+    QFile media(QDir(dir->path()).filePath(QStringLiteral("clip.mp4")));
+    QVERIFY(media.open(QIODevice::WriteOnly));
+    QCOMPARE(media.write("fake video bytes"), 16);
+  }
+
+  CollectionConfig shown;
+  shown.name = QStringLiteral("With tree");
+  shown.type = QStringLiteral("video");
+  shown.mediaDirectory = shownDir.path();
+  shown.extensions = QStringList{QStringLiteral("mp4")};
+  shown.collectionTree.treeVisible = true;
+  CollectionConfig hidden = shown;
+  hidden.name = QStringLiteral("Without tree");
+  hidden.mediaDirectory = hiddenDir.path();
+  hidden.collectionTree.treeVisible = false;
+  hidden.collectionTree.treePosition = DetailsPanePosition::Right;
+  hidden.collectionTree.treeJustification = SidebarJustification::BelowToolbar;
+
+  KartendTest::MainWindowFixture fixture([&]() {
+    ApplicationContext seedCtx;
+    SettingsManager seedSettings(&seedCtx);
+    GeneralSettings settings;
+    settings.startup.firstRunComplete = true;
+    settings.startup.startupCollection = shown.name;
+    if (seedSettings.saveGeneralSettings(settings).isError() ||
+        seedSettings.saveCollections({shown, hidden}).isError()) {
+      qFatal("failed to seed the sandbox collection INI");
+    }
+  });
+  MainWindow *win = fixture.window();
+  QVERIFY(win);
+  auto *panel = win->findChild<QWidget *>(QStringLiteral("collectionTreePanel"));
+  auto *action = win->findChild<QAction *>(QStringLiteral("actionShowCollectionTree"));
+  auto *nav = win->getApplicationManager()->getNavigationManager();
+  QVERIFY(panel);
+  QVERIFY(action);
+  QVERIFY(nav);
+
+  // The root panel is already enabled before the window's first show.
+  // Restoring the visible collection won't produce a visibility transition.
+  QVERIFY(!panel->isHidden());
+  QVERIFY(action->isChecked());
+  win->show();
+  QVERIFY(QTest::qWaitForWindowExposed(win));
+  QTRY_VERIFY_WITH_TIMEOUT(win->m_currentCollectionIndex >= 0, 10000);
+  const int shownIndex = win->m_currentCollectionIndex;
+  QCOMPARE(win->m_collections.at(shownIndex).name, shown.name);
+  QVERIFY(panel->isVisible());
+  QVERIFY(action->isChecked());
+
+  win->activateWindow();
+  QTRY_VERIFY(win->isActiveWindow());
+  QTest::keyClick(win, Qt::Key_F6);
+  QVERIFY(!panel->isVisible());
+  QVERIFY(!action->isChecked());
+  action->trigger();
+  QVERIFY(panel->isVisible());
+  QVERIFY(action->isChecked());
+
+  int hiddenIndex = -1;
+  for (int i = 0; i < win->m_collections.size(); ++i) {
+    if (win->m_collections.at(i).name == hidden.name) {
+      hiddenIndex = i;
+      break;
+    }
+  }
+  QVERIFY(hiddenIndex >= 0);
+  QVERIFY(nav->showCollectionItems(hiddenIndex));
+  QTRY_COMPARE(win->m_currentCollectionIndex, hiddenIndex);
+  QVERIFY(!panel->isVisible());
+  QVERIFY(!action->isChecked());
+  QVERIFY(nav->showCollectionItems(shownIndex));
+  QTRY_COMPARE(win->m_currentCollectionIndex, shownIndex);
+  QVERIFY(panel->isVisible());
+  QVERIFY(action->isChecked());
+}
+
 void TestCollectionTreePanel::tree_opensFullyExpanded_onFreshSession() {
   CollectionConfig shell;
   shell.name = QStringLiteral("Shell");
@@ -1828,9 +1910,11 @@ void TestCollectionTreePanel::navigationSide_isSharedBySidebarSettingsAndViewMen
 
   auto *settings = win->findChild<QAction *>(QStringLiteral("actionSettings"));
   auto *view = win->findChild<QMenu *>(QStringLiteral("menuView"));
+  auto *showTree = win->findChild<QAction *>(QStringLiteral("actionShowCollectionTree"));
   QVERIFY(settings);
   QVERIFY(settings->isEnabled());
   QVERIFY(view);
+  QVERIFY(showTree);
   QMenu *positionMenu = nullptr;
   for (QAction *action : view->actions()) {
     if (action->text() == QStringLiteral("Collection Tree Position")) {
@@ -1854,6 +1938,7 @@ void TestCollectionTreePanel::navigationSide_isSharedBySidebarSettingsAndViewMen
   win->show();
   QVERIFY(QTest::qWaitForWindowExposed(win));
   QTRY_VERIFY_WITH_TIMEOUT(hasSide(DetailsPanePosition::Right), 10000);
+  QVERIFY(showTree->isChecked());
 
   auto verifyMenuSide = [&](DetailsPanePosition side) {
     // Showing the submenu refreshes its checkmarks for the active collection.
@@ -1929,6 +2014,7 @@ void TestCollectionTreePanel::navigationSide_isSharedBySidebarSettingsAndViewMen
 
   useSidebarSettings(true);
   QTRY_VERIFY(hasSide(DetailsPanePosition::Left));
+  QVERIFY(showTree->isChecked());
   const auto savedLeft = savedSide();
   QVERIFY(savedLeft.has_value());
   QCOMPARE(*savedLeft, DetailsPanePosition::Left);
@@ -1937,6 +2023,7 @@ void TestCollectionTreePanel::navigationSide_isSharedBySidebarSettingsAndViewMen
   QVERIFY(right->isEnabled());
   right->trigger();
   QTRY_VERIFY(hasSide(DetailsPanePosition::Right));
+  QVERIFY(showTree->isChecked());
   // View-menu changes debounce the INI write after updating the live layout.
   QTRY_VERIFY(savedSide() == DetailsPanePosition::Right);
   useSidebarSettings(false);
@@ -2335,12 +2422,14 @@ void TestCollectionTreePanel::navigationJustification_movesBetweenRowsThroughSid
   auto *panel = win->findChild<QWidget *>(QStringLiteral("collectionTreePanel"));
   auto *gridScroll = win->findChild<QWidget *>(QStringLiteral("itemScrollArea"));
   auto *settings = win->findChild<QAction *>(QStringLiteral("actionSettings"));
+  auto *showTree = win->findChild<QAction *>(QStringLiteral("actionShowCollectionTree"));
   const auto *outerRow = win->m_sidebarRowLayout;
   const auto *contentRow = win->m_mainHorizontalLayout;
   const auto *column = win->m_toolbarColumnWidget;
   QVERIFY(panel);
   QVERIFY(gridScroll);
   QVERIFY(settings);
+  QVERIFY(showTree);
   QVERIFY(outerRow);
   QVERIFY(contentRow);
   QVERIFY(column);
@@ -2432,11 +2521,13 @@ void TestCollectionTreePanel::navigationJustification_movesBetweenRowsThroughSid
 
   QVERIFY(applyJustification(SidebarJustification::BelowToolbar, SidebarJustification::FullHeight));
   QTRY_VERIFY(hasDock(SidebarJustification::FullHeight));
+  QVERIFY(showTree->isChecked());
   verifySavedJustification(QStringLiteral("full-height"));
   if (QTest::currentTestFailed()) return;
 
   QVERIFY(applyJustification(SidebarJustification::FullHeight, SidebarJustification::BelowToolbar));
   QTRY_VERIFY(hasDock(SidebarJustification::BelowToolbar));
+  QVERIFY(showTree->isChecked());
   verifySavedJustification(QStringLiteral("below-toolbar"));
 }
 
