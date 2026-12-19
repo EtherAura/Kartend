@@ -6,6 +6,7 @@
 #include "applicationcontext.h"
 #include "collection/collectioncontext.h"
 #include "collection/hierarchyhelpers.h"
+#include "collection/typehelpers.h"
 #include "colorcontrast.h"
 #include "emptystatewidget.h"
 #include "iartworkmanager.h"
@@ -140,6 +141,33 @@ auto NavigationManager::updateItemsPageTitle(int collectionIndex) -> void {
   }
 }
 
+auto NavigationManager::resetOutOfRangeSelection(int previousTotal) -> bool {
+  const int total = scrollMgr()->getTotalItems();
+  if (total >= previousTotal || !interactionMgr() ||
+      scrollMgr()->hasPendingSelectionRestoreByPath()) {
+    return false;
+  }
+
+  const int current = interactionMgr()->currentSelectedIndex();
+  if (current >= 0 && current < total) {
+    return false;
+  }
+  // A cached restore may still be waiting for its timer. Leave it alone
+  // if it fits, or if the user has already cancelled it.
+  if (current < 0 && ((state() && state()->selectionRestore().userSelectionMade) ||
+                      (total > 0 && calculateSelectionIndex(previousTotal) < total))) {
+    return false;
+  }
+
+  // Invalidate the old timer even at zero. A later nonempty count must
+  // be free to schedule its own restore.
+  interactionMgr()->resetSelectionRestoreState();
+  if (current >= 0) {
+    interactionMgr()->clearSelectionAndFocus();
+  }
+  return true;
+}
+
 void NavigationManager::onItemCountLoaded(int count, int requestToken) {
   qCWarning(lcScanFlow) << "onItemCountLoaded ENTRY: count=" << count << "token=" << requestToken
                         << "expected=" << m_itemCountRequestToken;
@@ -178,36 +206,40 @@ void NavigationManager::onItemCountLoaded(int count, int requestToken) {
                         << "bgRefresh=" << m_backgroundCountRefreshInProgress
                         << "bgIdx=" << m_backgroundCountRefreshCollectionIndex << "curIdx=" << idx;
 
+  bool selectLastAfterShrink = false;
   if (m_backgroundCountRefreshInProgress && m_backgroundCountRefreshCollectionIndex == idx &&
       scrollMgr()) {
+    m_backgroundCountRefreshInProgress = false;
+    m_backgroundCountRefreshCollectionIndex = -1;
     const int currentViewItems = scrollMgr()->getTotalItems();
     qCWarning(lcScanFlow) << "bgRefresh path: currentViewItems=" << currentViewItems
                           << "count=" << count;
-    // Background scan completed. If the view already has items and count is the
-    // same or lower, just update without resetting scroll/selection state.
-    // If count INCREASED (new items from scan), do a full rebuild to load them.
     if (NavigationHelpers::shouldSkipRebuildAfterBackgroundRefresh(currentViewItems, count)) {
-      m_backgroundCountRefreshInProgress = false;
-      m_backgroundCountRefreshCollectionIndex = -1;
-
       scrollMgr()->updateMediaItemCount(count);
-      if (artworkMgr() && artworkMgr()->getTimerCoordinator()) {
-        artworkMgr()->getTimerCoordinator()->scheduleViewportUpdate();
+
+      // A scan can remove rows after the first count matched the cache.
+      // Recheck every shrink, preserving an in-range selection.
+      if (!searchActive && resetOutOfRangeSelection(currentViewItems)) {
+        selectLastAfterShrink = scrollMgr()->getTotalItems() > 0;
       }
-      if (m_refreshTitleCounts) {
-        m_refreshTitleCounts();
+
+      // Resizing keeps the cached prefix. If the old selection disappeared,
+      // rebuild below so the new last tile gets its actual path from the DB.
+      if (!selectLastAfterShrink) {
+        if (artworkMgr() && artworkMgr()->getTimerCoordinator()) {
+          artworkMgr()->getTimerCoordinator()->scheduleViewportUpdate();
+        }
+        if (m_refreshTitleCounts) {
+          m_refreshTitleCounts();
+        }
+        if (databaseMgr() && m_collections) {
+          databaseMgr()->updateCachedCounts((*m_collections));
+        }
+        return;
       }
-      if (databaseMgr() && m_collections) {
-        databaseMgr()->updateCachedCounts((*m_collections));
-      }
-      return;
     }
-    // View is empty OR count increased - clear the refresh flags and fall
-    // through to full rebuild so the newly-scanned items are displayed.
     qCWarning(lcScanFlow) << "Count changed or view empty, falling through to "
                              "full rebuild";
-    m_backgroundCountRefreshInProgress = false;
-    m_backgroundCountRefreshCollectionIndex = -1;
   }
 
   const bool forceTopForThisLoad = m_forceTopOnNextItemsViewLoad;
@@ -237,6 +269,8 @@ void NavigationManager::onItemCountLoaded(int count, int requestToken) {
       // extracted to NavigationHelpers.
       subcollections =
           NavigationHelpers::filterSubcollectionsByName(subcollections, *m_collections, searchText);
+    } else {
+      CollectionUtils::filterSubcollectionTiles(subcollections, context, *m_collections);
     }
   }
 
@@ -245,7 +279,7 @@ void NavigationManager::onItemCountLoaded(int count, int requestToken) {
   int virtualFolderCount =
       suppressVirtualFolders ? 0 : CollectionUtils::countVirtualFolders(context.config);
 
-  int totalItems = subcollections.size() + virtualFolderCount + count;
+  const int totalItems = subcollections.size() + virtualFolderCount + count;
 
   qCDebug(lcSearchDiag) << QString("onItemCountLoaded: subcollections=%1 virtualFolders=%2 "
                                    "dbCount=%3 totalItems=%4")
@@ -284,7 +318,7 @@ void NavigationManager::onItemCountLoaded(int count, int requestToken) {
     rememberedSelIdx = lookupRememberedSelectionIndex(totalItems);
   }
 
-  int selIdx = calculateSelectionIndex(totalItems);
+  int selIdx = selectLastAfterShrink ? totalItems - 1 : calculateSelectionIndex(totalItems);
 
   if (forceTopForThisLoad && !searchActive && rememberedSelIdx < 0) {
     selIdx = 0;

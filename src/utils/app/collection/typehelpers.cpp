@@ -12,6 +12,7 @@
 #include <QSet>
 
 #include "artworkutils.h"
+#include "collectioncontext.h"
 #include "pathutils.h"
 
 namespace CollectionUtils {
@@ -94,6 +95,21 @@ QString effectiveCollectionType(int collectionIndex, const QList<CollectionConfi
     current = c.parentCollectionIndex;
   }
   return {};
+}
+
+void filterSubcollectionTiles(QList<int> &children, const CollectionContext &context,
+                              const QList<CollectionConfig> &collections) {
+  if (context.hasSubcollectionOverride || children.isEmpty()) {
+    return;
+  }
+  if (context.hideSubcollectionTiles) {
+    children.clear();
+  } else if (!context.collectionTypeFilter.isEmpty()) {
+    const QString filterLower = context.collectionTypeFilter.toLower();
+    children.removeIf([&](int idx) {
+      return effectiveCollectionType(idx, collections).toLower() != filterLower;
+    });
+  }
 }
 
 QStringList collectAllCollectionTypes(const QList<CollectionConfig> &collections) {

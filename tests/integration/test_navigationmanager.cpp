@@ -7,6 +7,8 @@
 #include "collection/collectioncontext.h"
 #include "collection/hierarchyhelpers.h"
 #include "collection/typehelpers.h"
+#include "detailspane.h"
+#include "detailspanemanager.h"
 #include "emptystatewidget.h"
 #include "errorutils.h"
 #include "idatabasemanager.h"
@@ -14,8 +16,7 @@
 #include "isettingsmanager.h"
 #include "launcherimportservice.h"
 #include "mainwindow.h"
-// Kartend-rxaru: the after-count start-up restore needs the real count reply,
-// so that one slot runs on the real on-disk SQLite fixture instead.
+// The startup tests that wait for a count reply use the real on-disk SQLite fixture.
 #include "mainwindowfixture.h"
 // Kartend-xrj9r: the rest of this suite asserts only on in-memory coordinator
 // state (never on persisted rows/INI), so it runs against the mocked fixture —
@@ -636,18 +637,76 @@ void TestNavigationManager::testStartupLoadSchedulesSavedSelectionRestore() {
 // scans and answers the count, and the remembered item must be the selection
 // once that reply has been applied and the restore has finished.
 void TestNavigationManager::testStartupSelectionRestoredAfterCountReply() {
-  constexpr int kItemCount = 12;
-  constexpr int kSavedIndex = 9;
-  // The cached viewport covers items 2..6: its first visible tile is neither
-  // item 0 nor the saved item, and the saved item lies outside its range, so
-  // only a range load from the database can supply the saved item's path.
-  constexpr int kViewportStart = 2;
+  checkStartupSelection(StartupCase::Saved);
+}
+
+void TestNavigationManager::testStartupSelectionDisabledSelectsFirstItem() {
+  checkStartupSelection(StartupCase::Disabled);
+}
+
+void TestNavigationManager::testStartupSelectionOutOfRangeSelectsValidItem() {
+  checkStartupSelection(StartupCase::Shrunk);
+}
+
+void TestNavigationManager::testSelectionWhenSecondCountShrinks() {
+  checkStartupSelection(StartupCase::SecondCount);
+}
+
+void TestNavigationManager::testStartupSelectionDisabledOnFolderTiles() {
+  // Parents without media of their own render without a count query.
+  QTemporaryDir mediaDir;
+  QVERIFY(mediaDir.isValid());
+  auto parent = makeCollectionStub(QStringLiteral("Parent"));
+  parent.sidebar.sidebarVisible = true;
+  auto child = makeCollectionStub(QStringLiteral("Child"), 0);
+  child.mediaDirectory = mediaDir.path();
+  KartendTest::MainWindowFixture fixture([&]() {
+    ApplicationContext seedCtx;
+    SettingsManager seedSettings(&seedCtx);
+    if (seedSettings.saveCollections({parent, child}).isError()) {
+      qFatal("failed to seed the folder-only parent");
+    }
+  });
+  auto *win = fixture.window();
+  win->m_generalSettings.input.rememberSelection = false;
+  auto *app = win->getApplicationManager();
+  QTRY_COMPARE_WITH_TIMEOUT(win->m_currentCollectionIndex, 0, 10000);
+  QTRY_COMPARE_WITH_TIMEOUT(app->getScrollManager()->getTotalItems(), 1, 10000);
+  QTRY_COMPARE_WITH_TIMEOUT(app->getInteractionManager()->currentSelectedIndex(), 0, 10000);
+
+  // The Item tab should describe the highlighted child before any key press.
+  auto *pane = win->getMetadataSidebar();
+  QVERIFY(pane);
+  auto *nameLabel = pane->findChild<QLabel *>(QStringLiteral("itemNameValue"));
+  QVERIFY(nameLabel);
+  QTRY_COMPARE_WITH_TIMEOUT(nameLabel->text(), child.name, 3000);
+  // The cached-count reply refreshes the parent after the first layout.
+  app->getDetailsPaneManager()->refreshCollectionSummary();
+  QCOMPARE(nameLabel->text(), child.name);
+
+  // With the only child hidden the parent should show its empty state.
+  win->m_generalSettings.view.hideSubcollectionTiles = true;
+  app->getNavigationManager()->onItemsLoaded({}, {});
+  QVERIFY(!win->m_loadingLabel->isHidden());
+}
+
+void TestNavigationManager::checkStartupSelection(StartupCase scenario) {
+  // Normally the saved item is outside the cached viewport (2..6) and
+  // must load from disk. After a shrink the viewport still exists, but
+  // the cached count and the saved index both exceed the real count.
+  const bool shrunk = scenario == StartupCase::Shrunk;
+  const bool remember = scenario != StartupCase::Disabled;
+  const bool secondCount = scenario == StartupCase::SecondCount;
+  const int cachedCount = shrunk || secondCount ? 9 : 12;
+  const int itemCount = shrunk ? 5 : cachedCount;
+  const int savedIndex = shrunk || secondCount ? 8 : 9;
+  const int viewportStart = shrunk || secondCount ? 0 : 2;
   constexpr int kViewportSize = 5;
 
   QTemporaryDir mediaDir;
   QVERIFY(mediaDir.isValid());
   QStringList filePaths;
-  for (int i = 0; i < kItemCount; ++i) {
+  for (int i = 0; i < itemCount; ++i) {
     // Zero-padded names, so the name sort matches the creation order.
     const QString path =
         QDir(mediaDir.path())
@@ -667,10 +726,15 @@ void TestNavigationManager::testStartupSelectionRestoredAfterCountReply() {
 
   // The collection must be in the sandbox INI before MainWindow loads it: an
   // empty-collections start-up queues a modal prompt instead of the load.
-  KartendTest::MainWindowFixture fixture([&cfg]() {
+  QList<CollectionConfig> collections{cfg};
+  if (secondCount) {
+    // A hidden child must not add a phantom row to the rebuilt grid.
+    collections.append(makeCollectionStub(QStringLiteral("Hidden"), 0));
+  }
+  KartendTest::MainWindowFixture fixture([&collections]() {
     ApplicationContext seedCtx; // saveCollections never reads ctx
     SettingsManager seedSettings(&seedCtx);
-    if (seedSettings.saveCollections({cfg}).isError()) {
+    if (seedSettings.saveCollections(collections).isError()) {
       qFatal("failed to seed the sandbox collection INI");
     }
   });
@@ -687,60 +751,86 @@ void TestNavigationManager::testStartupSelectionRestoredAfterCountReply() {
   QVERIFY(scroll);
   QVERIFY(session);
   QVERIFY(db);
-  QCOMPARE(win->m_collections.size(), 1);
+  QCOMPARE(win->m_collections.size(), collections.size());
 
   // Start-up has not run yet: it is queued on the event loop, which nothing
   // has pumped since construction, and no collection is current.
   QCOMPARE(win->m_currentCollectionIndex, -1);
   QCOMPARE(nav->startupSelectionRestoreIndexForTesting(), -1);
 
-  // The session as the previous run left it: item 9 remembered, and a cached
-  // viewport of items 2..6.
-  win->m_generalSettings.input.rememberSelection = true;
+  win->m_generalSettings.input.rememberSelection = remember;
+  win->m_generalSettings.view.hideSubcollectionTiles = secondCount;
   const QString key =
       CollectionUtils::hierarchicalNameFor(win->m_collections[0], win->m_collections);
   QStringList viewportPaths;
   QHash<QString, QString> viewportNames;
-  for (int i = kViewportStart; i < kViewportStart + kViewportSize; ++i) {
+  for (int i = viewportStart; i < viewportStart + kViewportSize; ++i) {
     viewportPaths.append(filePaths[i]);
     viewportNames[filePaths[i]] = QFileInfo(filePaths[i]).completeBaseName();
   }
-  session->setLastSelected(key, kSavedIndex, QStringLiteral("clip09"));
-  session->setCachedViewport(key, kViewportStart, kItemCount, viewportPaths, viewportNames, {});
-  QCOMPARE(session->getLastSelectedIndex(key), kSavedIndex);
+  session->setLastSelected(key, savedIndex, QStringLiteral("clip0%1").arg(savedIndex));
+  session->setCachedViewport(key, viewportStart, cachedCount, viewportPaths, viewportNames, {});
+  QCOMPARE(session->getLastSelectedIndex(key), savedIndex);
 
   QSignalSpy countReplies(db, &IDatabaseManager::itemCountLoadedWithToken);
   QVERIFY(countReplies.isValid());
 
-  // Let the start-up timer fire: showCollectionItems with no current
-  // collection, the cached-viewport fast path, then the background count.
-  QTRY_COMPARE_WITH_TIMEOUT(nav->startupSelectionRestoreIndexForTesting(), kSavedIndex, 10000);
-  QCOMPARE(win->m_currentCollectionIndex, 0);
-
-  // The worker's count reply for this (only) collection: the full item count.
-  const auto sawFullCount = [&countReplies]() {
+  // Wait for the real database reply before checking selection. Rendering
+  // the cached viewport alone can transiently look like a successful restore.
+  QTRY_COMPARE_WITH_TIMEOUT(win->m_currentCollectionIndex, 0, 10000);
+  const auto sawFullCount = [&]() {
     for (const QList<QVariant> &reply : countReplies) {
-      if (reply.at(0).toInt() == kItemCount) {
+      if (reply.at(0).toInt() == itemCount) {
         return true;
       }
     }
     return false;
   };
   QTRY_VERIFY_WITH_TIMEOUT(sawFullCount(), 30000);
+  QCOMPARE(nav->startupSelectionRestoreIndexForTesting(), remember ? savedIndex : -1);
 
-  // Settle: a selection exists, the restore has finished, and the saved item's
-  // row has been loaded from the database (it is outside the cached viewport).
   SelectionManager *sel = im->selectionManager();
-  QTRY_VERIFY_WITH_TIMEOUT(sel->currentSelectedIndex() >= 0 && !sel->isRestoringSelection() &&
-                               scroll->filePathForVisualIndex(kSavedIndex) ==
-                                   filePaths[kSavedIndex],
-                           30000);
+  const int expectedIndex = remember ? std::min(savedIndex, itemCount - 1) : 0;
+  const auto settled = [&]() {
+    return scroll->getTotalItems() == itemCount && !sel->isRestoringSelection() &&
+           sel->currentSelectedIndex() == expectedIndex &&
+           scroll->filePathForVisualIndex(expectedIndex) == filePaths[expectedIndex];
+  };
+  QTRY_VERIFY2_WITH_TIMEOUT(
+      settled(),
+      qPrintable(QStringLiteral("total=%1 selected=%2 expected=%3 restoring=%4")
+                     .arg(scroll->getTotalItems())
+                     .arg(sel->currentSelectedIndex())
+                     .arg(expectedIndex)
+                     .arg(sel->isRestoringSelection())),
+      30000);
 
-  QCOMPARE(scroll->getTotalItems(), kItemCount);
-  QCOMPARE(sel->currentSelectedIndex(), kSavedIndex);
-  QCOMPARE(scroll->filePathForVisualIndex(sel->currentSelectedIndex()), filePaths[kSavedIndex]);
-  QVERIFY(sel->currentSelectedIndex() != 0);
-  QVERIFY(sel->currentSelectedIndex() != kViewportStart);
+  if (secondCount) {
+    // The count worker can see all nine rows before the scan commits a
+    // removal. Deliver the completed scan after that first restore has
+    // settled so this exercises a live selection as well as a pending one.
+    // Remove clips 04..07. The last surviving path must now be clip08,
+    // even though the cached viewport had clip04 in that slot.
+    constexpr int remaining = 5;
+    for (int i = remaining - 1; i < savedIndex; ++i) {
+      QVERIFY(QFile::remove(filePaths[i]));
+    }
+    KartendTest::InspectorDb inspector(db->databaseFilePath(), QStringLiteral("startup-shrink"));
+    QVERIFY(inspector.isOpen());
+    QSqlQuery query(inspector.db());
+    QVERIFY(query.exec(QStringLiteral("PRAGMA busy_timeout=5000")));
+    QVERIFY(query.prepare(QStringLiteral("DELETE FROM items WHERE path >= ? AND path < ?")));
+    query.addBindValue(filePaths[remaining - 1]);
+    query.addBindValue(filePaths[savedIndex]);
+    QVERIFY(query.exec());
+    QCOMPARE(query.numRowsAffected(), itemCount - remaining);
+    nav->onBackgroundCollectionScanCompleted(
+        CollectionUtils::computeCollectionUuid(cfg.name, cfg.mediaDirectory));
+    QTRY_COMPARE_WITH_TIMEOUT(scroll->getTotalItems(), remaining, 30000);
+    QTRY_COMPARE_WITH_TIMEOUT(sel->currentSelectedIndex(), remaining - 1, 10000);
+    QTRY_COMPARE_WITH_TIMEOUT(scroll->filePathForVisualIndex(remaining - 1), filePaths[savedIndex],
+                              10000);
+  }
 }
 
 void TestNavigationManager::testLauncherSyncKeepsImportedItemsInParentGrid() {

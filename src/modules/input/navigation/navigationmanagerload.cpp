@@ -15,9 +15,11 @@
 #include "idetailspanemanager.h"
 #include "interactionmanager.h"
 #include "interactionstateholder.h"
+#include "iselectioncore.h"
 #include "isettingsmanager.h"
 #include "loadingoverlay.h"
 #include "loggingcategories.h"
+#include "navigationhelpers.h"
 #include "navigationstackmanager.h"
 #include "pathutils.h"
 #include "scrollmanager.h"
@@ -366,21 +368,21 @@ void NavigationManager::requestItemCountForContext(const CollectionContext &cont
 
 void NavigationManager::onItemsLoaded(const QStringList &filePaths,
                                       const QHash<QString, QString> &fileNames) {
-  if (!validateItemsLoadedContext()) {
+  if (!validateItemsLoadedContext() || !m_currentCollectionIndex || !m_collections ||
+      !NavigationHelpers::isValidCollectionIndex(*m_currentCollectionIndex, *m_collections)) {
     return;
   }
 
   cleanupExistingNoItemsWidgets();
 
-  QList<int> subcollections = getSubcollections((*m_currentCollectionIndex));
-  bool hasContent = determineContentAvailability(filePaths, subcollections);
-
-  if (!hasContent) {
+  CollectionContext context = setupCollectionContext(filePaths, fileNames);
+  QList<int> subcollections = getSubcollections(*m_currentCollectionIndex);
+  CollectionUtils::filterSubcollectionTiles(subcollections, context, *m_collections);
+  if (!determineContentAvailability(filePaths, subcollections)) {
     handleEmptyContent();
     return;
   }
 
-  CollectionContext context = setupCollectionContext(filePaths, fileNames);
   int totalItems = subcollections.size() + filePaths.size();
   int selIdx = calculateSelectionIndex(totalItems);
 
@@ -423,9 +425,22 @@ void NavigationManager::onItemsLoaded(const QStringList &filePaths,
       debugLog("[SelectionRestore] depth=" << depth << "for collection"
                                            << (*m_collections)[(*m_currentCollectionIndex)].name);
     }
-    // Use scheduleSelectionRestore for all depths to ensure widgets are
-    // materialized before selection restore attempts sidebar update
-    scheduleSelectionRestore(selIdx, UIConstants::Selection::RESTORE_MAX_DELAY_MS);
+    if (m_isInitialStartupLoad && m_generalSettings &&
+        !m_generalSettings->input.rememberSelection && filePaths.isEmpty() &&
+        !subcollections.isEmpty() && scrollMgr() && m_ctx->selectionCore()) {
+      // A folder-only grid is ready now. Highlight its first tile without
+      // a delayed focus change or an unsolicited sidebar metadata update.
+      auto *selection = m_ctx->selectionCore();
+      if (selection->currentSelectedIndex() < 0 &&
+          !(state() && state()->selectionRestore().userSelectionMade)) {
+        selection->setSelectedIndex(selIdx);
+        scrollMgr()->updateSelectionForIndex(selIdx);
+        selection->notifySelectionChanged();
+      }
+    } else {
+      // Restoring a saved item needs its widget and sidebar data to be ready.
+      scheduleSelectionRestore(selIdx, UIConstants::Selection::RESTORE_MAX_DELAY_MS);
+    }
   }
 
   schedulePostLoadOperations();

@@ -164,6 +164,10 @@ public:
   [[nodiscard]] const ItemContext &currentItemContext() const override {
     return m_currentItemContext;
   }
+  /// A layout refresh must respect a newer item even during the metadata debounce.
+  [[nodiscard]] bool hasPendingOrDisplayedItem() const {
+    return !m_pendingMetadataFilePath.isEmpty() || !m_currentItemContext.filePath.isEmpty();
+  }
 
 signals:
   void sidebarVisibilityChanged(bool visible);

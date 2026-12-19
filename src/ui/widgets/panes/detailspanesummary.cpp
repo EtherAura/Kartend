@@ -18,13 +18,17 @@
 #include <QScrollArea>
 
 void DetailsPane::setCollectionSummary(const CollectionSummary &summary) {
-  m_collectionSummary = summary;
   // A new collection context invalidates any selection-scoped subcollection
   // summary — without this, switching collections while a subcollection
   // tile was selected would leave the old child's overview on screen. The
   // owner summary is selection-scoped too (Kartend-6i10t).
   m_selectionSummary = CollectionSummary{};
   m_ownerSummary = CollectionSummary{};
+  refreshCollectionSummary(summary);
+}
+
+void DetailsPane::refreshCollectionSummary(const CollectionSummary &summary) {
+  m_collectionSummary = summary;
   // Re-render right away when the user is currently viewing the
   // Collection tab (so live edits in settings or fresh scan results land
   // immediately), or when the Item area is showing the no-item overview
