@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Bottles import ignores folders and broken links used as icons while still finding the games.
+- Bottles import lists games only once when a bottle folder also has a symbolic link.
 - Releasing the previous direction key no longer stops movement while you hold the new one.
 - Rescanning a collection now updates whether you can search **All collections**
   after adding the first matching file or removing the last one.
