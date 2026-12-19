@@ -17,12 +17,12 @@ namespace MetadataQueue {
 struct Entry {
   QString filePath;
   QString collectionUuid;
-  /// Display name (typically `items.name`). Used as the dialog header so
-  /// the user can identify the item without parsing the path.
+  /// Display name for the review dialog header. `src/core/librarytoolscontroller.cpp`
+  /// supplies `QFileInfo(row.path).completeBaseName()`. `MetadataQueue::build`
+  /// falls back to `filePath` when the supplied name is empty.
   QString itemName;
-  /// Has artwork match on disk (i.e. items.artwork_path non-empty).
-  /// Computed by the caller and supplied here so the queue doesn't take
-  /// a separate dependency on the items table.
+  /// True when `row.artworkPath.trimmed()` is non-empty. The controller
+  /// sets this flag without checking whether the file exists.
   bool hasArtworkOnDisk = false;
   /// Human-readable list of missing fields ("Title", "Description",
   /// "Genre", "Artwork"). Populated by build(); empty entries are
