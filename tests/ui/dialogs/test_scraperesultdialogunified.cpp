@@ -1,10 +1,12 @@
 // ScrapeResultDialogUnified runtime behaviour, driven through the public
 // ScrapeResultDialog surface against a real ScraperService wired with
-// scripted stub providers (no DB, no network):
+// scripted stub providers (sandboxed SQLite where needed, no network):
 //   • Scrape-click queue hand-off — pre-checked selection → one
 //     ScraperService::CollectionJob per owning collection with the uuid /
 //     artwork dir re-resolved from the live CollectionConfig, plus the
 //     media-filter / write-metadata derivation from the checkbox panel.
+//   • Metadata-only Auto and Interactive runs, including retry and resume,
+//     save the title without issuing a single item media request.
 //   • Service-driven interactive picking — pickerNeeded populates the
 //     candidate combo (subtitle / match-score label format) and the live
 //     metadata panel via the SingleItemScrapeView detail hop.
@@ -20,13 +22,9 @@
 //     ScraperService::startScrape writes synchronously.
 //   • The quota-exhausted finish message on the current-status label.
 //
-// Not driven here: Auto mode (needs a DatabaseManager-backed
-// BatchScrapeRunner — covered by the runner's own suites), the recent-media
-// thumbnail strip (async image decode of real files), and the
-// itemBegan/itemCompleted label refreshes (both bail while the dialog is
-// hidden, and dialog suites follow the never-shown offscreen convention —
-// the live panel is instead covered via the visibility-independent
-// detailLoaded hop).
+// The recent-media thumbnail strip and itemBegan/itemCompleted label
+// refreshes skip work while the dialog is hidden. The detailLoaded hop
+// covers the live panel even in the offscreen tests.
 
 #include <functional>
 #include <memory>
@@ -66,6 +64,7 @@
 #include "../../support/testsandbox.h"
 #include "applicationcontext.h"
 #include "collection/collectionconfig.h"
+#include "collection/generalsettings.h"
 #include "collection/typehelpers.h"
 #include "databasemanager.h"
 #include "metadatalookupprovider.h"
@@ -92,6 +91,7 @@ public:
   QList<Scraper::ScrapeCandidate> candidates;
   QHash<QString, Scraper::ScrapedItem> detailById;
   QByteArray mediaBytes;
+  QList<QUrl> mediaRequestLog;
   mutable LookupCallback lastLookupCallback;
 
   QString id() const override { return QStringLiteral("scripted"); }
@@ -120,7 +120,10 @@ public:
   void fetchDetail(const Scraper::ScrapeCandidate &c, DetailCallback cb) override {
     cb(detailById.value(c.providerSpecificId));
   }
-  void fetchMediaBytes(const QUrl &, MediaCallback cb) override { cb(mediaBytes); }
+  void fetchMediaBytes(const QUrl &url, MediaCallback cb) override {
+    mediaRequestLog.append(url);
+    cb(mediaBytes);
+  }
 
   // Entity-scrape seam (Kartend-ckepd.2): declare Platform support so an entity
   // job dispatches here, and drive fetchEntity independently of lookup(). Park
@@ -337,6 +340,8 @@ QString expectedArtworkDir(const CollectionConfig &cfg) {
 class TestScrapeResultDialogUnified : public QObject {
   Q_OBJECT
 
+  enum class Start { Fresh, Resume, ResumeItem, RetryAfterResume };
+
 private slots:
   void initTestCase();
   void init();
@@ -344,6 +349,8 @@ private slots:
 
   void shortWindowKeepsActionsReachable();
   void scrapeClickTranslatesSelectionIntoServiceQueue();
+  void scrapeHonorsSavedSelection_data();
+  void scrapeHonorsSavedSelection();
   /// User decision 2026-08-17: entity/platform art rides the NORMAL collection
   /// scrape — one entity job per scraped collection, queued ahead of that
   /// collection's item job, no separate user action.
@@ -355,6 +362,7 @@ private slots:
   /// nothing and the click errored out with "pick at least one item".
   void scrapeClickEntityOnlyRunForCheckedCollectionWithNoItems();
   void pickerNeededRendersCandidatesAndLiveMetadata();
+  void interactiveApplyPersistsAdvancesAndStripsMetadata_data();
   void interactiveApplyPersistsAdvancesAndStripsMetadata();
   void errorDetailsRescrapeRebuildsQueueGroupedByOwner();
   void errorDetailsRescrapeRebuildsEntityFailureAsEntityJob();
@@ -533,7 +541,8 @@ void TestScrapeResultDialogUnified::scrapeClickTranslatesSelectionIntoServiceQue
   QCOMPARE(service.totalItems(), 2); // riding Collection entity job + the item
   QCOMPARE(service.currentCollectionName(), collections[1].name);
   QCOMPARE(service.currentItemPath(), QStringLiteral("/m/beta-item.mp4"));
-  QCOMPARE(service.mediaFilter(),
+  QVERIFY(service.mediaFilter().has_value());
+  QCOMPARE(*service.mediaFilter(),
            (QSet<QString>{QStringLiteral("front"), QStringLiteral("screenshot")}));
   QVERIFY(!service.writeMetadata());
 
@@ -572,6 +581,175 @@ void TestScrapeResultDialogUnified::scrapeClickTranslatesSelectionIntoServiceQue
   QVERIFY(closeButton->isVisibleTo(&dlg));
 
   service.cancel(); // unpark cleanly before teardown
+}
+
+void TestScrapeResultDialogUnified::scrapeHonorsSavedSelection_data() {
+  using Mode = ScraperService::Mode;
+  QTest::addColumn<Mode>("mode");
+  QTest::addColumn<Start>("start");
+  QTest::addColumn<bool>("coverOnly");
+  QTest::newRow("auto") << Mode::Auto << Start::Fresh << false;
+  QTest::newRow("interactive") << Mode::Interactive << Start::Fresh << false;
+  QTest::newRow("auto-resume") << Mode::Auto << Start::Resume << false;
+  QTest::newRow("interactive-resume") << Mode::Interactive << Start::Resume << false;
+  QTest::newRow("interactive-item-first-resume") << Mode::Interactive << Start::ResumeItem << false;
+  QTest::newRow("auto-retry-after-resume") << Mode::Auto << Start::RetryAfterResume << false;
+  QTest::newRow("interactive-retry-after-resume")
+      << Mode::Interactive << Start::RetryAfterResume << false;
+  QTest::newRow("interactive-cover-only-resume") << Mode::Interactive << Start::Resume << true;
+}
+
+void TestScrapeResultDialogUnified::scrapeHonorsSavedSelection() {
+  QFETCH(ScraperService::Mode, mode);
+  QFETCH(Start, start);
+  QFETCH(bool, coverOnly);
+  const bool interactive = mode == ScraperService::Mode::Interactive;
+  const bool retry = start == Start::RetryAfterResume;
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  auto collections = makeCollections(tmp.path());
+  const QString source = QDir(collections[0].mediaDirectory).filePath(QStringLiteral("game.rom"));
+  const QString uuid = expectedUuid(collections[0]);
+
+  SessionManager session;
+  ApplicationContext app;
+  app.managers.sessionManager = &session;
+  DatabaseManager db(&app);
+  app.managers.databaseManager = &db;
+  GeneralSettings settings;
+  const QString originalTitle = QStringLiteral("My custom title");
+  if (coverOnly) {
+    ItemMetadataStore::ItemMetadata seed;
+    seed.collectionUuid = uuid;
+    seed.path = source;
+    seed.title = originalTitle;
+    QVERIFY(db.saveItemMetadata(seed));
+  }
+
+  // Park the accompanying collection job before the item starts. Both provider
+  // routes are stubbed, including the collection-data fallback.
+  auto provider = std::make_shared<ScriptedProvider>();
+  provider->supportedEntityList = {Scraper::ScrapeEntityType::Game};
+  provider->parkEntityInto(m_parkedCallbacks);
+  provider->candidates = {makeCandidate(QStringLiteral("Game"), {}, QStringLiteral("1"), 100)};
+  Scraper::MediaAsset front;
+  front.type = QStringLiteral("front");
+  front.url = QUrl(QStringLiteral("https://example.test/front.png"));
+  Scraper::MediaAsset logo;
+  logo.type = QStringLiteral("pictoliste");
+  logo.scope = Scraper::MediaScope::Company; // normally bypasses Auto's type filter
+  logo.scopeKey = QStringLiteral("42");
+  logo.url = QUrl(QStringLiteral("https://example.test/company.png"));
+  Scraper::ScrapedItem detail;
+  detail.title = QStringLiteral("Game Title");
+  detail.sourceProviderId = provider->id();
+  detail.media = {front, logo};
+  provider->detailById.insert(QStringLiteral("1"), detail);
+  provider->mediaBytes = QByteArray("cover bytes");
+  provider->lookupMode =
+      retry ? ScriptedProvider::LookupMode::Error : ScriptedProvider::LookupMode::Candidates;
+
+  ScraperService::Context sctx;
+  sctx.ctx = &app;
+  sctx.generalSettings = &settings;
+  sctx.collections = &collections;
+  sctx.providerBuilder = [provider](int) { return provider; };
+  sctx.collectionDataProviderBuilder = sctx.providerBuilder;
+  ScrapeResultDialog::ScraperContext dctx;
+  dctx.collections = &collections;
+  dctx.providerBuilder = sctx.providerBuilder;
+  dctx.applyResult = [&db, uuid](int, const QString &path, const QString &artworkDir,
+                                 const ScrapeResultDialog::Result &result) {
+    QList<Scraper::PendingMediaWrite> media;
+    for (const auto &download : result.downloads) media.append({download.asset, download.bytes});
+    return Scraper::applyScrapedItem(&db, uuid, path, artworkDir,
+                                     QFileInfo(path).completeBaseName(), result.item, media);
+  };
+
+  auto service = std::make_unique<ScraperService>();
+  service->setContext(sctx);
+  auto dlg = std::make_unique<ScrapeResultDialog>(nullptr, QList<Scraper::ScrapeCandidate>{});
+  dlg->bindForOpen(dctx, service.get());
+  dlg->startUnifiedScrape(0, source);
+  auto *metadata = metadataCheckbox(*dlg);
+  auto *cover = widgetWithText<QCheckBox>(*dlg, QStringLiteral("Front cover"));
+  auto *picker =
+      widgetWithText<QRadioButton>(*dlg, QStringLiteral("Interactive (pick candidate per item)"));
+  auto *scrape = widgetWithText<QPushButton>(*dlg, QStringLiteral("Scrape"));
+  QVERIFY(metadata && metadata->isChecked() && cover && picker && scrape);
+  metadata->setChecked(!coverOnly);
+  cover->setChecked(coverOnly);
+  if (interactive) picker->setChecked(true);
+  scrape->click();
+  QVERIFY(service->isActive());
+  QCOMPARE(service->writeMetadata(), !coverOnly);
+  QVERIFY(service->mediaFilter());
+  QCOMPARE(service->mediaFilter()->isEmpty(), !coverOnly);
+
+  if (start != Start::Fresh) {
+    // Simulate a restart with fresh controls (Metadata and Front cover checked).
+    dlg.reset();
+    m_parkedCallbacks.clear();
+    service = std::make_unique<ScraperService>();
+    service->setContext(sctx);
+    auto pending = service->loadPendingState(/*consumeOnLoad=*/true);
+    QVERIFY(pending.isValid());
+    QVERIFY(pending.mediaFilter);
+    QCOMPARE(pending.mediaFilter->isEmpty(), !coverOnly);
+    QCOMPARE(pending.writeMetadata, !coverOnly);
+    if (start == Start::ResumeItem) {
+      // Simulate a completed collection job. A synchronous item lookup can
+      // otherwise emit pickerNeeded before the new dialog is listening.
+      QVERIFY(pending.queue.first().isEntityJob());
+      pending.queue.removeFirst();
+      QVERIFY(pending.isValid() && !pending.queue.first().isEntityJob());
+    }
+    service->resumeFromState(pending);
+    dlg = std::make_unique<ScrapeResultDialog>(nullptr, QList<Scraper::ScrapeCandidate>{});
+    dlg->bindForOpen(dctx, service.get());
+    dlg->startUnifiedScrape();
+  }
+
+  if (start != Start::ResumeItem) {
+    QTRY_VERIFY(static_cast<bool>(m_parkedCallbacks.entity));
+    m_parkedCallbacks.entity(Scraper::ScrapedItem{});
+  }
+  if (retry) {
+    QTRY_COMPARE(service->state(), ScraperService::State::Idle);
+    QCOMPARE(service->summary().failedItems.size(), 1);
+    // Changes on the setup screen are for the next new run, not this retry.
+    auto *nextMetadata = metadataCheckbox(*dlg);
+    QVERIFY(nextMetadata);
+    nextMetadata->setChecked(false);
+    provider->lookupMode = ScriptedProvider::LookupMode::Candidates;
+    ModalDriver driver([](QDialog *errors) {
+      auto *button = widgetWithText<QPushButton>(*errors, QStringLiteral("Re-scrape failed items"));
+      if (button) {
+        button->click();
+      } else {
+        errors->reject();
+      }
+    });
+    QVERIFY(QMetaObject::invokeMethod(dlg.get(), "showScrapeErrorDetails"));
+    QVERIFY(driver.triggered);
+    QVERIFY(service->isActive());
+  }
+
+  QCOMPARE(service->currentMode(), mode);
+  if (interactive) {
+    auto *apply = widgetWithText<QPushButton>(*dlg, QStringLiteral("Apply"));
+    QVERIFY(apply);
+    QTRY_VERIFY_WITH_TIMEOUT(apply->isEnabled() && apply->isVisibleTo(dlg.get()), 1500);
+    apply->click();
+  }
+  QTRY_COMPARE(service->state(), ScraperService::State::Idle);
+  QCOMPARE(service->summary().errors, 0);
+  QCOMPARE(db.loadItemMetadata(uuid, source).title, coverOnly ? originalTitle : detail.title);
+  QCOMPARE(provider->mediaRequestLog, coverOnly ? QList<QUrl>{front.url} : QList<QUrl>{});
+  QCOMPARE(service->summary().mediaWritten, coverOnly ? 1 : 0);
+  const QString image =
+      QDir(collections[0].artworkDirectory).filePath(QStringLiteral("front/game.png"));
+  QCOMPARE(QFileInfo::exists(image), coverOnly);
 }
 
 void TestScrapeResultDialogUnified::scrapeClickRidesEntityJobAlongPerScrapedCollection() {
@@ -790,7 +968,14 @@ void TestScrapeResultDialogUnified::pickerNeededRendersCandidatesAndLiveMetadata
   service.cancel();
 }
 
+void TestScrapeResultDialogUnified::interactiveApplyPersistsAdvancesAndStripsMetadata_data() {
+  QTest::addColumn<bool>("writeMetadata");
+  QTest::newRow("metadata-and-cover") << true;
+  QTest::newRow("cover-only") << false;
+}
+
 void TestScrapeResultDialogUnified::interactiveApplyPersistsAdvancesAndStripsMetadata() {
+  QFETCH(bool, writeMetadata);
   QTemporaryDir tmp;
   QVERIFY(tmp.isValid());
   QList<CollectionConfig> collections = makeShellHierarchy(tmp.path());
@@ -807,7 +992,9 @@ void TestScrapeResultDialogUnified::interactiveApplyPersistsAdvancesAndStripsMet
   Scraper::MediaAsset cover;
   cover.type = QStringLiteral("front");
   cover.url = QUrl(QStringLiteral("https://example.test/front.png"));
-  detail.media = {cover};
+  Scraper::MediaAsset alternate = cover;
+  alternate.url = QUrl(QStringLiteral("https://example.test/alternate.png"));
+  detail.media = {cover, alternate};
   provider->mediaBytes = QByteArray("interactive cover bytes");
   provider->detailById.insert(QStringLiteral("id-a"), detail);
 
@@ -851,7 +1038,7 @@ void TestScrapeResultDialogUnified::interactiveApplyPersistsAdvancesAndStripsMet
   auto job =
       makeJob(1, collections[1].name, {QStringLiteral("/m/a1.bin"), QStringLiteral("/m/a2.bin")});
   job.artworkDir.clear();
-  service.startScrape({job}, ScraperService::Mode::Interactive, {}, /*writeMetadata=*/true);
+  service.startScrape({job}, ScraperService::Mode::Interactive, {}, writeMetadata);
 
   // Item 1: Apply downloads and saves the cover before advancing.
   auto *apply = widgetWithText<QPushButton>(dlg, QStringLiteral("Apply"));
@@ -866,28 +1053,28 @@ void TestScrapeResultDialogUnified::interactiveApplyPersistsAdvancesAndStripsMet
   QFile savedCover(QDir(applied[0].artworkDir).filePath(QStringLiteral("front/a1.png")));
   QVERIFY(savedCover.open(QIODevice::ReadOnly));
   QCOMPARE(savedCover.readAll(), provider->mediaBytes);
-  QCOMPARE(applied[0].result.item.title, QStringLiteral("Alpha Detail"));
-  QCOMPARE(applied[0].result.item.customFields.value(QStringLiteral("myextra")),
-           QStringLiteral("42x"));
+  // A caller with no filter still gets exactly the first valid cover.
+  QCOMPARE(provider->mediaRequestLog, QList<QUrl>{cover.url});
+  if (writeMetadata) {
+    QCOMPARE(applied[0].result.item.title, detail.title);
+    QCOMPARE(applied[0].result.item.customFields, detail.customFields);
+  }
   QCOMPARE(service.summary().scraped, 1);
 
   // The service advanced to item 2 and re-armed the picker synchronously.
   QVERIFY(apply->isVisibleTo(&dlg));
   QVERIFY(apply->isEnabled());
 
-  // Unchecking the "_metadata" gate strips every textual field from the
-  // delivered item so apply preserves the DB's existing text.
-  QCheckBox *metadata = metadataCheckbox(dlg);
-  QVERIFY(metadata);
-  metadata->setChecked(false);
   apply->click();
 
   QTRY_COMPARE(applied.size(), 2);
   QCOMPARE(applied[1].path, QStringLiteral("/m/a2.bin"));
-  QVERIFY(applied[1].result.item.title.isEmpty());
-  QVERIFY(applied[1].result.item.genre.isEmpty());
-  QVERIFY(applied[1].result.item.sourceProviderId.isEmpty());
-  QVERIFY(applied[1].result.item.customFields.isEmpty());
+  if (!writeMetadata) {
+    QVERIFY(applied[1].result.item.title.isEmpty());
+    QVERIFY(applied[1].result.item.genre.isEmpty());
+    QVERIFY(applied[1].result.item.sourceProviderId.isEmpty());
+    QVERIFY(applied[1].result.item.customFields.isEmpty());
+  }
 
   // Queue exhausted: run finished, dialog back on the setup surface.
   QCOMPARE(service.state(), ScraperService::State::Idle);
@@ -987,8 +1174,8 @@ void TestScrapeResultDialogUnified::errorDetailsRescrapeRebuildsQueueGroupedByOw
   QCOMPARE(service.totalItems(), 3);
   QCOMPARE(service.currentCollectionName(), collections[0].name);
   QCOMPARE(service.currentItemPath(), QStringLiteral("/m/a1.bin"));
-  // Media/metadata selections reused from the (default) setup controls.
-  QCOMPARE(service.mediaFilter(), (QSet<QString>{QStringLiteral("front")}));
+  // The run omitted its filter, so retry retains the first-cover fallback.
+  QVERIFY(!service.mediaFilter().has_value());
   QVERIFY(service.writeMetadata());
 
   const QJsonArray queue = readPendingRoot().value(QStringLiteral("queue")).toArray();

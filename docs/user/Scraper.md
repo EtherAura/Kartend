@@ -114,6 +114,13 @@ and (for ScreenScraper) the daily quota counter.
 Batch scrapes can be paused and resumed; closing the window keeps the
 scrape running in the background.
 
+### Metadata only
+
+Under **What to scrape**, click **Select none**, then check **Metadata**.
+In both **Auto-accept** and **Interactive** mode, Kartend saves the text
+fields without downloading item artwork. Retrying or resuming the batch
+keeps that choice.
+
 ### Collection artwork, fetched on creation
 
 Separate from item scraping, a collection has artwork of its own: a

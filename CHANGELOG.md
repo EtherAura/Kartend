@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the Windows installer or download the portable ZIP after a checksum check.
   Package-managed installations show the release page.
 
+### Changed
+
+- The Scraper saves your metadata and artwork choices with the queue.
+  Choosing only **Metadata** skips item artwork, even on retry or resume.
+
 ### Fixed
 
 - Imported launcher games keep their numbered shortcut and their artwork when
