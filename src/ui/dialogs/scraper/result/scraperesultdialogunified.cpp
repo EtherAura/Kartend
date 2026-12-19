@@ -120,26 +120,20 @@ QString prettifyCustomKey(const QString &key) {
 
 QList<Scraper::MediaAsset> ScrapeResultDialogUnified::selectInteractiveMediaForApply(
     const Scraper::ScrapedItem &detail) const {
-  // Derive the asset list from the setup-view media-type checkboxes
-  // (same filter auto-mode uses). Each matching MediaAsset from the
-  // candidate detail is queued for the host's download pass.
-  QSet<QString> filter;
-  for (auto it = m_dlg->m_mediaTypeChecks.constBegin(); it != m_dlg->m_mediaTypeChecks.constEnd();
-       ++it) {
-    if (it.key() == QLatin1String("_metadata")) continue;
-    if (it.value()->isChecked()) filter.insert(it.key().toLower());
-  }
+  // A reattached dialog can have fresh checkbox defaults. Use the selection
+  // captured when this run started, including an explicitly empty set.
+  const auto &filter = m_dlg->m_service->mediaFilter();
   QList<Scraper::MediaAsset> selected;
   for (const auto &asset : detail.media) {
     if (!asset.url.isValid()) continue;
-    if (filter.isEmpty()) {
-      // Empty filter falls back to "front cover only" — same legacy
+    if (!filter) {
+      // An omitted filter falls back to "front cover only" — same legacy
       // behaviour BatchScrapeRunner uses.
       if (asset.type.compare(QStringLiteral("front"), Qt::CaseInsensitive) == 0) {
         selected.append(asset);
         break;
       }
-    } else if (filter.contains(asset.type.toLower())) {
+    } else if (filter->contains(asset.type.toLower())) {
       selected.append(asset);
     }
   }
@@ -293,9 +287,7 @@ void ScrapeResultDialogUnified::buildMediaTypesGroup(QGroupBox *&mediaTypesGroup
   // ── Middle: media types ─────────────────────────────────────────
   // MediaTypeCheckboxBuilder owns the curated SS media-type table,
   // the 3-column grid layout, and the Select-all/none bulk-toggle
-  // wiring. The dialog keeps `m_dlg->m_mediaTypeChecks` because the filter
-  // derivation later in onApply / auto-mode reads back the per-type
-  // checked state.
+  // wiring. The dialog reads back the checked types at scrape kickoff.
   m_dlg->m_mediaTypesGroup =
       MediaTypeCheckboxBuilder::build(m_dlg->m_unifiedPage, m_dlg->m_mediaTypeChecks);
   mediaTypesGroup = m_dlg->m_mediaTypesGroup;

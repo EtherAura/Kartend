@@ -14,10 +14,10 @@
 ///
 /// Versioning: v1 = pre-entity, path-only queues. v2 added entity-job
 /// descriptors, the not_found bucket, and the re-scrape-failed state
-/// (failed_items / sidecar_failures / quota_exhausted). New builds still
-/// ACCEPT v1 files on upgrade (they have no entity jobs to lose); an OLD
-/// build reading a v2 file trips its own version check and discards
-/// explicitly rather than silently dropping work it can't represent.
+/// (failed_items / sidecar_failures / quota_exhausted). In v3 a missing
+/// media_filter keeps the legacy front cover, while [] requests no item media.
+/// v1/v2 files still load. The version check keeps older builds from silently
+/// downloading artwork for a metadata-only v3 run.
 namespace Scraper {
 namespace ScrapePendingState {
 
@@ -26,7 +26,7 @@ namespace ScrapePendingState {
 /// Sibling ownership-lock path (`pending-scrape.json.lock`).
 [[nodiscard]] QString lockFilePath();
 
-/// Serialize @p snap to the compact v2 JSON document. Queue entries that are
+/// Serialize @p snap to the compact JSON document. Queue entries that are
 /// neither entity jobs nor carry remaining items are dropped (nothing to
 /// resume for them).
 [[nodiscard]] QByteArray serialize(const ScraperService::PendingState &snap);

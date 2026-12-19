@@ -16,7 +16,7 @@ namespace ScrapePendingState {
 namespace {
 Q_LOGGING_CATEGORY(lcScrapePendingState, "kartend.scrapependingstate", QtWarningMsg)
 // See the header's versioning note.
-constexpr int kCurrentStateVersion = 2;
+constexpr int kCurrentStateVersion = 3;
 constexpr int kMinSupportedStateVersion = 1;
 } // namespace
 
@@ -37,9 +37,11 @@ QByteArray serialize(const ScraperService::PendingState &snap) {
                                      ? QStringLiteral("auto")
                                      : QStringLiteral("interactive");
   root[QStringLiteral("write_metadata")] = snap.writeMetadata;
-  QJsonArray filterArr;
-  for (const auto &t : snap.mediaFilter) filterArr.append(t);
-  root[QStringLiteral("media_filter")] = filterArr;
+  if (snap.mediaFilter) {
+    QJsonArray filterArr;
+    for (const auto &t : *snap.mediaFilter) filterArr.append(t);
+    root[QStringLiteral("media_filter")] = filterArr;
+  }
   QJsonObject sumObj;
   const ScraperService::Summary &summary = snap.summarySoFar;
   sumObj[QStringLiteral("scraped")] = summary.scraped;
@@ -133,8 +135,13 @@ ScraperService::PendingState deserialize(const QByteArray &bytes) {
                  ? ScraperService::Mode::Interactive
                  : ScraperService::Mode::Auto;
   out.writeMetadata = root.value(QStringLiteral("write_metadata")).toBool(true);
-  const auto filterArr = root.value(QStringLiteral("media_filter")).toArray();
-  for (const auto &v : filterArr) out.mediaFilter.insert(v.toString());
+  // Older snapshots wrote [] even for callers that omitted the filter.
+  const auto filter = root.value(QStringLiteral("media_filter"));
+  const auto filterArr = filter.toArray();
+  if (!filterArr.isEmpty() || (version >= 3 && filter.isArray())) {
+    auto &types = out.mediaFilter.emplace();
+    for (const auto &v : filterArr) types.insert(v.toString());
+  }
   const auto sumObj = root.value(QStringLiteral("summary_so_far")).toObject();
   out.summarySoFar.scraped = sumObj.value(QStringLiteral("scraped")).toInt(0);
   out.summarySoFar.skipped = sumObj.value(QStringLiteral("skipped")).toInt(0);

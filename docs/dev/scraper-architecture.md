@@ -152,10 +152,17 @@ providers. Highlights:
   `UpdateChanged`, `Skip`) and the **skip-recent window**
   (`skipRecentScrapeDays`) — see
   [Configuration Reference](../user/Configuration-Reference.md#scraperoptions--global-scraper-performance--behavior).
-- Snapshots batch state to `pending-scrape.json` in the config dir
-  via `ScrapePersistence`. On the next launch, MainWindow detects
-  the snapshot and either auto-resumes (when `scrapeAutoResume` is
-  on) or prompts the user with **Resume / Discard**.
+
+`ScraperService` keeps the run's media selection and metadata setting
+for both modes and for retries. It saves them to `pending-scrape.json`
+via `ScrapePendingState`. In version 3, an omitted `media_filter` requests
+the default front cover, an empty array skips all item artwork, and a
+nonempty array selects media types. Versions 1 and 2 used an empty array
+for the default cover. Collection artwork is handled separately.
+
+On the next launch, Kartend resumes automatically if `scrapeAutoResume`
+is on or prompts the user to resume or discard the queue. Interactive
+resume lets the dialog connect before the first lookup can return a match.
 
 ## Entity scraping (non-game)
 

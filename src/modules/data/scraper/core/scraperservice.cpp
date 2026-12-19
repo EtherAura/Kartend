@@ -102,7 +102,7 @@ int ScraperService::countQueueRemaining() const {
 }
 
 bool ScraperService::startScrape(const QList<CollectionJob> &jobs, Mode mode,
-                                 const QSet<QString> &mediaFilter, bool writeMetadata) {
+                                 MediaFilter mediaFilter, bool writeMetadata) {
   if (m_state != State::Idle) {
     qCWarning(lcScraperService) << "startScrape called while not idle, state="
                                 << static_cast<int>(m_state);
@@ -121,7 +121,7 @@ bool ScraperService::startScrape(const QList<CollectionJob> &jobs, Mode mode,
   resolveMissingItemArtworkDirectories();
   m_queueCursor = 0;
   m_mode = mode;
-  m_mediaFilter = mediaFilter;
+  m_mediaFilter = std::move(mediaFilter);
   m_writeMetadata = writeMetadata;
   m_consecutive429Count = 0;
   m_summary = Summary{};
@@ -185,12 +185,13 @@ int ScraperService::preFilterInteractiveQueue() {
   }
   IDatabaseManager *db = m_ctx.ctx ? m_ctx.ctx->databaseManager() : nullptr;
   const int skipRecentDays = m_ctx.generalSettings->scraper.options.skipRecentScrapeDays;
+  const auto types = m_mediaFilter.value_or(QSet<QString>{});
   int dropped = 0;
   for (auto &job : m_queue) {
     if (job.isEntityJob() || job.items.isEmpty()) continue;
     BatchScrapeRunner::PreFilterResult res = BatchScrapeRunner::preFilterAlreadyScraped(
-        db, job.collectionUuid, job.artworkDir, m_mediaFilter,
-        /*fetchPrimaryCover=*/true, rescrapeMode, m_writeMetadata, skipRecentDays, job.items);
+        db, job.collectionUuid, job.artworkDir, types, wantsItemMedia(), rescrapeMode,
+        m_writeMetadata, skipRecentDays, job.items);
     if (res.dropped > 0) {
       qCInfo(lcScraperService) << "interactive pre-filter:" << job.collectionName << "dropped"
                                << res.dropped << "of" << job.items.size()
@@ -277,6 +278,17 @@ void ScraperService::resumeFromState(const PendingState &state) {
   m_state = m_mode == Mode::Auto ? State::RunningAuto : State::RunningInteractive;
   emit scrapeStarted(m_totalItemsAtStart);
   persistState();
+  if (m_mode == Mode::Interactive) {
+    // On startup the controller attaches the dialog just after resumeFromState
+    // returns. Let it connect before a synchronous lookup emits pickerNeeded.
+    QMetaObject::invokeMethod(
+        this,
+        [this, generation = m_runGeneration]() {
+          if (generation == m_runGeneration && m_state == State::RunningInteractive) pump();
+        },
+        Qt::QueuedConnection);
+    return;
+  }
   pump();
 }
 
@@ -496,10 +508,10 @@ void ScraperService::startAutoCollection() {
       static_cast<Scraper::RescrapeMode>(m_ctx.generalSettings->scraper.options.rescrapeMode);
   const int itemConcurrency = m_ctx.generalSettings->scraper.options.batchItemConcurrency;
   const int skipRecentDays = m_ctx.generalSettings->scraper.options.skipRecentScrapeDays;
-  m_autoRunner = new BatchScrapeRunner(
-      m_ctx.ctx, std::move(provider), job.collectionUuid, job.items, job.artworkDir,
-      /*fetchPrimaryCover=*/true, rescrapeMode, itemConcurrency, skipRecentDays, this);
-  m_autoRunner->setMediaTypeFilter(m_mediaFilter);
+  m_autoRunner = new BatchScrapeRunner(m_ctx.ctx, std::move(provider), job.collectionUuid,
+                                       job.items, job.artworkDir, wantsItemMedia(), rescrapeMode,
+                                       itemConcurrency, skipRecentDays, this);
+  if (m_mediaFilter) m_autoRunner->setMediaTypeFilter(*m_mediaFilter);
   m_autoRunner->setWriteMetadata(m_writeMetadata);
 
   connect(m_autoRunner, &BatchScrapeRunner::progress, this,

@@ -4,6 +4,7 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <optional>
 
 #include <QFuture>
 #include <QList>
@@ -66,6 +67,11 @@ public:
 
   enum class Mode { Auto, Interactive };
   Q_ENUM(Mode)
+
+  /// An omitted item filter requests the first valid front cover as before.
+  /// A filter from the unified checkboxes can be explicitly empty (no media).
+  /// Collection and platform jobs have their own media policy.
+  using MediaFilter = std::optional<QSet<QString>>;
 
   /// Single collection's job. Snapshotted to JSON during persistence.
   struct CollectionJob {
@@ -170,7 +176,7 @@ public:
     qint64 startedAtUnixMs = 0;
     Mode mode = Mode::Auto;
     bool writeMetadata = true;
-    QSet<QString> mediaFilter;
+    MediaFilter mediaFilter;
     Summary summarySoFar;
     QList<CollectionJob> queue;
     [[nodiscard]] bool isValid() const { return hasState && !queue.isEmpty(); }
@@ -212,7 +218,7 @@ public:
   /// touches no run state — when a run is already active (state !=
   /// Idle), so callers can surface the refusal instead of presenting
   /// a scrape that never started.
-  bool startScrape(const QList<CollectionJob> &jobs, Mode mode, const QSet<QString> &mediaFilter,
+  bool startScrape(const QList<CollectionJob> &jobs, Mode mode, MediaFilter mediaFilter,
                    bool writeMetadata);
 
   /// Resume from a previously-persisted state. Behaviour matches
@@ -262,7 +268,7 @@ public:
   /// rolling MiB/s rate. Persistent across collection boundaries
   /// because the runner's per-collection counter resets.
   [[nodiscard]] qint64 totalBytesDownloaded() const { return m_totalBytesDownloaded; }
-  [[nodiscard]] QSet<QString> mediaFilter() const { return m_mediaFilter; }
+  [[nodiscard]] const MediaFilter &mediaFilter() const { return m_mediaFilter; }
   [[nodiscard]] bool writeMetadata() const { return m_writeMetadata; }
   /// Current collection name + currently-scraping item path (best-
   /// effort for the Live view caption). Empty when between items.
@@ -340,6 +346,9 @@ private:
   void startNextCollection();
   void startAutoCollection();
   void startInteractiveItem();
+  /// The runner's fetchPrimaryCover switch gates the entire item media pass,
+  /// including company artwork that otherwise bypasses the type filter.
+  [[nodiscard]] bool wantsItemMedia() const { return !m_mediaFilter || !m_mediaFilter->isEmpty(); }
   /// Backfill omitted artwork destinations before the queue is filtered or run.
   void resolveMissingItemArtworkDirectories();
   /// Kartend-resxp: the Skip / FillMissing already-scraped pre-filter for an
@@ -394,7 +403,7 @@ private:
   Context m_ctx;
   State m_state = State::Idle;
   Mode m_mode = Mode::Auto;
-  QSet<QString> m_mediaFilter;
+  MediaFilter m_mediaFilter;
   bool m_writeMetadata = true;
   QList<CollectionJob> m_queue;
   int m_queueCursor = 0; ///< Index into m_queue of the active collection.

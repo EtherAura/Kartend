@@ -498,18 +498,15 @@ void ScrapeResultDialogUnified::rescrapeFailedItems() {
   }
   if (serviceQueue.isEmpty()) return;
 
-  // Reuse the run's media/metadata + mode selections (the setup controls still
-  // hold them — onServiceScrapeFinished restored the Setup view).
-  bool writeMetadata = true;
-  const QSet<QString> mediaFilter = buildMediaFilter(writeMetadata);
-  const auto mode = m_dlg->m_modeAutoRadio->isChecked()
-                        ? Scraper::ScraperService::Mode::Auto
-                        : Scraper::ScraperService::Mode::Interactive;
+  // The setup controls may belong to a new dialog after a restart. Retry
+  // with the failed run's selections, including an explicit no-media choice.
+  auto *service = m_dlg->m_service;
   qCInfo(lcScrapeTimings) << "DIALOG rescrapeFailedItems: re-queue collections="
                           << serviceQueue.size();
   setUnifiedSetupEnabled(false);
   if (m_dlg->m_closeButton) m_dlg->m_closeButton->show();
-  if (!m_dlg->m_service->startScrape(serviceQueue, mode, mediaFilter, writeMetadata)) {
+  if (!service->startScrape(serviceQueue, service->currentMode(), service->mediaFilter(),
+                            service->writeMetadata())) {
     // Refused (service went active since the idle guard above) — restore the
     // setup view rather than leaving it disabled with no run driving it.
     setUnifiedSetupEnabled(true);
@@ -713,7 +710,8 @@ void ScrapeResultDialogUnified::onScrapeClicked() {
                              tr("Pick at least one collection (and one item) before scraping."));
     return;
   }
-  // Translate user picks into runner config (see buildMediaFilter).
+  // Pass the concrete set even when empty. Only an omitted service filter
+  // requests the legacy front cover.
   bool writeMetadata = true;
   const QSet<QString> mediaFilter = buildMediaFilter(writeMetadata);
   const auto mode = m_dlg->m_modeAutoRadio->isChecked()
@@ -744,8 +742,8 @@ void ScrapeResultDialogUnified::finishCurrentApply() {
   if (m_dlg->m_mode == ScrapeResultDialog::Mode::Unified &&
       m_dlg->m_unifiedPhase == ScrapeResultDialog::UnifiedPhase::InteractivePicking) {
     ScrapeResultDialog::Result delivered = m_dlg->m_result;
-    auto *metaCheck = m_dlg->m_mediaTypeChecks.value(QStringLiteral("_metadata"));
-    if (metaCheck && !metaCheck->isChecked()) {
+    // The setup controls may have changed since this run started.
+    if (!m_dlg->m_service->writeMetadata()) {
       stripTextualFields(delivered.item);
     }
     Scraper::ApplyResult applied;

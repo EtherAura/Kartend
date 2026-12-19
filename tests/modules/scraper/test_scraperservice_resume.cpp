@@ -168,6 +168,7 @@ private slots:
   void loadSkipsResumeWhenOwnedByLiveInstance();
   void startScrapePersistsInitialSnapshot();
   void startScrapeWhileActiveRefusesAndKeepsRunState();
+  void interactivePreFilterDropsCoveredItems_data();
   void interactivePreFilterDropsCoveredItems();
   void interactivePreFilterRespectsModeGate();
   void cancelledInteractiveScrapeIgnoresLateLookupResult();
@@ -314,6 +315,9 @@ void TestScraperServiceResume::loadRestoresMediaWrittenCount() {
   const ScraperService::PendingState state = service.loadPendingState(/*consumeOnLoad=*/false);
 
   QVERIFY(state.isValid());
+  QVERIFY(state.mediaFilter.has_value());
+  QCOMPARE(*state.mediaFilter,
+           (QSet<QString>{QStringLiteral("front"), QStringLiteral("screenshot")}));
   // The media-written count must survive the round-trip — this is the
   // value the dialog shows as "N media" when the run resumes.
   QCOMPARE(state.summarySoFar.mediaWritten, 27);
@@ -363,6 +367,7 @@ void TestScraperServiceResume::loadDefaultsMediaWrittenToZeroForLegacyFile() {
   const ScraperService::PendingState state = service.loadPendingState(/*consumeOnLoad=*/false);
 
   QVERIFY(state.isValid());
+  QVERIFY(!state.mediaFilter.has_value());
   QCOMPARE(state.summarySoFar.mediaWritten, 0);
   QCOMPARE(state.summarySoFar.scraped, 5);
   // Legacy snapshots without media failure counters default to 0 too.
@@ -438,6 +443,7 @@ void TestScraperServiceResume::startScrapePersistsInitialSnapshot() {
   f.close();
   QVERIFY(doc.isObject());
   QCOMPARE(doc.object().value(QStringLiteral("mode")).toString(), QStringLiteral("interactive"));
+  QVERIFY(!doc.object().contains(QStringLiteral("media_filter")));
   const QJsonArray queue = doc.object().value(QStringLiteral("queue")).toArray();
   QCOMPARE(queue.size(), 1);
   QCOMPARE(queue.first().toObject().value(QStringLiteral("remaining")).toArray().size(), 2);
@@ -486,7 +492,14 @@ void TestScraperServiceResume::startScrapeWhileActiveRefusesAndKeepsRunState() {
   QCOMPARE(startedSpy.count(), 1);
 }
 
+void TestScraperServiceResume::interactivePreFilterDropsCoveredItems_data() {
+  QTest::addColumn<bool>("metadataOnly");
+  QTest::newRow("skip") << false;
+  QTest::newRow("fill-missing-metadata-only") << true;
+}
+
 void TestScraperServiceResume::interactivePreFilterDropsCoveredItems() {
+  QFETCH(bool, metadataOnly);
   // Kartend-resxp: an interactive Skip/FillMissing scrape must drop
   // already-covered items from its queue up front — the Auto runner has
   // this pre-filter inside BatchScrapeRunner::start(), but the interactive
@@ -495,7 +508,8 @@ void TestScraperServiceResume::interactivePreFilterDropsCoveredItems() {
   QTemporaryDir artDir;
   QVERIFY(artDir.isValid());
   // A metadata sidecar marks a.bin as already scraped — the DB-free
-  // presence marker shouldSkipScrapedItem probes under Skip mode.
+  // presence marker. With only metadata selected, a missing front cover
+  // must not put it back in the FillMissing queue.
   QVERIFY(QDir(artDir.path()).mkpath(QStringLiteral("metadata")));
   QFile sidecar(QDir(artDir.path()).filePath(QStringLiteral("metadata/a.json")));
   QVERIFY(sidecar.open(QIODevice::WriteOnly));
@@ -508,7 +522,8 @@ void TestScraperServiceResume::interactivePreFilterDropsCoveredItems() {
     return std::make_shared<ParkedProvider>();
   };
   GeneralSettings settings;
-  settings.scraper.options.rescrapeMode = ScraperRescrapeMode::Skip;
+  settings.scraper.options.rescrapeMode =
+      metadataOnly ? ScraperRescrapeMode::FillMissing : ScraperRescrapeMode::Skip;
   ctx.generalSettings = &settings;
   service.setContext(ctx);
 
@@ -521,7 +536,9 @@ void TestScraperServiceResume::interactivePreFilterDropsCoveredItems() {
 
   QSignalSpy startedSpy(&service, &ScraperService::scrapeStarted);
   QSignalSpy beganSpy(&service, &ScraperService::itemBegan);
-  QVERIFY(service.startScrape({job}, ScraperService::Mode::Interactive, /*mediaFilter=*/{},
+  ScraperService::MediaFilter filter;
+  if (metadataOnly) filter.emplace();
+  QVERIFY(service.startScrape({job}, ScraperService::Mode::Interactive, filter,
                               /*writeMetadata=*/true));
 
   // a.bin was dropped up front: it counts as skipped-and-settled (total
@@ -2162,6 +2179,8 @@ void TestScraperServiceResume::failedItemsRoundTripThroughPendingState() {
   ScraperService service;
   const ScraperService::PendingState state = service.loadPendingState(/*consumeOnLoad=*/false);
   QVERIFY(state.isValid());
+  // v2 wrote an empty array for the legacy cover fallback.
+  QVERIFY(!state.mediaFilter.has_value());
   QCOMPARE(state.summarySoFar.sidecarFailures, 3);
   QVERIFY(state.summarySoFar.quotaExhausted);
   QCOMPARE(state.summarySoFar.failedItems.size(), 2);
