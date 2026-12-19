@@ -26,6 +26,9 @@ private slots:
   void rejectsMalformedEscapes();
   void refusesShapesItDoesNotUnderstand();
   void listsProgramsAcrossBottles();
+#ifndef Q_OS_WIN
+  void readsEachBottleDirectoryOnce();
+#endif
   void discoversDefaultDataDir_data();
   void discoversDefaultDataDir();
   void launchArgumentsMirrorBottlesOwnInvocation();
@@ -324,6 +327,63 @@ void TestBottlesLibrary::listsProgramsAcrossBottles() {
 
   QVERIFY(BottlesLibrary::installedPrograms(QString()).isEmpty());
 }
+
+#ifndef Q_OS_WIN
+void TestBottlesLibrary::readsEachBottleDirectoryOnce() {
+  QVERIFY(m_dir.isValid());
+  const QString firstDir = QStringLiteral("Z bottle with spaces");
+  const QString dataDir = stageBottle(newDataDir(), firstDir,
+                                      QByteArrayLiteral("External_Programs:\n"
+                                                        "    id-1:\n"
+                                                        "        name: Shared Game\n"
+                                                        "    id-2:\n"
+                                                        "        name: Solo Game\n"
+                                                        "Name: Gaming\n"));
+  const QDir root(dataDir + QStringLiteral("/bottles"));
+  // The alias sorts before both real directories, so it must count as the first encounter.
+  QVERIFY(QFile::link(root.filePath(firstDir), root.filePath(QStringLiteral("A\nalias"))));
+
+  const auto aliasedBottles = BottlesLibrary::bottles(dataDir);
+  QCOMPARE(aliasedBottles.size(), 1);
+  QCOMPARE(aliasedBottles.first().name, QStringLiteral("Gaming"));
+  QCOMPARE(aliasedBottles.first().programs.size(), 2);
+  const auto aliasedPrograms = BottlesLibrary::installedPrograms(dataDir);
+  QCOMPARE(aliasedPrograms.size(), 2);
+  QCOMPARE(aliasedPrograms.at(0).name, QStringLiteral("Shared Game"));
+  QCOMPARE(aliasedPrograms.at(1).name, QStringLiteral("Solo Game"));
+  const QStringList firstArgs = {QStringLiteral("-b"), QStringLiteral("Gaming"),
+                                 QStringLiteral("--")};
+  QCOMPARE(BottlesLibrary::stubLaunchArguments(aliasedPrograms.at(0)), firstArgs);
+  QCOMPARE(BottlesLibrary::stubLaunchArguments(aliasedPrograms.at(1)), firstArgs);
+
+  const QString missing = root.filePath(QStringLiteral("Missing"));
+  QVERIFY(QFile::link(missing, root.filePath(QStringLiteral("Dangling alias"))));
+  QVERIFY(root.mkdir(QStringLiteral("No config")));
+  const QString file = root.filePath(QStringLiteral("Regular file"));
+  writeFile(file, "not a directory");
+  QVERIFY(QFile::link(file, root.filePath(QStringLiteral("File alias"))));
+  stageBottle(dataDir, QStringLiteral("B second bottle"),
+              QByteArrayLiteral("External_Programs:\n"
+                                "    id-1:\n"
+                                "        name: Shared Game\n"
+                                "Name: Gaming Extra\n"));
+
+  const auto bottles = BottlesLibrary::bottles(dataDir);
+  QCOMPARE(bottles.size(), 2);
+  QCOMPARE(bottles.at(0).name, QStringLiteral("Gaming"));
+  QCOMPARE(bottles.at(1).name, QStringLiteral("Gaming Extra"));
+  const auto programs = BottlesLibrary::installedPrograms(dataDir);
+  QCOMPARE(programs.size(), 3);
+  QCOMPARE(programs.at(0).name, QStringLiteral("Shared Game"));
+  QCOMPARE(programs.at(1).name, QStringLiteral("Shared Game"));
+  QCOMPARE(programs.at(2).name, QStringLiteral("Solo Game"));
+  const QStringList secondArgs = {QStringLiteral("-b"), QStringLiteral("Gaming Extra"),
+                                  QStringLiteral("--")};
+  QCOMPARE(BottlesLibrary::stubLaunchArguments(programs.at(0)), firstArgs);
+  QCOMPARE(BottlesLibrary::stubLaunchArguments(programs.at(1)), secondArgs);
+  QCOMPARE(BottlesLibrary::stubLaunchArguments(programs.at(2)), firstArgs);
+}
+#endif
 
 void TestBottlesLibrary::discoversDefaultDataDir_data() {
   QTest::addColumn<QString>("xdgDataHome");

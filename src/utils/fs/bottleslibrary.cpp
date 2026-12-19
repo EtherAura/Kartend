@@ -6,6 +6,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QProcessEnvironment>
+#include <QSet>
 #include <QStringView>
 #include <QTextStream>
 
@@ -323,8 +324,14 @@ auto bottles(const QString &dataDir) -> QList<Bottle> {
   }
   const QDir root(dataDir + QStringLiteral("/bottles"));
   const QStringList names = root.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+  QSet<QString> seenDirectories;
   for (const QString &name : names) {
-    const Bottle bottle = parseConfig(root.filePath(name) + QStringLiteral("/bottle.yml"));
+    const QString directory = QFileInfo(root.filePath(name)).canonicalFilePath();
+    if (directory.isEmpty() || seenDirectories.contains(directory)) {
+      continue;
+    }
+    seenDirectories.insert(directory);
+    const Bottle bottle = parseConfig(directory + QStringLiteral("/bottle.yml"));
     if (bottle.name.isEmpty() || bottle.programs.isEmpty()) {
       continue;
     }
