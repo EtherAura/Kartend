@@ -269,7 +269,9 @@ Highlights:
 Kartend remembers which item was last selected in each collection
 (`rememberSelection=true` under `[General]`, default). When you re-open
 or switch back to a collection, the last selected item is re-focused.
-Disable this if you'd rather always start at the first item.
+If the collection has shrunk past the saved position, Kartend selects the
+last item on startup. Set `rememberSelection=false` to start at the first
+item instead.
 
 If **Resume Focus Splash** is enabled, returning to Kartend after
 launching an item briefly displays a splash before the grid re-appears.

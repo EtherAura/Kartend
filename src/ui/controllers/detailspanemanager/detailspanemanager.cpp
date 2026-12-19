@@ -296,11 +296,8 @@ void DetailsPaneManager::applySidebarStateForCollection(int collectionIndex,
   // apply per-collection appearance (bg type, colors, pattern).
   if (m_DetailsPane) {
     m_DetailsPane->applyAppearance(collection, reloadBackground);
+    m_DetailsPane->setCollectionSummary(buildCollectionSummary(collectionIndex));
   }
-
-  // Push the new collection's summary to the sidebar so the no-selection
-  // state shows useful context.
-  refreshCollectionSummary();
 
   updateSidebarLayout(collectionIndex);
   emit sidebarVisibilityChanged(m_sidebarVisible);
@@ -329,7 +326,8 @@ void DetailsPaneManager::refreshCollectionSummary() {
     m_DetailsPane->setCollectionSummary({});
     return;
   }
-  m_DetailsPane->setCollectionSummary(buildCollectionSummary(m_currentCollectionIndex));
+  // A scan or a cached count can arrive after the user has selected a child.
+  m_DetailsPane->refreshCollectionSummary(buildCollectionSummary(m_currentCollectionIndex));
 }
 
 // Builds the summary snapshot for any collection index. Split out of

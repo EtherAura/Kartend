@@ -345,6 +345,7 @@ private:
       -> CollectionContext;
   [[nodiscard]] auto lookupRememberedSelectionIndex(int totalItems) const -> int;
   [[nodiscard]] auto calculateSelectionIndex(int totalItems) const -> int;
+  [[nodiscard]] auto resetOutOfRangeSelection(int previousTotal) -> bool;
   [[nodiscard]] auto computeCollectionDepth(int collectionIndex) const -> int;
   auto schedulePostLoadOperations() -> void;
   // Helper methods for showCollectionItems refactoring

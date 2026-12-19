@@ -182,6 +182,11 @@ auto NavigationManager::calculateSelectionIndex(int totalItems) const -> int {
     return -1;
   }
   const bool searchActive = (m_searchBar && !m_searchBar->text().trimmed().isEmpty());
+  // Both folder-only views and database-backed views use this initial selection.
+  if (m_isInitialStartupLoad && !m_generalSettings->input.rememberSelection && !searchActive &&
+      totalItems > 0) {
+    return 0;
+  }
   return NavigationHelpers::calculateSelectionIndex(
       *m_currentCollectionIndex, *m_collections, totalItems, searchActive,
       m_generalSettings->input.rememberSelection, [this](const QString &key) {
@@ -200,6 +205,9 @@ auto NavigationManager::computeCollectionDepth(int collectionIndex) const -> int
 // Schedules post-load operations including artwork loading and navigation
 // cleanup
 auto NavigationManager::schedulePostLoadOperations() -> void {
+  // The first nonempty view is now visible. Later reloads must respect user input.
+  m_isInitialStartupLoad = false;
+
   // Track if we're completing a rescan (affects title refresh timing)
   bool wasRescan = m_isRescanInProgress;
   m_isRescanInProgress = false;

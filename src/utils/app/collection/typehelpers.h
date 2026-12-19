@@ -13,6 +13,8 @@
 #include <QString>
 #include <QStringList>
 
+struct CollectionContext;
+
 namespace CollectionUtils {
 
 /**
@@ -30,6 +32,11 @@ namespace CollectionUtils {
  */
 [[nodiscard]] QString effectiveCollectionType(int collectionIndex,
                                               const QList<CollectionConfig> &collections);
+
+/// Apply the toolbar's visibility settings to child tiles. Count and render
+/// the same list, preserving explicit overrides such as search results.
+void filterSubcollectionTiles(QList<int> &children, const CollectionContext &context,
+                              const QList<CollectionConfig> &collections);
 
 /**
  * @brief Returns the set of distinct non-empty `type` labels across the full

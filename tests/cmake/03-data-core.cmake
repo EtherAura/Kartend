@@ -496,5 +496,20 @@ if (TARGET kartend_core)
            COMMAND test_integration TestNavigationManager
                    testStartupSelectionRestoredAfterCountReply)
   set_tests_properties(startup_selection_restore_after_count PROPERTIES TIMEOUT 900)
+  add_test(NAME startup_selection_restore_disabled
+           COMMAND test_integration TestNavigationManager
+                   testStartupSelectionDisabledSelectsFirstItem)
+  add_test(NAME startup_selection_restore_out_of_range
+           COMMAND test_integration TestNavigationManager
+                   testStartupSelectionOutOfRangeSelectsValidItem)
+  add_test(NAME startup_selection_restore_second_count
+           COMMAND test_integration TestNavigationManager
+                   testSelectionWhenSecondCountShrinks)
+  add_test(NAME startup_selection_restore_folders
+           COMMAND test_integration TestNavigationManager
+                   testStartupSelectionDisabledOnFolderTiles)
+  set_tests_properties(startup_selection_restore_disabled startup_selection_restore_out_of_range
+                       startup_selection_restore_second_count startup_selection_restore_folders
+                       PROPERTIES TIMEOUT 900)
 endif()
 

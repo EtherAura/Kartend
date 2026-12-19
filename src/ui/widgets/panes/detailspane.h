@@ -219,6 +219,8 @@ public:
   /// summary is rendered immediately if the sidebar is currently in the
   /// no-selection state; otherwise it is held until the user deselects.
   void setCollectionSummary(const CollectionSummary &summary);
+  /// Update counts and details for the same collection, keeping the selection.
+  void refreshCollectionSummary(const CollectionSummary &summary);
   /// Test-only readback of the cached summary, so suites can assert what
   /// DetailsPaneManager pushed (e.g. the launcherPathIssues verdict) without
   /// scraping rendered rows.

@@ -260,15 +260,37 @@ void MainWindow::onInteractionSelectionChanged(int /*index*/) {
   }
 }
 
-void MainWindow::onSidebarVisibilityChanged(bool visible) {
-  if (visible && m_appManager->getDetailsPaneManager() && m_appManager->getScrollManager() &&
-      m_appManager->getInteractionManager()) {
-    int sel = m_appManager->getInteractionManager()->currentSelectedIndex();
-    if (sel >= 0) {
-      ItemWidget *widgetPtr =
-          m_appManager->getScrollManager()->getActiveWidgets().value(sel, nullptr);
-      m_appManager->getDetailsPaneManager()->updateSidebarMetadata(widgetPtr);
+namespace {
+void refreshSelectedItemMetadata(ApplicationManager &app) {
+  auto *scroll = app.getScrollManager();
+  auto *interaction = app.getInteractionManager();
+  auto *pane = app.getDetailsPaneManager();
+  if (!scroll || !interaction || !pane) {
+    return;
+  }
+  const int selected = interaction->currentSelectedIndex();
+  if (selected < 0 || selected >= scroll->getTotalItems()) {
+    return;
+  }
+  // Folder tiles have no file path. Resolve the visible child even before
+  // its widget exists, without displacing a newer item on a delayed layout.
+  const int child = scroll->subcollectionIndexFromActual(scroll->getFilteredIndex(selected));
+  if (child >= 0) {
+    if (!pane->hasPendingOrDisplayedItem()) {
+      pane->showSubcollectionSummary(child);
     }
+    return;
+  }
+  auto *widget = scroll->getActiveWidgets().value(selected, nullptr);
+  if (widget && !widget->isSubcollection() && !widget->getFilePath().isEmpty()) {
+    pane->updateSidebarMetadata(widget);
+  }
+}
+} // namespace
+
+void MainWindow::onSidebarVisibilityChanged(bool visible) {
+  if (visible) {
+    refreshSelectedItemMetadata(*m_appManager);
   }
   // Push the "sidebar hidden AND would shrink" predicate into ScrollManager so
   // the upcoming metrics recompute picks the right gridWidth /
@@ -288,15 +310,8 @@ void MainWindow::onSidebarLayoutChanged() {
   if (m_appManager->getScrollManager()) {
     m_appManager->getScrollManager()->recalculateContainerMetrics();
   }
-  if (m_appManager->getDetailsPaneManager() && m_appManager->getScrollManager() &&
-      m_appManager->getInteractionManager() &&
-      m_appManager->getDetailsPaneManager()->isSidebarVisible()) {
-    int sel = m_appManager->getInteractionManager()->currentSelectedIndex();
-    if (sel >= 0) {
-      ItemWidget *widgetPtr =
-          m_appManager->getScrollManager()->getActiveWidgets().value(sel, nullptr);
-      m_appManager->getDetailsPaneManager()->updateSidebarMetadata(widgetPtr);
-    }
+  if (auto *pane = m_appManager->getDetailsPaneManager(); pane && pane->isSidebarVisible()) {
+    refreshSelectedItemMetadata(*m_appManager);
   }
 }
 

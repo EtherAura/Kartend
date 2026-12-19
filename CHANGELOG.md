@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   without passing that shortcut's extra arguments.
 - Launcher imports use a numbered filename when a game would otherwise overwrite
   an existing shortcut from outside the import. The shortcut and its artwork are preserved.
+- Kartend selects the first item on startup when Remember selection is off.
+  If a saved position is past the end of a collection, it selects the last item.
 
 ## [0.0.30] - 2026-12-18
 
