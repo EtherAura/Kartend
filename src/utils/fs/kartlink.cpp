@@ -28,17 +28,19 @@ auto managedStubRoot() -> QString {
 
 auto isManagedStubPath(const QString &stubPath) -> bool {
   const QString root = managedStubRoot();
-  // An unresolvable root means nothing can be proven managed. Fail CLOSED —
-  // args get dropped — rather than treating "we don't know" as "trusted".
   if (root.isEmpty() || stubPath.isEmpty()) {
     return false;
   }
-  // cleanPath collapses any ../ segments BEFORE the prefix test, so a crafted
-  // "<root>/steam/games/../../../home/user/evil.kartlink" cannot pass as
-  // managed. Same containment shape LauncherImportService's
-  // removeManagedImportDirs uses for the mirror-image question.
-  const QString cleaned = QDir::cleanPath(QFileInfo(stubPath).absoluteFilePath());
-  return cleaned == root || cleaned.startsWith(root + QLatin1Char('/'));
+  // Scans can return the real path under a symlinked data directory. Resolve
+  // the stub too, since a link inside the managed tree can point outside it.
+  const auto resolvedPath = [](const QString &path) {
+    const QFileInfo info(path);
+    const QString canonical = info.canonicalFilePath();
+    return canonical.isEmpty() ? QDir::cleanPath(info.absoluteFilePath()) : canonical;
+  };
+  const QString resolvedRoot = resolvedPath(root);
+  const QString resolvedStub = resolvedPath(stubPath);
+  return resolvedStub == resolvedRoot || resolvedStub.startsWith(resolvedRoot + QLatin1Char('/'));
 }
 
 auto read(const QString &filePath) -> ErrorUtils::Result<LinkData> {

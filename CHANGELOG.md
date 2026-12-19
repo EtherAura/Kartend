@@ -18,6 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Imported launcher games keep their numbered shortcut and their artwork when
   another game with the same shortcut name disappears.
+- Imported games keep their launch arguments when Kartend's data folder is a symbolic link.
+  If a link in the import folder points to a shortcut elsewhere, Kartend launches the game
+  without passing that shortcut's extra arguments.
 - Launcher imports use a numbered filename when a game would otherwise overwrite
   an existing shortcut from outside the import. The shortcut and its artwork are preserved.
 

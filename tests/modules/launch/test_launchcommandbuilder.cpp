@@ -15,7 +15,9 @@
 #include "launchcommandbuilder.h"
 
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
+#include <QScopeGuard>
 #include <QString>
 #include <QStringList>
 #include <QTemporaryDir>
@@ -47,6 +49,15 @@ QString writeManagedStub(const QString &fileName, const KartLink::LinkData &data
   const QString path = dir + QLatin1Char('/') + fileName;
   return KartLink::write(path, data) ? path : QString();
 }
+
+#if defined(Q_OS_UNIX) && !defined(Q_OS_DARWIN)
+// These fixtures relocate QStandardPaths::AppDataLocation via XDG_DATA_HOME.
+auto preserveDataHome() {
+  return qScopeGuard([previous = qgetenv("XDG_DATA_HOME")] {
+    QVERIFY(previous.isNull() ? qunsetenv("XDG_DATA_HOME") : qputenv("XDG_DATA_HOME", previous));
+  });
+}
+#endif
 } // namespace
 
 class TestLaunchCommandBuilder : public QObject {
@@ -101,6 +112,10 @@ private slots:
   void testKartLinkStubArgumentsAreSecurityChecked();
   // Kartend-1o1a1: location is the credential for a stub's argv contribution.
   void testKartLinkStubArgumentsIgnoredOutsideTheManagedRoot();
+#if defined(Q_OS_UNIX) && !defined(Q_OS_DARWIN)
+  void testKartLinkCanonicalStubKeepsArgumentsThroughSymlinkedDataHome();
+  void testKartLinkSymlinkToExternalStubIgnoresArguments();
+#endif
   void testManagedRootContainmentResistsTraversal();
 };
 
@@ -614,6 +629,59 @@ void TestLaunchCommandBuilder::testKartLinkStubArgumentsIgnoredOutsideTheManaged
   QVERIFY(!cmd.isError());
   QCOMPARE(cmd.value().arguments, QStringList{QStringLiteral("steam://rungameid/400")});
 }
+
+#if defined(Q_OS_UNIX) && !defined(Q_OS_DARWIN)
+void TestLaunchCommandBuilder::testKartLinkCanonicalStubKeepsArgumentsThroughSymlinkedDataHome() {
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString realHome = dir.filePath(QStringLiteral("data"));
+  const QString linkedHome = dir.filePath(QStringLiteral("linked data\nhome"));
+  QVERIFY(QDir().mkpath(realHome));
+  QVERIFY(QFile::link(realHome, linkedHome));
+  const auto restore = preserveDataHome();
+  QVERIFY(qputenv("XDG_DATA_HOME", QFile::encodeName(linkedHome)));
+
+  KartLink::LinkData data;
+  data.source = QStringLiteral("bottles");
+  data.target = QStringLiteral("The Game");
+  data.args = {QStringLiteral("-b"), QStringLiteral("My Bottle")};
+  const QString stub = writeManagedStub(QStringLiteral("The Game.kartlink"), data);
+  QVERIFY(stub.startsWith(linkedHome + QLatin1Char('/')));
+  const QString canonical = QFileInfo(stub).canonicalFilePath();
+  QVERIFY(!canonical.isEmpty());
+  QVERIFY(canonical != stub);
+
+  const auto cmd = LaunchCommandBuilder::buildLaunchCommand(plainLauncher(QStringLiteral("%1")),
+                                                            QStringLiteral("Bottles"), canonical);
+  QVERIFY(cmd.isOk());
+  QCOMPARE(cmd.value().arguments, QStringList{data.target} + data.args);
+}
+
+void TestLaunchCommandBuilder::testKartLinkSymlinkToExternalStubIgnoresArguments() {
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const auto restore = preserveDataHome();
+  QVERIFY(qputenv("XDG_DATA_HOME", QFile::encodeName(dir.path())));
+  const QString root = KartLink::managedStubRoot();
+  QVERIFY(root.startsWith(dir.path() + QLatin1Char('/')));
+  QVERIFY(QDir().mkpath(root));
+
+  // The real stub is in a sibling whose name also shares the managed prefix.
+  KartLink::LinkData data;
+  data.source = QStringLiteral("steam");
+  data.target = QStringLiteral("steam://rungameid/400");
+  data.args = {QStringLiteral("--rogue-flag")};
+  const QString external = root + QStringLiteral("-other/Portal.kartlink");
+  QVERIFY(KartLink::write(external, data));
+  const QString link = root + QStringLiteral("/Portal.kartlink");
+  QVERIFY(QFile::link(external, link));
+
+  const auto cmd = LaunchCommandBuilder::buildLaunchCommand(plainLauncher(QStringLiteral("%1")),
+                                                            QStringLiteral("Steam"), link);
+  QVERIFY(cmd.isOk());
+  QCOMPARE(cmd.value().arguments, QStringList{data.target});
+}
+#endif
 
 void TestLaunchCommandBuilder::testManagedRootContainmentResistsTraversal() {
   // The containment test must collapse ../ BEFORE comparing, or a path that

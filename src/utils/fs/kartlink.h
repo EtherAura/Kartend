@@ -72,8 +72,11 @@ struct LinkData {
 /// credential — see isManagedStubPath.
 [[nodiscard]] QString managedStubRoot();
 
-/// True iff @p stubPath lives inside managedStubRoot() — i.e. Kartend put it
-/// there, rather than a media scan finding it.
+/// True iff @p stubPath resolves to managedStubRoot() or a path beneath it.
+/// Compare canonical paths so a symlinked data directory works and a link
+/// to an external stub cannot supply arguments. For each path that cannot
+/// be resolved (e.g. a missing file), use its cleaned absolute path.
+/// An empty root or stub path always returns false.
 ///
 /// This is the trust boundary for `args` (Kartend-1o1a1). A stub is an on-disk
 /// file in a directory the user (or anything else) can write to, and its args
