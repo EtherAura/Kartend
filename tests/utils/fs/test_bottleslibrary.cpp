@@ -18,6 +18,8 @@ class TestBottlesLibrary : public QObject {
 private slots:
   void parsesProgramsFromDumpedConfig();
   void handlesQuotedValuesAndEmptyProgramMap();
+  void onlyUsesRegularFilesAsIcons_data();
+  void onlyUsesRegularFilesAsIcons();
   void decodesUnicodeLaunchNames();
   void decodesSimpleEscapes();
   void rejectsMalformedEscapes_data();
@@ -120,6 +122,56 @@ void TestBottlesLibrary::handlesQuotedValuesAndEmptyProgramMap() {
       BottlesLibrary::parseConfig(emptyDir + QStringLiteral("/bottles/Empty/bottle.yml"));
   QCOMPARE(empty.name, QStringLiteral("Empty"));
   QVERIFY(empty.programs.isEmpty());
+}
+
+void TestBottlesLibrary::onlyUsesRegularFilesAsIcons_data() {
+  QTest::addColumn<QString>("iconName");
+  QTest::addColumn<QString>("linkTarget");
+  QTest::addColumn<bool>("usable");
+
+  QTest::newRow("file-with-spaces") << QStringLiteral("game icon.png") << QString() << true;
+  QTest::newRow("directory") << QStringLiteral("folder.png") << QString() << false;
+  QTest::newRow("missing-file") << QStringLiteral("missing.png") << QString() << false;
+#ifndef Q_OS_WIN
+  // On Windows QFile::link creates shortcuts rather than filesystem symlinks.
+  QTest::newRow("symlink-to-file")
+      << QStringLiteral("file-link.png") << QStringLiteral("game icon.png") << true;
+  QTest::newRow("symlink-to-directory")
+      << QStringLiteral("folder-link.png") << QStringLiteral("folder.png") << false;
+  QTest::newRow("dangling-symlink")
+      << QStringLiteral("broken-link.png") << QStringLiteral("missing.png") << false;
+#endif
+}
+
+void TestBottlesLibrary::onlyUsesRegularFilesAsIcons() {
+  QFETCH(QString, iconName);
+  QFETCH(QString, linkTarget);
+  QFETCH(bool, usable);
+
+  const QString dataDir = newDataDir();
+  const QDir fixture(dataDir);
+  QVERIFY(fixture.mkpath(QStringLiteral("folder.png")));
+  const QString iconFile = fixture.absoluteFilePath(QStringLiteral("game icon.png"));
+  writeFile(iconFile, "x");
+  QVERIFY(QFileInfo(iconFile).isFile());
+  const QString iconPath = fixture.absoluteFilePath(iconName);
+  QVERIFY(QDir::isAbsolutePath(iconPath));
+  if (!linkTarget.isEmpty()) {
+    QVERIFY(QFile::link(fixture.absoluteFilePath(linkTarget), iconPath));
+    QVERIFY(QFileInfo(iconPath).isSymbolicLink());
+  }
+
+  stageBottle(dataDir, QStringLiteral("Gaming"),
+              QByteArrayLiteral("External_Programs:\n"
+                                "    id-1:\n"
+                                "        name: Game\n"
+                                "        executable: Game.exe\n"
+                                "        icon: ") +
+                  iconPath.toUtf8() + QByteArrayLiteral("\nName: Gaming\n"));
+  const auto programs = BottlesLibrary::installedPrograms(dataDir);
+  QCOMPARE(programs.size(), 1);
+  QCOMPARE(programs.first().name, QStringLiteral("Game"));
+  QCOMPARE(programs.first().iconPath, usable ? iconPath : QString());
 }
 
 void TestBottlesLibrary::decodesUnicodeLaunchNames() {
