@@ -57,6 +57,7 @@ struct MenuControllerContext {
   // Callbacks for actions that need MainWindow involvement
   std::function<void()> onOpenSettings;
   std::function<void()> onShowAbout;
+  std::function<void()> onShowUpdates;
   std::function<void(int delta)> onAdjustGridWidth;
   std::function<void(ViewType)> onSetViewType;
   std::function<void(const QString &filePath, int collectionIndex)> onLaunchItem;
@@ -212,6 +213,7 @@ private:
   void setupActionShowSidebar();
   void setupActionShowCollectionTree();
   void setupActionSettings();
+  void setupActionUpdates();
   void setupActionSupport();
   void setupActionAbout();
   void setupActionAboutQt();

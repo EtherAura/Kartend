@@ -36,6 +36,7 @@ src/
 │   │   ├── scraper/     # Metadata scraping (core/ + parsers/ + providers/)
 │   │   ├── session/     # Selection state persistence
 │   │   ├── settings/    # Config file I/O, collection settings persistence
+│   │   ├── updates/     # Stable release lookup and verified package downloads
 │   │   └── watcher/     # Debounced filesystem watch → rescan for collections
 │   │                    # with watchFilesystem enabled
 │   ├── input/           # User input, navigation, and input-driven behavior
@@ -408,10 +409,11 @@ that report through `ErrorUtils::Result` wrap the `false` return in their
 own domain-specific `ErrorContext`.
 
 Adopters: `SessionManager`, `PlaylistSerializer`, `ScrapePendingState`,
-`ThemePresetIO` / `PresentationProfileIO`. Two writers intentionally keep
+`ThemePresetIO` / `PresentationProfileIO`. Three writers intentionally keep
 their own `QSaveFile` sequence and must not be "cleaned up" onto the
 helper: `KartWriter` streams archive entries incrementally (the payload
-cannot be buffered as one `QByteArray`), and `CacheDiskStorage` batches
+cannot be buffered as one `QByteArray`), `UpdateService` verifies a streamed
+package before committing it, and `CacheDiskStorage` batches
 the parent-directory fsync once per save batch instead of per file
 (Kartend-6n5r).
 

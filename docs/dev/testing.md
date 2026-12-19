@@ -114,6 +114,7 @@ leaving a test folder behind after deleting a module, fails the lint.
 | `src/modules/data/scraper/` | `tests/modules/scraper/` |
 | `src/modules/data/session/` | `tests/modules/session/` |
 | `src/modules/data/settings/` | `tests/modules/settings/` |
+| `src/modules/data/updates/` | `tests/modules/updates/` |
 | `src/modules/data/watcher/` | `tests/modules/watcher/` |
 | `src/modules/input/animation/` | `tests/modules/animation/` |
 | `src/modules/input/attract/` | `tests/modules/attract/` |

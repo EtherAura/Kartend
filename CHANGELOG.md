@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Help → Software Updates checks for stable Kartend releases on demand or
+  once a day if enabled. You can update a writable AppImage in place, run
+  the Windows installer or download the portable ZIP after a checksum check.
+  Package-managed installations show the release page.
+
 ## [0.0.30] - 2026-12-18
 
 ### Added

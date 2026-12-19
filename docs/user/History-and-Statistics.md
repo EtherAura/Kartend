@@ -252,16 +252,11 @@ Collection tab if you hover (or from the collection's settings).
 
 ## Privacy
 
-Everything is local. Kartend never sends usage data anywhere — there's
-no telemetry, no opt-in beacon, no analytics. The only network call
-the app makes is to Qt-internal services if they're enabled at
-platform level (e.g. Qt's logging framework can talk to `QSystemTrayIcon`
-on some desktops).
-
-To make doubly sure: launch with all categories disabled (`KARTEND_LOG_RULES=
-"kartend.*=false"`) and Kartend produces zero log output. The database
-stays local; the config stays local; no remote services are ever
-contacted.
+Your launch history and statistics stay on this device. Kartend has no
+telemetry or analytics. Optional online features, including
+[software updates](Installation.md#updating-kartend), do not send your
+play history or statistics. See the [privacy policy](Code-Signing-Policy.md#privacy-policy)
+for details.
 
 If you don't want any history recorded:
 

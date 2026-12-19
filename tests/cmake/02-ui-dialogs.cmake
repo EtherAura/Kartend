@@ -15,6 +15,11 @@ kartend_add_test(NAME StarRatingWidget
   LINK kartend_ui kartend_input kartend_data kartend_chrome kartend_api kartend_utils
 )
 
+kartend_add_test(NAME UpdateDialog
+  SOURCES ui/dialogs/test_updatedialog.cpp
+  LINK kartend_ui kartend_input kartend_data kartend_chrome kartend_api kartend_utils
+)
+
 # BulkEditDialog: dialog-to-store Choice mapping — action combo carries the
 # full BulkEdit::Action set as userData, parameter gating via
 # actionRequiresParameter, Apply blocked on blank tag, trimmed result().

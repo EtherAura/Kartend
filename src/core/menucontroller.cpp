@@ -184,6 +184,7 @@ void MenuController::setupMenuBar() {
   setupActionBindingVisualizer();
   setupFirstRunWizardAction();
   setupActionScraperProviders();
+  setupActionUpdates();
   setupActionSupport();
   setupActionAbout();
   setupActionAboutQt();
@@ -308,6 +309,16 @@ void MenuController::setupActionSettings() {
       m_ctx.onOpenSettings();
     }
   });
+}
+
+void MenuController::setupActionUpdates() {
+  if (!m_ctx.ui || !m_ctx.ui->menuHelp) return;
+  auto *action = new QAction(tr("Software Updates…"), this);
+  action->setObjectName(QStringLiteral("actionSoftwareUpdates"));
+  connectMenuAction(action, [this] {
+    if (m_ctx.onShowUpdates) m_ctx.onShowUpdates();
+  });
+  m_ctx.ui->menuHelp->addAction(action);
 }
 
 void MenuController::setupActionSupport() {

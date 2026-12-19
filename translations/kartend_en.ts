@@ -8123,12 +8123,17 @@ The app will still load, but please fix these — collections that share an iden
 <context>
     <name>MenuController</name>
     <message>
-        <location filename="../src/core/menucontroller.cpp" line="+267"/>
+        <location filename="../src/core/menucontroller.cpp" line="+271"/>
         <source>Collection Tree Position</source>
         <translation>Collection Tree Position</translation>
     </message>
     <message>
-        <location line="+49"/>
+        <location line="+45"/>
+        <source>Software Updates…</source>
+        <translation>Software Updates…</translation>
+    </message>
+    <message>
+        <location line="+14"/>
         <source>Support Kartend</source>
         <translation>Support Kartend</translation>
     </message>
@@ -13421,6 +13426,223 @@ Continue?</translation>
         <location line="+44"/>
         <source>Collapse all</source>
         <translation>Collapse all</translation>
+    </message>
+</context>
+<context>
+    <name>UpdateDialog</name>
+    <message>
+        <location filename="../src/ui/dialogs/updatedialog.cpp" line="+35"/>
+        <location line="+44"/>
+        <source>Software Updates</source>
+        <translation>Software Updates</translation>
+    </message>
+    <message>
+        <location line="-33"/>
+        <source>Kartend %1</source>
+        <translation>Kartend %1</translation>
+    </message>
+    <message>
+        <location line="+15"/>
+        <source>Check GitHub automatically once a day</source>
+        <translation>Check GitHub automatically once a day</translation>
+    </message>
+    <message>
+        <location line="+4"/>
+        <source>Check Now</source>
+        <translation>Check Now</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Release Notes</source>
+        <translation>Release Notes</translation>
+    </message>
+    <message>
+        <location line="+14"/>
+        <source>Could not save your automatic update preference.</source>
+        <translation>Could not save your automatic update preference.</translation>
+    </message>
+    <message>
+        <location line="+12"/>
+        <source>Could not open %1</source>
+        <translation>Could not open %1</translation>
+    </message>
+    <message>
+        <location line="+45"/>
+        <source>Cancel</source>
+        <translation>Cancel</translation>
+    </message>
+    <message>
+        <location line="+0"/>
+        <source>Close</source>
+        <translation>Close</translation>
+    </message>
+    <message>
+        <location line="+5"/>
+        <source>Check GitHub for the latest stable release. Downloads require your approval.</source>
+        <translation>Check GitHub for the latest stable release. Downloads require your approval.</translation>
+    </message>
+    <message>
+        <location line="+3"/>
+        <source>Checking GitHub for updates…</source>
+        <translation>Checking GitHub for updates…</translation>
+    </message>
+    <message>
+        <location line="+3"/>
+        <source>Kartend is up to date.</source>
+        <translation>Kartend is up to date.</translation>
+    </message>
+    <message>
+        <location line="+5"/>
+        <source>Kartend %1 is available.</source>
+        <translation>Kartend %1 is available.</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Kartend %1 is available (%2).</source>
+        <translation>Kartend %1 is available (%2).</translation>
+    </message>
+    <message>
+        <location line="+4"/>
+        <source>Use your package manager or open Release Notes for downloads.</source>
+        <translation>Use your package manager or open Release Notes for downloads.</translation>
+    </message>
+    <message>
+        <location line="+3"/>
+        <source>The download is not ready for this installation. Check again later.</source>
+        <translation>The download is not ready for this installation. Check again later.</translation>
+    </message>
+    <message>
+        <location line="+2"/>
+        <source>Update AppImage</source>
+        <translation>Update AppImage</translation>
+    </message>
+    <message>
+        <location line="+2"/>
+        <source>This replaces your AppImage. Reopen Kartend to use the new version.</source>
+        <translation>This replaces your AppImage. Reopen Kartend to use the new version.</translation>
+    </message>
+    <message>
+        <location line="+2"/>
+        <source>Download and Install…</source>
+        <translation>Download and Install…</translation>
+    </message>
+    <message>
+        <location line="+2"/>
+        <source>Download ZIP</source>
+        <translation>Download ZIP</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Close Kartend before extracting the ZIP to a new folder.</source>
+        <translation>Close Kartend before extracting the ZIP to a new folder.</translation>
+    </message>
+    <message>
+        <location line="+12"/>
+        <source>Downloading and verifying %1…</source>
+        <translation>Downloading and verifying %1…</translation>
+    </message>
+    <message>
+        <location line="+15"/>
+        <source>Install Update</source>
+        <translation>Install Update</translation>
+    </message>
+    <message>
+        <location line="+1"/>
+        <source>Download and verify the update, then close Kartend and run the Windows installer? Save your work first.</source>
+        <translation>Download and verify the update, then close Kartend and run the Windows installer? Save your work first.</translation>
+    </message>
+    <message>
+        <location line="+11"/>
+        <source>Update installed. Start Kartend again to use version %1.</source>
+        <translation>Update installed. Start Kartend again to use version %1.</translation>
+    </message>
+    <message>
+        <location line="+10"/>
+        <source>Could not start the installer. Close Kartend and run %1.</source>
+        <translation>Could not start the installer. Close Kartend and run %1.</translation>
+    </message>
+    <message>
+        <location line="+5"/>
+        <source>Verified download saved to %1. Close Kartend and extract the ZIP to a new folder.</source>
+        <translation>Verified download saved to %1. Close Kartend and extract the ZIP to a new folder.</translation>
+    </message>
+</context>
+<context>
+    <name>UpdateService</name>
+    <message>
+        <location filename="../src/modules/data/updates/updateservice.cpp" line="+98"/>
+        <source>The AppImage has changed or is no longer writable. Restart Kartend and try again.</source>
+        <translation>The AppImage has changed or is no longer writable. Restart Kartend and try again.</translation>
+    </message>
+    <message>
+        <location line="+9"/>
+        <source>The Downloads folder is unavailable.</source>
+        <translation>The Downloads folder is unavailable.</translation>
+    </message>
+    <message>
+        <location line="+6"/>
+        <source>Could not create a folder for the update.</source>
+        <translation>Could not create a folder for the update.</translation>
+    </message>
+    <message>
+        <location line="+8"/>
+        <source>Could not save the update to %1.</source>
+        <translation>Could not save the update to %1.</translation>
+    </message>
+    <message>
+        <location line="+26"/>
+        <source>GitHub returned an unexpected download location.</source>
+        <translation>GitHub returned an unexpected download location.</translation>
+    </message>
+    <message>
+        <location line="+15"/>
+        <source>The update response was too large.</source>
+        <translation>The update response was too large.</translation>
+    </message>
+    <message>
+        <location line="+7"/>
+        <source>The update exceeded its published size.</source>
+        <translation>The update exceeded its published size.</translation>
+    </message>
+    <message>
+        <location line="+4"/>
+        <source>Could not write the update. Check the available disk space.</source>
+        <translation>Could not write the update. Check the available disk space.</translation>
+    </message>
+    <message>
+        <location line="+14"/>
+        <source>Could not retrieve the update from GitHub. Try again later.</source>
+        <translation>Could not retrieve the update from GitHub. Try again later.</translation>
+    </message>
+    <message>
+        <location line="+12"/>
+        <source>Could not read a stable Kartend version.</source>
+        <translation>Could not read a stable Kartend version.</translation>
+    </message>
+    <message>
+        <location line="+9"/>
+        <source>The download did not match the published size and SHA-256 checksum. It was discarded.</source>
+        <translation>The download did not match the published size and SHA-256 checksum. It was discarded.</translation>
+    </message>
+    <message>
+        <location line="+5"/>
+        <source>The download is not a Kartend AppImage. Your current file was left in place.</source>
+        <translation>The download is not a Kartend AppImage. Your current file was left in place.</translation>
+    </message>
+    <message>
+        <location line="+6"/>
+        <source>The AppImage changed or its permissions could not be preserved.</source>
+        <translation>The AppImage changed or its permissions could not be preserved.</translation>
+    </message>
+    <message>
+        <location line="+6"/>
+        <source>Could not put the verified update in place.</source>
+        <translation>Could not put the verified update in place.</translation>
+    </message>
+    <message>
+        <location line="+5"/>
+        <source>Windows could not approve this download. Use the release page.</source>
+        <translation>Windows could not approve this download. Use the release page.</translation>
     </message>
 </context>
 <context>

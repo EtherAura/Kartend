@@ -117,8 +117,17 @@ no package manager on the user's system knows what they are.
 ## Security Considerations
 
 Kartend opens **no listening socket** — it has no server, no local IPC endpoint,
-and no D-Bus service. Its only network use is outbound HTTPS from the scraper
-client and DAT/artwork downloads. There is no remote attack surface to reach.
+and no D-Bus service. Outbound requests include scraping, DAT and artwork
+downloads, and [optional software updates](docs/user/Installation.md#updating-kartend).
+
+Update checks query the latest stable release over HTTPS. Automatic checks
+are off by default. Downloads require user action. Kartend constructs the
+asset URL from the version and platform, restricts redirects to GitHub's
+release hosts, and compares the download with the size and SHA-256 digest
+in GitHub's release metadata before committing the file. Both the metadata
+and the file come from GitHub. This integrity check relies on GitHub and
+the repository's release permissions. The separate attestation check above
+lets you verify build provenance.
 
 Kartend launches user-configured external processes. The launch module includes:
 - Executable path validation and permission checks

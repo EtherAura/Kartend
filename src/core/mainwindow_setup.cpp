@@ -74,6 +74,7 @@
 #include "scrollmanager.h"
 #include "selectionmanager.h"
 #include "toolbarcontroller.h"
+#include "updatedialog.h"
 #include "variantgrouping.h"
 #include "variantgroupingdialog.h"
 #include "viewportmanager.h"
@@ -577,6 +578,12 @@ void MainWindow::createMenuBar() {
   };
   ctx.onOpenSettings = [this]() { openSettingsDialog(); };
   ctx.onShowAbout = [this]() { showAbout(); };
+  auto *updates = new UpdateDialog(this);
+  ctx.onShowUpdates = [updates] {
+    updates->show();
+    updates->raise();
+    updates->activateWindow();
+  };
   ctx.onAdjustGridWidth = [this](int delta) { adjustGridWidth(delta); };
   ctx.onImportKart = [this]() {
     if (auto *km = m_appManager->getKartManager()) km->importInteractive();

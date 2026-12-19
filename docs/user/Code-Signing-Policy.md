@@ -44,13 +44,22 @@ This program will not transfer any information to other networked
 systems unless specifically requested by the user or the person
 installing or operating it.
 
-Kartend has no telemetry, crash reporting or automatic update check. It
-goes online only when you ask it to: when you scrape metadata or artwork,
-or download or check for updates of DAT files. It then sends the service
-you chose what that service needs to look an item up (for example a
-title, or a file's name, size and checksums) and, for ScreenScraper, the
-account you entered. These services' own policies apply:
+Kartend has no telemetry or crash reporting. Automatic update checks are
+off by default. In [Help → Software Updates](Installation.md#updating-kartend),
+you can request a check or enable daily checks on this device. Kartend asks
+GitHub for the latest stable release and compares versions locally. GitHub
+receives the network request, including your IP address. No library contents,
+usage history, credentials or device identifiers are included. Downloads
+start only when you request them. You can turn daily checks off in the same
+dialog.
 
+When you scrape metadata or artwork, or download or check for updates of
+DAT files, Kartend sends the service you chose what it needs to look an
+item up (for example a title or a file's name, size and checksums) and,
+for ScreenScraper, the account you entered. Each service has its own
+privacy policy.
+
+- [GitHub](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement) for Kartend updates
 - [ScreenScraper](https://www.screenscraper.fr/)
 - [The Movie Database (TMDB)](https://www.themoviedb.org/privacy-policy)
 - [MusicBrainz and the Cover Art Archive (MetaBrainz)](https://metabrainz.org/privacy)
