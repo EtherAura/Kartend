@@ -26,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Imported games keep their launch arguments when Kartend's data folder is a symbolic link.
   If a link in the import folder points to a shortcut elsewhere, Kartend launches the game
   without passing that shortcut's extra arguments.
+- **View → Show Collection Tree** is checked when the tree is visible,
+  including when Kartend opens a collection at startup.
 - Launcher imports use a numbered filename when a game would otherwise overwrite
   an existing shortcut from outside the import. The shortcut and its artwork are preserved.
 - Kartend selects the first item on startup when Remember selection is off.

@@ -1371,7 +1371,7 @@ void CollectionTreeController::insertPanelAt(DetailsPanePosition position,
   }
   // setParent() below hides the widget, and a mode switch must not silently
   // close a panel the collection wants open.
-  const bool wasVisible = m_panel->isVisible();
+  const bool wasVisible = isPanelVisible();
   if (m_panelInserted) {
     if (m_mainLayout->indexOf(m_panel) != -1) {
       m_mainLayout->removeWidget(m_panel);
@@ -2484,6 +2484,7 @@ void CollectionTreeController::applyStateForCollection(int collectionIndex) {
     return;
   }
   const CollectionTreeSettings &tree = collections.at(collectionIndex).collectionTree;
+  const bool wasVisible = isPanelVisible();
   insertPanelAt(tree.treePosition, tree.treeJustification, tree.treeMode);
   applyPanelWidth(tree.treeWidth, tree.treePosition);
   // Before the icon rebake below. With no overlay attached this changes the
@@ -2546,7 +2547,6 @@ void CollectionTreeController::applyStateForCollection(int collectionIndex) {
     m_tree->setProperty("kartendLabelScrollPhase", 0);
     if (m_tree->viewport()) m_tree->viewport()->update();
   }
-  const bool wasVisible = m_panel->isVisible();
   m_panel->setVisible(tree.treeVisible);
   if (wasVisible != tree.treeVisible) {
     emit visibilityChanged(tree.treeVisible);
@@ -2570,7 +2570,7 @@ void CollectionTreeController::updateLabelScrollTimer() {
   // called regardless of whether the window is on screen yet.
   const bool wanted = (m_tree->property("kartendScrollClippedLabels").toBool() ||
                        m_tree->property("kartendScrollClippedLabelsOnHover").toBool()) &&
-                      m_panel && !m_panel->isHidden();
+                      isPanelVisible();
   if (!wanted) {
     if (m_labelScrollTimer) {
       m_labelScrollTimer->stop();
@@ -2675,7 +2675,7 @@ void CollectionTreeController::toggleVisible() {
     return;
   }
   // Root view: live toggle only, nothing to remember it on.
-  const bool next = !m_panel->isVisible();
+  const bool next = !isPanelVisible();
   m_panel->setVisible(next);
   emit visibilityChanged(next);
 }
@@ -2803,7 +2803,7 @@ void CollectionTreeController::syncChromeRowFill() {
 }
 
 bool CollectionTreeController::isPanelVisible() const {
-  return m_panel && m_panel->isVisible();
+  return m_panel && !m_panel->isHidden();
 }
 
 void CollectionTreeController::onItemActivated(QTreeWidgetItem *item) {

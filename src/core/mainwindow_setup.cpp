@@ -785,14 +785,14 @@ void MainWindow::setupCollectionTree() {
   // forever (field report 2026-08-18).
   applyHoverOnlyScrollbars();
 
-  QObject::connect(m_collectionTreeController, &CollectionTreeController::visibilityChanged, this,
-                   [this](bool visible) {
-                     if (ui->actionShowCollectionTree) {
-                       ui->actionShowCollectionTree->blockSignals(true);
-                       ui->actionShowCollectionTree->setChecked(visible);
-                       ui->actionShowCollectionTree->blockSignals(false);
-                     }
-                   });
+  // The root view already shows the tree. Restoring a visible collection
+  // leaves it shown, so there may be no visibilityChanged to seed the action.
+  // Only triggered() toggles the tree, so setChecked() cannot toggle it back.
+  if (auto *action = ui->actionShowCollectionTree) {
+    action->setChecked(m_collectionTreeController->isPanelVisible());
+    connect(m_collectionTreeController, &CollectionTreeController::visibilityChanged, action,
+            &QAction::setChecked);
+  }
 
   // A finished scrape run may have written cfg.collectionIcon (platform
   // entity art riding the collection scrape, manufacturer matching) — the

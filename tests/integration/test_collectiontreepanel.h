@@ -15,6 +15,7 @@ private slots:
   // 2026-08-18): it comes back via the shortcut, the gamepad, or the View
   // menu — never a floating tab.
   void hiddenTree_leavesNoIndicatorBehind();
+  void showCollectionTree_tracksStartupTogglesAndCollectionSwitches();
 
   // Every branch opens EXPANDED on a fresh session (collapsed-set memory,
   // user decision 2026-08-17) — and childless rows never poison the
