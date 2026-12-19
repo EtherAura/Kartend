@@ -37,6 +37,16 @@
     <binary>kartend</binary>
   </provides>
   <releases>
+    <release version="0.0.30" date="2026-12-18">
+      <description>
+        <ul>
+          <li>On small screens, scroll through Scraper settings and results while the action buttons stay visible.</li>
+          <li>The Scraper saves artwork to folders inherited from a parent collection and reports when it cannot save a file.</li>
+          <li>Turn on Touchscreen Mode in the View menu for larger controls and swipe navigation.</li>
+          <li>DAT Audit checks MAME disk images by reading their CHD headers and explains why a file is marked corrupt.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.0.29" date="2026-12-11"/>
     <release version="0.0.28" date="2026-12-10"/>
     <release version="0.0.27" date="2026-12-09"/>
