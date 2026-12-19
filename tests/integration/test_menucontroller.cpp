@@ -289,6 +289,8 @@ void TestMenuController::setupMenuBar_keepsAboutAtTailOfHelpMenu() {
   ctx.ui = &ui;
   ctx.mainWindow = &win;
   ctx.getGeneralSettings = [&settings] { return &settings; };
+  int updateDialogs = 0;
+  ctx.onShowUpdates = [&updateDialogs] { ++updateDialogs; };
   controller.setContext(ctx);
 
   controller.setupMenuBar();
@@ -298,6 +300,12 @@ void TestMenuController::setupMenuBar_keepsAboutAtTailOfHelpMenu() {
   QVERIFY2(entries.size() >= 2, "Help menu should hold more than About / About Qt");
   QCOMPARE(entries.at(entries.size() - 2), ui.actionAbout->text());
   QCOMPARE(entries.last(), ui.actionAboutQt->text());
+  auto *updates = controller.findChild<QAction *>(QStringLiteral("actionSoftwareUpdates"));
+  QVERIFY(updates);
+  QVERIFY(ui.menuHelp->actions().contains(updates));
+  QCOMPARE(updateDialogs, 0);
+  updates->trigger();
+  QCOMPARE(updateDialogs, 1);
 }
 
 void TestMenuController::setupMenuBar_supportActionOpensPatreonOnlyWhenTriggered() {

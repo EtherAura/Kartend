@@ -124,6 +124,11 @@ kartend_add_test(NAME LauncherManifestWatcher
   LINK kartend_data kartend_api kartend_utils
 )
 
+kartend_add_test(NAME UpdateService
+  SOURCES modules/updates/test_updateservice.cpp
+  LINK kartend_data kartend_api kartend_utils
+)
+
 # ThemePreset tests (Kartend-y3rg). JSON round-trip + file I/O + apply.
 kartend_add_test(NAME ThemePreset
   SOURCES utils/app/test_themepreset.cpp

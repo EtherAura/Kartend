@@ -7,6 +7,7 @@ target_sources(kartend_ui PRIVATE
   searchpresetsdialog.cpp
   shortcutsdialog.cpp
   statisticsdialog.cpp
+  updatedialog.cpp
   bindingvisualizerdialog.h
   commandpalettedialog.h
   errordialog.h
@@ -15,6 +16,7 @@ target_sources(kartend_ui PRIVATE
   searchpresetsdialog.h
   shortcutsdialog.h
   statisticsdialog.h
+  updatedialog.h
 )
 
 add_subdirectory(settings)

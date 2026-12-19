@@ -33,6 +33,37 @@ gh attestation verify Kartend-<version>-x86_64.AppImage --repo EtherAura/Kartend
 Each release also ships a CycloneDX SBOM (`*.cdx.json`) listing what is
 bundled inside the Linux and Windows downloads, the AppImage included.
 
+## Updating Kartend
+
+Open **Help → Software Updates** and select **Check Now** to compare your
+version with the latest stable release on GitHub. **Release Notes** opens
+the release page in your browser.
+
+To get notifications, turn on **Check GitHub automatically once a day** in
+the same dialog. This is off by default. Kartend checks when it starts if
+a check is due, and once a day while it stays open. You can always check
+manually. Automatic checks stay quiet when you're up to date or offline.
+Turning the option off stops future checks.
+
+You choose whether to download an update. Kartend checks the file size and
+SHA-256 digest from GitHub before using the download. You can cancel a
+download by closing the dialog. To verify build provenance separately, see
+[Verifying a Release Download](../../SECURITY.md#verifying-a-release-download).
+
+- **AppImage** — Select **Update AppImage** to replace your own writable
+  AppImage in place. Close and reopen it to use the new version. The filename
+  stays the same, even if it contains the old version number.
+- **Windows installer** — Save your work, select **Download and Install**,
+  then confirm. Kartend opens the setup wizard and exits. Follow the Windows
+  prompts to finish the upgrade.
+- **Windows portable** — Select **Download ZIP**. Close Kartend and extract
+  the ZIP from Downloads into a new folder.
+- **Package manager or source build** — Use your usual install method to
+  upgrade. The release page has the downloads for manual installation.
+
+If your download is still being published, check again later. Your
+library and settings stay in their existing locations.
+
 ## AppImage
 
 The AppImage is one file that runs without installing anything. It is the
@@ -65,9 +96,9 @@ program, then double-click it.
 - **Your library and settings** live in the same places as with any other
   install (see [File locations](File-Locations.md)), so you can switch
   between the AppImage and a package and keep everything.
-- **Updating and removing.** The AppImage does not update itself: download
-  the newer file and delete the old one. Deleting the file removes Kartend;
-  your library and settings stay where they are.
+- **Updating and removing.** Use [Software Updates](#updating-kartend) or
+  download the newer file yourself. Deleting the AppImage removes Kartend
+  and leaves your library and settings in place.
 - **Application menu.** An AppImage adds no menu entry by itself. Start it
   from a file manager or a terminal, or let an AppImage manager for your
   desktop add the entry.
