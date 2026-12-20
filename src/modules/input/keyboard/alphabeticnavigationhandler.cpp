@@ -1,8 +1,8 @@
 // Handles alphabetic navigation via PageUp/PageDown keys.
 #include "alphabeticnavigationhandler.h"
 #include "applicationcontext.h"
-#include "filtermanager.h"
 #include "iscrolldatasource.h"
+#include "isearchstatescroll.h"
 #include "iselectionmanager.h"
 
 #include <QFileInfo>
@@ -59,17 +59,21 @@ auto AlphabeticNavigationHandler::getDisplayNameForIndex(int visualIndex) const 
     return QString();
   }
 
-  // Get the subcollection count to determine if this is a subcollection or file
-  const int subcollectionCount = scroll->getSubcollectionCount();
-  const int virtualFolderCount = scroll->getVirtualFolderCount();
-  const int prefixCount = subcollectionCount + virtualFolderCount;
+  const auto *search = m_ctx->scrollSearch();
+  const int actualIndex = search ? search->getFilteredIndex(visualIndex) : visualIndex;
+  if (actualIndex < 0) {
+    return {};
+  }
 
-  if (visualIndex < subcollectionCount) {
-    // This is a subcollection - get its name
-    return scroll->getSubcollectionName(visualIndex);
-  } else if (visualIndex < prefixCount) {
-    // This is a virtual folder
-    const QString folderPath = scroll->virtualFolderPathForVisualIndex(visualIndex);
+  // The store resolves unified sort order and returns an index into the full collection list.
+  const int collectionIndex = scroll->subcollectionIndexFromActual(actualIndex);
+  if (collectionIndex >= 0) {
+    return scroll->getSubcollectionName(collectionIndex);
+  }
+
+  // Both path lookups apply the filter themselves, so pass the original visual row.
+  const QString folderPath = scroll->virtualFolderPathForVisualIndex(visualIndex);
+  if (!folderPath.isEmpty()) {
     return QFileInfo(folderPath).fileName();
   }
 
