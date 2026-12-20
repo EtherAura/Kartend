@@ -29,10 +29,11 @@ QString firstExistingFile(const QStringList &candidates) {
 
 } // namespace
 
-auto defaultDataDir() -> QString {
+auto defaultDataDir(const QString &home) -> QString {
+  const QString root = home.isEmpty() ? QDir::homePath() : home;
   const QStringList candidates = {
-      QDir::homePath() + QStringLiteral("/.local/share/lutris"),
-      QDir::homePath() + QStringLiteral("/.var/app/net.lutris.Lutris/data/lutris"),
+      root + QStringLiteral("/.local/share/lutris"),
+      root + QStringLiteral("/.var/app/net.lutris.Lutris/data/lutris"),
   };
   for (const QString &dir : candidates) {
     if (QFileInfo::exists(dir + QStringLiteral("/pga.db"))) {

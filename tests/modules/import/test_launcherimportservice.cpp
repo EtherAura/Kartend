@@ -1,8 +1,8 @@
 // LauncherImportService::syncEntries diff semantics against temp dirs: stub
 // write/update/removal, the only-delete-what-we-own contract, deterministic
 // collision numbering, fill-missing artwork, and the stub-name sanitizer.
-// Most cases use synthetic entries. Lutris sync also exercises the provider
-// with an on-disk database to distinguish a failed scan from an empty library.
+// Lutris sync exercises discovery and import from a private SQLite profile.
+// Qt can resolve the Windows profile independently of HOME and USERPROFILE.
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -248,16 +248,6 @@ void TestLauncherImportService::lutrisSyncRequiresReadableLibrary() {
 
   QTemporaryDir home;
   QVERIFY(home.isValid());
-  const QByteArray originalHome = qgetenv("HOME");
-  const auto restoreHome = KartendTest::makeScopeExit([&] {
-    if (originalHome.isNull()) {
-      qunsetenv("HOME");
-    } else {
-      qputenv("HOME", originalHome);
-    }
-  });
-  QVERIFY(qputenv("HOME", QFile::encodeName(home.path())));
-
   const QString dataDir = home.filePath(QStringLiteral(".local/share/lutris"));
   const QString dbPath = QDir(dataDir).filePath(QStringLiteral("pga.db"));
   QVERIFY(QDir().mkpath(dataDir));
@@ -273,7 +263,7 @@ void TestLauncherImportService::lutrisSyncRequiresReadableLibrary() {
     QSqlQuery query(db);
     QVERIFY2(query.exec(schema), qPrintable(query.lastError().text()));
   }
-  QCOMPARE(LutrisLibrary::defaultDataDir(),
+  QCOMPARE(LutrisLibrary::defaultDataDir(home.path()),
            databaseIsDirectory || !schema.isEmpty() ? dataDir : QString());
 
   const QString source = QStringLiteral("lutris");
@@ -311,7 +301,8 @@ void TestLauncherImportService::lutrisSyncRequiresReadableLibrary() {
     QVERIFY(foreign.flush());
   }
 
-  const auto result = LauncherImportService::syncSource(source, stubDir, artworkDir);
+  const auto result = LauncherImportService::syncSource(
+      source, stubDir, artworkDir, LauncherImportService::ImportScope::Installed, {}, home.path());
   if (scanSucceeds) {
     QVERIFY(result.errors.isEmpty());
     QCOMPARE(result.removed, 1);
