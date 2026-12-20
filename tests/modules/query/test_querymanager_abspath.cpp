@@ -40,6 +40,8 @@ class TestQueryManagerAbsPath : public QObject {
 private slots:
   void initTestCase();
   void scanStoresAbsolutePathAndRelPath();
+  void visualIndexForAbsolutePath_data();
+  void visualIndexForAbsolutePath();
   void reconcileAbsolutizesExistingRowsPreservingStats();
   void cachedLoadUsesStoredPathWhenRelPathPointsElsewhere();
 };
@@ -162,6 +164,157 @@ void TestQueryManagerAbsPath::scanStoresAbsolutePathAndRelPath() {
   QVERIFY(relToAbs.contains(QStringLiteral("sub/nested.bin")));
   QCOMPARE(relToAbs.value(QStringLiteral("sub/nested.bin")),
            dir.absoluteFilePath(QStringLiteral("sub/nested.bin")));
+}
+
+void TestQueryManagerAbsPath::visualIndexForAbsolutePath_data() {
+  QTest::addColumn<bool>("isPlaylist");
+  QTest::addColumn<QStringList>("expected");
+
+  const QStringList both{"Games/Alpha.bin", "Games/Beta.bin"};
+  QTest::newRow("static-playlist") << true << both;
+  QTest::newRow("uncached-source") << false << both;
+  // Alpha is scanned, but must neither take a position nor shift Beta's index.
+  QTest::newRow("beta-only") << true << QStringList{"Games/Beta.bin"};
+  QTest::newRow("empty-playlist") << true << QStringList{};
+  QTest::newRow("same-name-in-another-source")
+      << true << QStringList{"Games Extra/Alpha.bin", "Games/Beta.bin"};
+  QTest::newRow("nested-source") << true << QStringList{"Games/Sub/Alpha.bin", "Games/Beta.bin"};
+}
+
+void TestQueryManagerAbsPath::visualIndexForAbsolutePath() {
+  QFETCH(bool, isPlaylist);
+  QFETCH(QStringList, expected);
+  const int alphaCount = expected.filter("Alpha.bin").size();
+  QTemporaryDir root;
+  QVERIFY(root.isValid());
+  for (QString &path : expected) {
+    path = root.filePath(path);
+  }
+
+  QList<CollectionConfig> collections;
+  for (const QString &folder : QStringList{"Games", "Games Extra", "Games/Sub"}) {
+    CollectionConfig source;
+    source.mediaDirectory = root.filePath(folder);
+    source.name = QDir(source.mediaDirectory).dirName();
+    source.folderBrowsing.includeContentSubfolders = false;
+    source.extensions = {QStringLiteral("bin")};
+    QVERIFY(QDir().mkpath(source.mediaDirectory));
+    collections.append(source);
+  }
+  const QStringList scanned{root.filePath("Games/Alpha.bin"), root.filePath("Games/Beta.bin"),
+                            root.filePath("Games Extra/Alpha.bin"),
+                            root.filePath("Games/Sub/Alpha.bin")};
+  for (const QString &path : scanned) {
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write("game"), 4);
+  }
+
+  SessionManager sessionManager;
+  auto *qm = new QueryManager(&sessionManager);
+  QThread worker;
+  qm->moveToThread(&worker);
+  QObject::connect(&worker, &QThread::finished, qm, &QObject::deleteLater);
+  worker.start();
+  const auto workerCleanup = KartendTest::makeScopeExit([&]() {
+    worker.quit();
+    if (!worker.wait(10'000)) {
+      worker.terminate();
+      worker.wait(10'000);
+    }
+  });
+  QVERIFY(QMetaObject::invokeMethod(qm, &QueryManager::initDatabase, Qt::BlockingQueuedConnection));
+  const QDir dbDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation));
+  KartendTest::InspectorDb inspector(dbDir.absoluteFilePath("media.db"),
+                                     QStringLiteral("test_qm_abspath_index_inspect"));
+  QVERIFY(inspector.isOpen());
+  QSqlQuery q(inspector.db());
+  QVERIFY(q.exec("DELETE FROM playlist_items"));
+  QVERIFY(q.exec("DELETE FROM playlists"));
+  QVERIFY(q.exec("DELETE FROM items"));
+  QVERIFY(q.exec("DELETE FROM collections"));
+
+  WorkerSignalSpy scanSpy(qm, &QueryManager::collectionScanSummary);
+  CollectionContext ctx;
+  ctx.sortMode = SortMode::NameAscending;
+  for (int i = 0; i < collections.size(); ++i) {
+    ctx.currentIndex = i;
+    ctx.config = collections.at(i);
+    QVERIFY(QMetaObject::invokeMethod(
+        qm, [qm, ctx, collections]() { qm->ensureScannedForContext(ctx, collections); },
+        Qt::QueuedConnection));
+    QVERIFY(scanSpy.wait(10'000));
+    QVERIFY(scanSpy.takeFirst().at(3).toBool());
+  }
+
+  ctx.currentIndex = 0;
+  if (isPlaylist) {
+    QVERIFY(q.exec("INSERT INTO playlists (id, name, is_smart) VALUES ('p', 'Picks', 0)"));
+    // Insert in reverse order so only the name sort gives the expected positions.
+    QVERIFY(
+        q.prepare("INSERT INTO playlist_items (playlist_id, position, source_collection_uuid, "
+                  "source_path) SELECT 'p', ?, collection_uuid, path FROM items WHERE path = ?"));
+    for (int i = 0; i < expected.size(); ++i) {
+      q.bindValue(0, i);
+      q.bindValue(1, expected.at(expected.size() - 1 - i));
+      QVERIFY2(q.exec(), qPrintable(q.lastError().text()));
+      QCOMPARE(q.numRowsAffected(), 1);
+    }
+    CollectionConfig playlist;
+    playlist.name = QStringLiteral("Picks");
+    playlist.isPlaylist = true;
+    playlist.playlistId = QStringLiteral("p");
+    ctx.currentIndex = collections.size();
+    collections.append(playlist);
+  }
+  ctx.config = collections.at(ctx.currentIndex);
+
+  // Counts use items for an unfiltered view and items_fts for a text search
+  // when the index is ready. Both must restrict membership by path.
+  QVERIFY(QMetaObject::invokeMethod(qm, &QueryManager::ensureItemsFtsReady,
+                                    Qt::BlockingQueuedConnection));
+  WorkerSignalSpy countSpy(qm, &QueryManager::itemCountLoaded);
+  const auto checkCount = [&](const QString &filter, int expectedCount) {
+    QVERIFY(QMetaObject::invokeMethod(
+        qm, [qm, ctx, collections, filter]() { qm->fetchItemCount(ctx, collections, filter); },
+        Qt::QueuedConnection));
+    QVERIFY(countSpy.wait());
+    QCOMPARE(countSpy.takeFirst().at(0).toInt(), expectedCount);
+  };
+  checkCount({}, expected.size());
+  checkCount(QStringLiteral("Alpha"), alphaCount);
+
+  WorkerSignalSpy rangeSpy(qm, &QueryManager::itemsRangeLoaded);
+  QVERIFY(QMetaObject::invokeMethod(
+      qm, [qm, ctx, collections]() { qm->fetchItemsRange(ctx, collections, 0, 10, {}); },
+      Qt::QueuedConnection));
+  QVERIFY(rangeSpy.wait());
+  const QStringList paths = rangeSpy.takeFirst().at(1).toStringList();
+  QCOMPARE(paths, expected);
+
+  WorkerSignalSpy indexSpy(qm, &QueryManager::visualIndexForPathLoaded);
+  const auto checkIndex = [&](const QString &path, int expectedIndex) {
+    QVERIFY(QMetaObject::invokeMethod(
+        qm, [qm, ctx, collections, path]() { qm->fetchVisualIndexForPath(ctx, collections, path); },
+        Qt::QueuedConnection));
+    QVERIFY(indexSpy.wait());
+    const auto result = indexSpy.takeFirst();
+    QCOMPARE(result.at(1).toString(), path);
+    QCOMPARE(result.at(0).toInt(), expectedIndex);
+  };
+  for (int i = 0; i < paths.size(); ++i) {
+    checkIndex(paths.at(i), i);
+  }
+  checkIndex(root.filePath("Games/Missing.bin"), -1);
+  checkIndex(QStringLiteral("Alpha.bin"), -1);
+  checkIndex(root.filePath("Games/Alpha.bin.bak"), -1);
+  checkIndex(root.filePath("Games/Alpha.bin\n"), -1);
+  checkIndex(QString(), -1);
+  for (const QString &path : scanned) {
+    if (!paths.contains(path)) {
+      checkIndex(path, -1);
+    }
+  }
 }
 
 void TestQueryManagerAbsPath::reconcileAbsolutizesExistingRowsPreservingStats() {

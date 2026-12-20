@@ -392,7 +392,7 @@ void QueryManager::fetchItemsRange(const CollectionContext &context,
   // same playlist EXISTS clause as fetchItemCountImpl.
   if (isPlaylist) {
     sql += " AND EXISTS (SELECT 1 FROM query_playlist_scope p "
-           "WHERE p.uuid = collection_uuid AND p.path = path)";
+           "WHERE p.uuid = items.collection_uuid AND p.path = items.path)";
   }
 
   // Apply sort order based on sortMode

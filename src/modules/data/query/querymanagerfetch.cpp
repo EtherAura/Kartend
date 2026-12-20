@@ -131,8 +131,8 @@ int QueryManager::fetchItemCountImpl(const CollectionContext &context,
                                ? buildFtsPrefixQuery(freeText)
                                : QString();
   const bool useFts = !ftsQuery.isEmpty();
-  const SearchTokenClauses tokenClauses = buildSearchTokenClauses(
-      parsedQuery, useFts ? QStringLiteral("items_fts") : QStringLiteral("items"));
+  const QString itemsTable = useFts ? QStringLiteral("items_fts") : QStringLiteral("items");
+  const SearchTokenClauses tokenClauses = buildSearchTokenClauses(parsedQuery, itemsTable);
 
   // Check if we need to use temp table for large UUID lists
   // SQLite has a default limit of 999 bind variables
@@ -210,12 +210,11 @@ int QueryManager::fetchItemCountImpl(const CollectionContext &context,
   // adding a token never reshapes the surrounding SQL.
   sql += tokenClauses.sql;
 
-  // narrow to playlist members. Composing this as an EXISTS
-  // clause keeps it orthogonal to the existing filter / FTS / temp-table
-  // logic so we don't fork the SQL builder.
+  // Qualify the outer path: bare "path" inside EXISTS resolves to p.path.
   if (ctx.config.isPlaylist) {
-    sql += " AND EXISTS (SELECT 1 FROM query_playlist_scope p "
-           "WHERE p.uuid = collection_uuid AND p.path = path)";
+    sql += QStringLiteral(" AND EXISTS (SELECT 1 FROM query_playlist_scope p "
+                          "WHERE p.uuid = %1.collection_uuid AND p.path = %1.path)")
+               .arg(itemsTable);
   }
 
   // Use cached prepared statement - dynamic SQL is cached by query string
@@ -410,9 +409,7 @@ void QueryManager::fetchVisualIndexForPath(const CollectionContext &context,
     }
   }
 
-  // Slow path: query with ROW_NUMBER to find position. Build ORDER BY clause
-  // (bare column names, no LIMIT/OFFSET — pagination is via the outer
-  // `WHERE rn = ?` filter, not SQL OFFSET).
+  // Rank the full scope before filtering for the selected item.
   const QString orderClause =
       QueryHelpers::orderByForSortMode(ctx.sortMode, /*useSortPrefix=*/false,
                                        /*withLimitOffset=*/false);
@@ -420,28 +417,28 @@ void QueryManager::fetchVisualIndexForPath(const CollectionContext &context,
   // Build WHERE clause for UUIDs
   const QString uuidPlaceholders = QueryHelpers::placeholderList(uuids.size());
 
-  // Convert the absolute filePath back to (collection_uuid, relative path).
-  // (collection_uuid, path) is the item identity, so we need both to
-  // disambiguate same-named files in different subcollections.
-  QString relPath;
+  // items.path is absolute. Use the media directory only to identify the
+  // collection, matching whole directories so e.g. Games cannot claim Games Extra.
   QString matchedUuid;
-  for (auto it = dirMaps.uuidToMediaDir.begin(); it != dirMaps.uuidToMediaDir.end(); ++it) {
-    if (filePath.startsWith(it.value())) {
-      relPath = filePath.mid(it.value().length());
-      if (relPath.startsWith('/')) {
-        relPath = relPath.mid(1);
-      }
-      matchedUuid = it.key();
+  for (auto it = dirMaps.uuidToMediaDir.cbegin(); it != dirMaps.uuidToMediaDir.cend(); ++it) {
+    const QString &dir = it.value();
+    if (dir.isEmpty() || filePath.size() <= dir.size() || !filePath.startsWith(dir) ||
+        (!dir.endsWith('/') && filePath.at(dir.size()) != '/')) {
+      continue;
+    }
+    if (!matchedUuid.isEmpty()) {
+      // Overlapping roots: let the stored path within the query scope decide.
+      matchedUuid.clear();
       break;
     }
+    matchedUuid = it.key();
   }
 
-  // narrow the inner subquery to playlist members so the
-  // ROW_NUMBER mapping matches what fetchItemsRange returns.
+  // Only playlist members should contribute to the row numbers.
   const QString playlistClause =
       ctx.config.isPlaylist
-          ? QStringLiteral(" AND EXISTS (SELECT 1 FROM query_playlist_scope p WHERE p.uuid = "
-                           "collection_uuid AND p.path = path)")
+          ? QStringLiteral(" AND EXISTS (SELECT 1 FROM query_playlist_scope p "
+                           "WHERE p.uuid = items.collection_uuid AND p.path = items.path)")
           : QString();
 
   // Inner subquery enumerates every (collection_uuid, path) row in sort
@@ -467,12 +464,7 @@ void QueryManager::fetchVisualIndexForPath(const CollectionContext &context,
     query.bindValue(bindPos++, uuid);
   }
 
-  if (relPath.isEmpty()) {
-    // Try the full path as-is
-    query.bindValue(bindPos++, filePath);
-  } else {
-    query.bindValue(bindPos++, relPath);
-  }
+  query.bindValue(bindPos++, filePath);
   if (!matchedUuid.isEmpty()) {
     query.bindValue(bindPos++, matchedUuid);
   }
@@ -480,8 +472,8 @@ void QueryManager::fetchVisualIndexForPath(const CollectionContext &context,
   // Debug: count rows the subquery enumerates (should match fetchItemCount).
   // Diagnostic-only query — skip it entirely unless the category is enabled.
   if (lcSearchDiag().isDebugEnabled()) {
-    QString countSql =
-        QString("SELECT COUNT(*) FROM items WHERE collection_uuid IN (%1)").arg(uuidPlaceholders);
+    QString countSql = QString("SELECT COUNT(*) FROM items WHERE collection_uuid IN (%1)%2")
+                           .arg(uuidPlaceholders, playlistClause);
     QSqlQuery countQuery(m_db);
     countQuery.prepare(countSql);
     int countBindPos = 0;
@@ -493,11 +485,9 @@ void QueryManager::fetchVisualIndexForPath(const CollectionContext &context,
       rowCount = countQuery.value(0).toInt();
     }
 
-    QString boundPath = relPath.isEmpty() ? filePath : relPath;
     qCDebug(lcSearchDiag) << "[SelectionRestore] fetchVisualIndexForPath:"
                           << "rowCount in subquery:" << rowCount << "uuids:" << uuids.size()
-                          << "filePath:" << filePath << "relPath:" << relPath
-                          << "boundPath:" << boundPath;
+                          << "filePath:" << filePath << "matchedUuid:" << matchedUuid;
   }
 
   if (query.exec() && query.next()) {
