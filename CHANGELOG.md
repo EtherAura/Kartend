@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Holding down an arrow key on the Home view now keeps moving the selection.
 - Saving a play count during a collection rescan no longer causes a false
   “database is locked” error when you close Kartend.
 - Turning off multi-disc grouping keeps existing playlists if the rescan fails to save.

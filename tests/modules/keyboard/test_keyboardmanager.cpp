@@ -1,6 +1,6 @@
 /**
  * @file test_keyboardmanager.cpp
- * @brief Unit tests for KeyboardManager static selection helpers
+ * @brief Unit tests for KeyboardManager selection helpers and held-key repeat
  *
  * Covers the pure logic that drives arrow-key navigation:
  *  - calculateHorizontalSelection
@@ -9,13 +9,27 @@
  *  - hasRowChanged
  *  - deriveDirectionForKey
  *
- * These methods are static and do not depend on KeyboardManager's setup
- * references, making them safe to test in isolation.
+ * Repeat tests drive the timer slot directly with a physical arrow key held.
  */
 
+#include "applicationcontext.h"
+#include "iselectionoverlayscroll.h"
 #include "keyboardmanager.h"
+#include <QSignalSpy>
+#include <QStackedWidget>
 #include <Qt>
 #include <QTest>
+
+namespace {
+class StubScrollOverlay final : public ISelectionOverlayScroll {
+public:
+  void updateSelectionForIndex(int) override {}
+  void refreshSelectionOverlayState() override {}
+  void setForceSelectionOverlayVisible(bool) override {}
+  void setPendingSelectionRestoreByPath(const QString &) override {}
+  [[nodiscard]] bool hasPendingSelectionRestoreByPath() const override { return false; }
+};
+} // namespace
 
 class TestKeyboardManager : public QObject {
   Q_OBJECT
@@ -65,6 +79,9 @@ private slots:
   void testHorizontalLayout_rightAdvancesOneColumn();
   void testHorizontalLayout_rightAtLastColumnWrapsToFirst();
   void testHorizontalLayout_rightClampsToShortFinalColumn();
+
+  void testRepeatStep_data();
+  void testRepeatStep();
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -375,6 +392,57 @@ void TestKeyboardManager::testHorizontalLayout_rightClampsToShortFinalColumn() {
       8, 5, +3, /*wrapEnabled=*/false, /*itemsPerCol=*/3, /*downAxis=*/false, didWrap);
   QCOMPARE(next, 7);
   QVERIFY(!didWrap);
+}
+
+void TestKeyboardManager::testRepeatStep_data() {
+  QTest::addColumn<int>("viewIndex");
+  QTest::addColumn<bool>("itemsPageActive");
+  QTest::addColumn<bool>("shouldRepeat");
+
+  QTest::newRow("home") << -1 << true << true;
+  QTest::newRow("collection") << 0 << true << true;
+  QTest::newRow("below-home") << -2 << true << false;
+  QTest::newRow("at-collection-count") << 1 << true << false;
+  QTest::newRow("inactive-home") << -1 << false << false;
+  QTest::newRow("inactive-collection") << 0 << false << false;
+}
+
+void TestKeyboardManager::testRepeatStep() {
+  QFETCH(int, viewIndex);
+  QFETCH(bool, itemsPageActive);
+  QFETCH(bool, shouldRepeat);
+
+  QList<CollectionConfig> collections(1);
+  QStackedWidget stack;
+  QWidget itemsPage;
+  QWidget otherPage;
+  stack.addWidget(&itemsPage);
+  stack.addWidget(&otherPage);
+
+  StubScrollOverlay overlay;
+  ApplicationContext ctx;
+  ctx.managers.scrollOverlay = &overlay;
+  KeyboardManagerSetup setup;
+  setup.ctx = &ctx;
+  setup.stackedWidget = &stack;
+  setup.itemsPage = &itemsPage;
+  setup.collections = &collections;
+  setup.currentCollectionIndex = &viewIndex;
+  KeyboardManager keyboard;
+  keyboard.setupReferences(setup);
+  keyboard.prepareKeyNavigationState();
+  keyboard.finalizeKeyRepeatForKey(Qt::Key_Right, 1, /*vertical=*/false);
+  keyboard.beginHoldRepeat();
+  QVERIFY(keyboard.isPhysicalKeyDown());
+  QVERIFY(keyboard.isRepeating());
+
+  if (!itemsPageActive) {
+    stack.setCurrentWidget(&otherPage);
+  }
+  QSignalSpy steps(&keyboard, &KeyboardManager::repeatStepRequested);
+  QVERIFY(QMetaObject::invokeMethod(&keyboard, "onRepeatStep", Qt::DirectConnection));
+  QCOMPARE(steps.count(), shouldRepeat ? 1 : 0);
+  QCOMPARE(keyboard.isRepeating(), shouldRepeat);
 }
 
 QTEST_MAIN(TestKeyboardManager)
