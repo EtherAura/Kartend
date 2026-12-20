@@ -815,17 +815,33 @@ void TestNavigationManager::checkStartupSelection(StartupCase scenario) {
     for (int i = remaining - 1; i < savedIndex; ++i) {
       QVERIFY(QFile::remove(filePaths[i]));
     }
+    const QString uuid = CollectionUtils::computeCollectionUuid(cfg.name, cfg.mediaDirectory);
     KartendTest::InspectorDb inspector(db->databaseFilePath(), QStringLiteral("startup-shrink"));
     QVERIFY(inspector.isOpen());
     QSqlQuery query(inspector.db());
     QVERIFY(query.exec(QStringLiteral("PRAGMA busy_timeout=5000")));
-    QVERIFY(query.prepare(QStringLiteral("DELETE FROM items WHERE path >= ? AND path < ?")));
+    QVERIFY(query.prepare(
+        QStringLiteral("DELETE FROM items WHERE collection_uuid = ? AND path >= ? AND path < ?")));
+    query.addBindValue(uuid);
     query.addBindValue(filePaths[remaining - 1]);
     query.addBindValue(filePaths[savedIndex]);
     QVERIFY(query.exec());
-    QCOMPARE(query.numRowsAffected(), itemCount - remaining);
-    nav->onBackgroundCollectionScanCompleted(
-        CollectionUtils::computeCollectionUuid(cfg.name, cfg.mediaDirectory));
+
+    // A background scan can prune the same rows first, so the DELETE count
+    // depends on timing. Both orders must leave exactly the same five paths.
+    QVERIFY(query.prepare(
+        QStringLiteral("SELECT path FROM items WHERE collection_uuid = ? ORDER BY path")));
+    query.addBindValue(uuid);
+    QVERIFY(query.exec());
+    QStringList survivors;
+    while (query.next()) {
+      survivors.append(query.value(0).toString());
+    }
+    QStringList expectedPaths = filePaths.mid(0, remaining - 1);
+    expectedPaths.append(filePaths[savedIndex]);
+    QCOMPARE(survivors, expectedPaths);
+
+    nav->onBackgroundCollectionScanCompleted(uuid);
     QTRY_COMPARE_WITH_TIMEOUT(scroll->getTotalItems(), remaining, 30000);
     QTRY_COMPARE_WITH_TIMEOUT(sel->currentSelectedIndex(), remaining - 1, 10000);
     QTRY_COMPARE_WITH_TIMEOUT(scroll->filePathForVisualIndex(remaining - 1), filePaths[savedIndex],
