@@ -578,22 +578,37 @@ QList<PlaylistRow> PlaylistManager::loadAll() const {
 
 QList<PlaylistItemRef> PlaylistManager::loadItems(const QString &playlistId) const {
   assertOwnerThread();
-  QList<PlaylistItemRef> result;
-  if (!m_db.isOpen() || playlistId.isEmpty()) {
-    return result;
+  return loadItemsChecked(playlistId).valueOr({});
+}
+
+ErrorUtils::Result<QList<PlaylistItemRef>>
+PlaylistManager::loadItemsChecked(const QString &playlistId) const {
+  if (!m_db.isOpen()) {
+    return ErrorContext::error(ErrorCode::DatabaseNotOpen, "Database not open",
+                               "PlaylistManager::loadItems");
+  }
+  if (playlistId.isEmpty()) {
+    return ErrorContext::error(ErrorCode::InvalidArgument, "Playlist id is empty",
+                               "PlaylistManager::loadItems");
   }
   QSqlQuery q(m_db);
-  q.prepare(QStringLiteral(
-      "SELECT position, source_collection_uuid, source_path, added_at FROM playlist_items "
-      "WHERE playlist_id = ? ORDER BY position"));
-  q.addBindValue(playlistId);
-  if (!q.exec()) {
+  const auto queryError = [&q]() {
     auto err = ErrorContext::warning(ErrorCode::DatabaseQueryFailed,
                                      "Failed to load playlist items", "PlaylistManager::loadItems")
                    .withDetails(q.lastError().text());
     ErrorUtils::logError(err);
-    return result;
+    return err;
+  };
+  if (!q.prepare(QStringLiteral(
+          "SELECT position, source_collection_uuid, source_path, added_at FROM playlist_items "
+          "WHERE playlist_id = ? ORDER BY position"))) {
+    return queryError();
   }
+  q.addBindValue(playlistId);
+  if (!q.exec()) {
+    return queryError();
+  }
+  QList<PlaylistItemRef> result;
   while (q.next()) {
     PlaylistItemRef ref;
     ref.position = q.value(0).toInt();
@@ -601,6 +616,10 @@ QList<PlaylistItemRef> PlaylistManager::loadItems(const QString &playlistId) con
     ref.sourcePath = q.value(2).toString();
     ref.addedAt = q.value(3).toString();
     result.push_back(ref);
+  }
+  // next() returns false both at the end of the result and on a fetch error.
+  if (q.lastError().isValid()) {
+    return queryError();
   }
   return result;
 }
@@ -685,13 +704,21 @@ QString PlaylistManager::ensureFavoritesPlaylist(const QString &defaultName) {
 ErrorUtils::Result<int> PlaylistManager::exportToJson(const QString &playlistId,
                                                       const QString &outPath) const {
   assertOwnerThread();
-  return PlaylistIo::exportToJson(m_db, playlistId, outPath, loadItems(playlistId));
+  const auto items = loadItemsChecked(playlistId);
+  if (items.isError()) {
+    return items.error();
+  }
+  return PlaylistIo::exportToJson(m_db, playlistId, outPath, items.value());
 }
 
 ErrorUtils::Result<int> PlaylistManager::exportToM3U(const QString &playlistId,
                                                      const QString &outPath) const {
   assertOwnerThread();
-  return PlaylistIo::exportToM3U(m_db, playlistId, outPath, loadItems(playlistId));
+  const auto items = loadItemsChecked(playlistId);
+  if (items.isError()) {
+    return items.error();
+  }
+  return PlaylistIo::exportToM3U(m_db, playlistId, outPath, items.value());
 }
 
 ErrorUtils::Result<QString> PlaylistManager::importFromJson(const QString &inPath,
