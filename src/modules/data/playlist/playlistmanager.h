@@ -175,6 +175,10 @@ public:
   [[nodiscard]] QString favoritesPlaylistId() const override { return m_favoritesId; }
 
 private:
+  // Exporters must distinguish an empty playlist from a failed or incomplete read.
+  [[nodiscard]] ErrorUtils::Result<QList<PlaylistItemRef>>
+  loadItemsChecked(const QString &playlistId) const;
+
   // Thread-affinity guard. PlaylistManager owns a QSqlDatabase that Qt's SQL
   // drivers explicitly forbid sharing across threads. Every public method
   // (load*, *Playlist, *Item, import/export, ensureFavoritesPlaylist) must

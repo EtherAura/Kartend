@@ -50,6 +50,8 @@ private slots:
   void containsItem_reflectsCurrentMembership();
   void loadAll_returnsAllPlaylists();
   void loadItems_returnsItemsInPositionOrder();
+  void loadItems_emptyId();
+  void loadItems_databaseNotOpen();
   void parentCollectionUuid_isPersisted();
   void playlistsChangedSignal_firesOnEveryMutation();
   void ensureFavoritesPlaylist_createsExactlyOnce();
@@ -57,9 +59,12 @@ private slots:
   void deletePlaylist_refusesReservedRow();
   void favoritesMembership_survivesReopen();
   void exportToJson_writesAllItemsAndRoundTrips();
+  void exportToJson_emptyPlaylistWritesEmptyArray();
   void exportToM3U_writesExtendedFormatWithBasenameTitles();
   void exportToM3U_deletedPlaylistPreservesDestination();
   void exportToM3U_emptyPlaylistWritesExtendedHeader();
+  void export_itemReadFailurePreservesDestination_data();
+  void export_itemReadFailurePreservesDestination();
   void importFromM3U_skipsUnresolvableEntries();
   void importFromM3U_resolvesMultiCollectionPathDeterministically();
   void importFromM3U_lookupFailureLeavesPlaylistsUnchanged_data();
@@ -419,6 +424,30 @@ void TestPlaylistManager::loadItems_returnsItemsInPositionOrder() {
   QCOMPARE(items[2].sourcePath, QString("/mu"));
 }
 
+void TestPlaylistManager::loadItems_emptyId() {
+  QVERIFY(m_pm->loadItems(QString()).isEmpty());
+  QVERIFY(m_tempDir.isValid());
+  const auto json = m_pm->exportToJson(QString(), m_tempDir.filePath("empty-id.json"));
+  const auto m3u = m_pm->exportToM3U(QString(), m_tempDir.filePath("empty-id.m3u"));
+  QVERIFY(json.hasErrorCode(ErrorUtils::ErrorCode::InvalidArgument));
+  QVERIFY(m3u.hasErrorCode(ErrorUtils::ErrorCode::InvalidArgument));
+}
+
+void TestPlaylistManager::loadItems_databaseNotOpen() {
+  const auto created = m_pm->createPlaylist("Existing");
+  QVERIFY(created.isOk());
+  const QString id = created.value();
+  QVERIFY(m_pm->addItem(id, "u", "/first.rom"));
+
+  PlaylistManager unopened;
+  QVERIFY(unopened.loadItems(id).isEmpty());
+  QVERIFY(m_tempDir.isValid());
+  const auto json = unopened.exportToJson(id, m_tempDir.filePath("unopened.json"));
+  const auto m3u = unopened.exportToM3U(id, m_tempDir.filePath("unopened.m3u"));
+  QVERIFY(json.hasErrorCode(ErrorUtils::ErrorCode::DatabaseNotOpen));
+  QVERIFY(m3u.hasErrorCode(ErrorUtils::ErrorCode::DatabaseNotOpen));
+}
+
 void TestPlaylistManager::parentCollectionUuid_isPersisted() {
   auto created = m_pm->createPlaylist("Nested", "parent-uuid", "favorites");
   QVERIFY(created.isOk());
@@ -612,6 +641,25 @@ void TestPlaylistManager::exportToJson_writesAllItemsAndRoundTrips() {
   QVERIFY(sawCopyName);
 }
 
+void TestPlaylistManager::exportToJson_emptyPlaylistWritesEmptyArray() {
+  const auto created = m_pm->createPlaylist("Empty playlist");
+  QVERIFY(created.isOk());
+
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  QFile file(tmp.filePath("empty.json"));
+  const auto result = m_pm->exportToJson(created.value(), file.fileName());
+  QVERIFY(result.isOk());
+  QCOMPARE(result.value(), 0);
+
+  QVERIFY(file.open(QIODevice::ReadOnly));
+  const auto doc = QJsonDocument::fromJson(file.readAll()).object();
+  QCOMPARE(doc.value("name").toString(), QString("Empty playlist"));
+  QVERIFY(!doc.value("is_smart").toBool(true));
+  QVERIFY(doc.value("items").isArray());
+  QVERIFY(doc.value("items").toArray().isEmpty());
+}
+
 void TestPlaylistManager::exportToM3U_writesExtendedFormatWithBasenameTitles() {
   auto created = m_pm->createPlaylist("Mix");
   const QString id = created.value();
@@ -674,6 +722,89 @@ void TestPlaylistManager::exportToM3U_emptyPlaylistWritesExtendedHeader() {
   QFile file(m3uPath);
   QVERIFY(file.open(QIODevice::ReadOnly | QIODevice::Text));
   QCOMPARE(file.readLine(), QByteArray("#EXTM3U\n"));
+  QVERIFY(file.atEnd());
+}
+
+void TestPlaylistManager::export_itemReadFailurePreservesDestination_data() {
+  QTest::addColumn<bool>("asJson");
+  QTest::addColumn<int>("errorPosition");
+  QTest::newRow("json-missing-table") << true << -1;
+  QTest::newRow("m3u-missing-table") << false << -1;
+  QTest::newRow("json-exec-error") << true << 0;
+  QTest::newRow("m3u-exec-error") << false << 0;
+  QTest::newRow("json-second-row-error") << true << 1;
+  QTest::newRow("m3u-second-row-error") << false << 1;
+}
+
+void TestPlaylistManager::export_itemReadFailurePreservesDestination() {
+  QFETCH(bool, asJson);
+  QFETCH(int, errorPosition);
+  const auto created = m_pm->createPlaylist("Read failure");
+  QVERIFY(created.isOk());
+  const QString id = created.value();
+  QVERIFY(m_pm->addItem(id, "u", "/first.rom"));
+  QVERIFY(m_pm->addItem(id, "u", "/second.rom"));
+
+  QSqlQuery q(openSharedConnection());
+  if (errorPosition < 0) {
+    QVERIFY(q.exec("DROP TABLE playlist_items"));
+  } else {
+    // Keep the (playlist_id, position) index so ORDER BY can stream the rows.
+    // A temporary sort could evaluate the overflow before returning the first item.
+    QVERIFY(q.exec("ALTER TABLE playlist_items RENAME TO stored_items"));
+    QVERIFY(q.exec(
+        QStringLiteral(
+            "CREATE VIEW playlist_items AS SELECT playlist_id, position, source_collection_uuid, "
+            "CASE WHEN position = %1 THEN abs(-9223372036854775808) ELSE source_path END AS "
+            "source_path, added_at FROM stored_items")
+            .arg(errorPosition)));
+
+    // Check the actual failure point with the same ordered read as the exporter.
+    QVERIFY(q.prepare("SELECT position, source_collection_uuid, source_path, added_at "
+                      "FROM playlist_items WHERE playlist_id = ? ORDER BY position"));
+    q.addBindValue(id);
+    if (errorPosition == 0) {
+      QVERIFY(!q.exec());
+    } else {
+      QVERIFY(q.exec());
+      QVERIFY(q.next());
+      QCOMPARE(q.value(2).toString(), QString("/first.rom"));
+      QVERIFY(!q.next());
+    }
+    QVERIFY(q.lastError().isValid());
+    q.finish();
+  }
+  const auto rows = m_pm->loadAll();
+  QCOMPARE(rows.size(), 1);
+  QCOMPARE(rows.first().id, id);
+  QVERIFY(!rows.first().isSmart);
+
+  const auto exportPlaylist = [&](const QString &path) {
+    return asJson ? m_pm->exportToJson(id, path) : m_pm->exportToM3U(id, path);
+  };
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  const QString suffix = asJson ? ".json" : ".m3u";
+  QFile existing(tmp.filePath("existing" + suffix));
+  const QByteArray original = QByteArrayLiteral("original\0bytes\r\n");
+  QVERIFY(existing.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+  QCOMPARE(existing.write(original), original.size());
+  QVERIFY(existing.flush());
+  existing.close();
+
+  const auto overwrite = exportPlaylist(existing.fileName());
+  QVERIFY(overwrite.isError());
+  QCOMPARE(overwrite.error().code, ErrorUtils::ErrorCode::DatabaseQueryFailed);
+  QVERIFY(existing.open(QIODevice::ReadOnly));
+  QCOMPARE(existing.readAll(), original);
+
+  const QString fresh = tmp.filePath("fresh" + suffix);
+  QVERIFY(!QFile::exists(fresh));
+  const auto create = exportPlaylist(fresh);
+  QVERIFY(create.isError());
+  QCOMPARE(create.error().code, ErrorUtils::ErrorCode::DatabaseQueryFailed);
+  QVERIFY(!QFile::exists(fresh));
+  QVERIFY(m_pm->loadItems(id).isEmpty());
 }
 
 void TestPlaylistManager::importFromM3U_skipsUnresolvableEntries() {
