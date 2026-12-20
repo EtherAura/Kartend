@@ -279,8 +279,8 @@ QList<GameEntry> flatpakEntries() {
   return entries;
 }
 
-ErrorUtils::Result<QList<GameEntry>> lutrisEntries() {
-  const QString dataDir = LutrisLibrary::defaultDataDir();
+ErrorUtils::Result<QList<GameEntry>> lutrisEntries(const QString &home = QString()) {
+  const QString dataDir = LutrisLibrary::defaultDataDir(home);
   if (dataDir.isEmpty()) {
     return ErrorUtils::ErrorContext::error(ErrorUtils::ErrorCode::FileNotFound,
                                            QStringLiteral("Lutris database not found"));
@@ -846,9 +846,10 @@ auto listGames(const QString &sourceId, ImportScope scope, const QString &source
 }
 
 auto syncSource(const QString &sourceId, const QString &stubDir, const QString &artworkDir,
-                ImportScope scope, const QString &sourceKey) -> SyncResult {
+                ImportScope scope, const QString &sourceKey, const QString &lutrisHome)
+    -> SyncResult {
   if (sourceId == QLatin1String(kSourceLutris)) {
-    const auto entries = lutrisEntries();
+    const auto entries = lutrisEntries(lutrisHome);
     if (entries.isError()) {
       SyncResult result;
       result.errors.append(entries.error().userFacingSummary());

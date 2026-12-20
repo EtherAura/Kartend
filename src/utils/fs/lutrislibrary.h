@@ -27,7 +27,8 @@ struct Artwork {
 
 /// First existing Lutris data dir: ~/.local/share/lutris, then the Flatpak
 /// app-data location. Empty when Lutris isn't found (no pga.db).
-[[nodiscard]] QString defaultDataDir();
+/// An empty home selects the current user's profile.
+[[nodiscard]] QString defaultDataDir(const QString &home = QString());
 
 /// Installed, non-hidden games from `<dataDir>/pga.db`, sorted by name.
 /// Errors (missing/unopenable/malformed database) come back as a

@@ -264,10 +264,13 @@ struct FolderGamelistPlan {
 /// CollectionConfig::importScope (Kartend-el5st).
 /// Refuses kSourceEsFolder. The slice that persists the ROMs root will route
 /// folder collections to syncFolderGamelist with their system directory.
+/// lutrisHome overrides the home used for Lutris discovery for this call only.
+/// Leave it empty to use the current user's profile.
 [[nodiscard]] SyncResult syncSource(const QString &sourceId, const QString &stubDir,
                                     const QString &artworkDir,
                                     ImportScope scope = ImportScope::Installed,
-                                    const QString &sourceKey = QString());
+                                    const QString &sourceKey = QString(),
+                                    const QString &lutrisHome = QString());
 
 /// Plans one system with planFolderGamelist, then syncs its kSourceEsFolder
 /// stubs and fills missing artwork. An unusable system directory leaves both
