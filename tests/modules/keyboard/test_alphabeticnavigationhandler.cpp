@@ -1,55 +1,53 @@
 // Unit coverage for AlphabeticNavigationHandler — the PageUp/PageDown
-// letter-jump. The handler reads only two ctx roles (IScrollDataSource for
-// display names, ISelectionManager for the current index), so it is
-// constructible without the widget graph: a file-local capturing data source
-// provides per-index names and the shared StubSelectionManager provides the
-// selection. Covers forward/backward group jumps, wraparound, the
-// all-same-letter no-op, case folding, and the subcollection / virtual-folder
-// / display-name-hash name sources.
+// letter-jump. The local scroll and filter roles supply the visible items
+// and the shared StubSelectionManager supplies the current selection.
 
-#include <QFileInfo>
 #include <QHash>
+#include <QList>
 #include <QSignalSpy>
 #include <QString>
 #include <QStringList>
 #include <QTest>
 
+#include "../../integration/mocks/fakescrollmanager.h"
 #include "../../integration/mocks/stubselectionmanager.h"
 #include "alphabeticnavigationhandler.h"
 #include "applicationcontext.h"
-#include "iscrolldatasource.h"
 
 namespace {
 
-/// Minimal IScrollDataSource backed by three name lists: subcollection names,
-/// virtual-folder paths, then media file paths (the same visual-index band
-/// order the production store exposes). `fileNames` optionally maps a file
-/// path to its display name, mirroring the scraped-title hash.
-class FakeScrollData : public IScrollDataSource {
+/// Like the scroll store, the path accessors take visual rows, while
+/// subcollectionIndexFromActual takes a position in the unfiltered order.
+class FakeScrollData : public KartendTest::FakeScrollManager {
 public:
-  QStringList subNames;
+  QStringList subNames; // Full collection list
   QStringList folderPaths;
   QStringList filePaths;
   QHash<QString, QString> fileNames;
 
+  // Each mapping defaults to identity for the simple unfiltered cases.
+  QList<int> subcollectionIndices; // Subcollection slots -> full collection indices
+  QList<int> unifiedOrder;         // Actual positions -> slots in [subs][folders][files]
+  QList<int> filteredIndices;      // Visual rows -> actual positions
+
+  [[nodiscard]] int getFilteredIndex(int visualIndex) const override {
+    return filteredIndices.isEmpty() ? visualIndex : filteredIndices.value(visualIndex, -1);
+  }
   [[nodiscard]] int getTotalItems() const override {
-    return static_cast<int>(subNames.size() + folderPaths.size() + filePaths.size());
+    if (!filteredIndices.isEmpty()) {
+      return static_cast<int>(filteredIndices.size());
+    }
+    return getSubcollectionCount() + getVirtualFolderCount() + static_cast<int>(filePaths.size());
   }
   [[nodiscard]] const QStringList &getFilePaths() const override { return filePaths; }
   [[nodiscard]] const QHash<QString, QString> &getFileNames() const override { return fileNames; }
   [[nodiscard]] QString filePathForVisualIndex(int visualIndex) const override {
-    const int fileIdx = visualIndex - static_cast<int>(subNames.size() + folderPaths.size());
-    if (fileIdx < 0 || fileIdx >= filePaths.size()) {
-      return {};
-    }
-    return filePaths[fileIdx];
+    const int slot = sourceSlot(getFilteredIndex(visualIndex));
+    return filePaths.value(slot - getSubcollectionCount() - getVirtualFolderCount());
   }
-  [[nodiscard]] const QHash<int, ItemWidget *> &getActiveWidgets() const override {
-    return m_widgets;
-  }
-  [[nodiscard]] int indexForWidget(ItemWidget *) const override { return -1; }
   [[nodiscard]] int getSubcollectionCount() const override {
-    return static_cast<int>(subNames.size());
+    return static_cast<int>(subcollectionIndices.isEmpty() ? subNames.size()
+                                                           : subcollectionIndices.size());
   }
   [[nodiscard]] QString getSubcollectionName(int subcollectionIndex) const override {
     return subNames.value(subcollectionIndex);
@@ -58,18 +56,20 @@ public:
     return static_cast<int>(folderPaths.size());
   }
   [[nodiscard]] QString virtualFolderPathForVisualIndex(int visualIndex) const override {
-    const int folderIdx = visualIndex - static_cast<int>(subNames.size());
-    if (folderIdx < 0 || folderIdx >= folderPaths.size()) {
-      return {};
-    }
-    return folderPaths[folderIdx];
+    return folderPaths.value(sourceSlot(getFilteredIndex(visualIndex)) - getSubcollectionCount());
   }
-  [[nodiscard]] int subcollectionIndexFromActual(int) const override { return -1; }
-  void updateContextForSubcollection(int) override {}
-  void applySubcollectionFilter(int) override {}
+  [[nodiscard]] int subcollectionIndexFromActual(int actualIndex) const override {
+    const int slot = sourceSlot(actualIndex);
+    if (slot < 0 || slot >= getSubcollectionCount()) {
+      return -1;
+    }
+    return subcollectionIndices.isEmpty() ? slot : subcollectionIndices.at(slot);
+  }
 
 private:
-  QHash<int, ItemWidget *> m_widgets;
+  [[nodiscard]] int sourceSlot(int actualIndex) const {
+    return unifiedOrder.isEmpty() ? actualIndex : unifiedOrder.value(actualIndex, -1);
+  }
 };
 
 /// Handler + fake ctx roles wired for one test slot. `files` become media
@@ -84,11 +84,29 @@ struct Harness {
     for (const QString &name : files) {
       data.filePaths << QStringLiteral("/media/%1.mp4").arg(name);
     }
-    ctx.managers.scrollData = &data;
+    ctx.managers.seedScrollRoles(&data);
     ctx.managers.selectionManager = &selection;
     handler.setContext(&ctx);
   }
 };
+
+void verifyAlphaAnchorBeta(Harness &h) {
+  QCOMPARE(h.handler.getFirstCharForIndex(0), QChar('A'));
+  QCOMPARE(h.handler.getFirstCharForIndex(1), QChar('A'));
+  QCOMPARE(h.handler.getFirstCharForIndex(2), QChar('B'));
+  QVERIFY(h.handler.getFirstCharForIndex(3).isNull());
+
+  QSignalSpy spy(&h.handler, &AlphabeticNavigationHandler::requestSelection);
+  h.selection.index = 0;
+  QCOMPARE(h.handler.navigateToNextLetter(true), 2);
+  QCOMPARE(spy.count(), 1);
+  QCOMPARE(spy.takeFirst().at(0).toInt(), 2);
+
+  h.selection.index = 2;
+  QCOMPARE(h.handler.navigateToNextLetter(false), 0);
+  QCOMPARE(spy.count(), 1);
+  QCOMPARE(spy.takeFirst().at(0).toInt(), 0);
+}
 
 } // namespace
 
@@ -107,6 +125,13 @@ private slots:
   void groupingIsCaseInsensitive();
   void numbersFormTheirOwnGroups();
   void subcollectionNamesLeadTheBandOrder();
+  void nonconsecutiveCollectionIndices();
+  void filteredSubcollectionRows();
+  void unifiedFileSubcollectionAndFolder();
+  void filteredUnifiedOrder();
+  void unmappedRowHasNoInitialOrJump();
+  void emptyCollectionNameDoesNotBorrowAnotherTitle();
+  void missingFilePathIsSkippedInUnifiedOrder();
   void virtualFolderUsesFolderBaseName();
   void displayNameHashWinsOverFileBaseName();
   void firstCharUppercasesAndBoundsChecks();
@@ -232,6 +257,79 @@ void TestAlphabeticNavigationHandler::subcollectionNamesLeadTheBandOrder() {
   // Visual index 0 is the subcollection "Archive" ('A'); the file band
   // follows, so the jump lands on "Beacon" at visual index 1.
   QCOMPARE(h.handler.navigateToNextLetter(true), 1);
+}
+
+void TestAlphabeticNavigationHandler::nonconsecutiveCollectionIndices() {
+  Harness h;
+  h.ctx.managers.scrollSearch = nullptr; // Unfiltered view with just the data role
+  h.data.subNames = {QStringLiteral("Zebra"),  QStringLiteral("Echo"), QStringLiteral("Delta"),
+                     QStringLiteral("Anchor"), QStringLiteral("Kite"), QStringLiteral("Alpha"),
+                     QStringLiteral("Lime"),   QStringLiteral("Beta")};
+  h.data.subcollectionIndices = {5, 3, 7};
+  verifyAlphaAnchorBeta(h);
+}
+
+void TestAlphabeticNavigationHandler::filteredSubcollectionRows() {
+  Harness h;
+  h.data.subNames = {QStringLiteral("001"), QStringLiteral("Alpha"), QStringLiteral("Anchor"),
+                     QStringLiteral("Bend"), QStringLiteral("Beta")};
+  h.data.filteredIndices = {1, 2, 4};
+  verifyAlphaAnchorBeta(h);
+}
+
+void TestAlphabeticNavigationHandler::unifiedFileSubcollectionAndFolder() {
+  Harness h({QStringLiteral("Alpha")});
+  h.data.subNames << QStringLiteral("Anchor");
+  h.data.folderPaths << QStringLiteral("/library/Beta");
+  h.data.unifiedOrder = {2, 0, 1}; // File, subcollection, folder
+  verifyAlphaAnchorBeta(h);
+}
+
+void TestAlphabeticNavigationHandler::filteredUnifiedOrder() {
+  Harness h({QStringLiteral("zzz_dump"), QStringLiteral("Bend")});
+  h.data.fileNames[h.data.filePaths.at(0)] = QStringLiteral("Anchor");
+  h.data.folderPaths << QStringLiteral("/library/Alpha");
+  // Beta is visual row 2, actual row 4, and collection 3.
+  h.data.subNames = {QStringLiteral("Zero"), QStringLiteral("Echo"),       QStringLiteral("Lime"),
+                     QStringLiteral("Beta"), QStringLiteral("Other Beta"), QStringLiteral("001")};
+  h.data.subcollectionIndices = {5, 3};
+  h.data.unifiedOrder = {0, 2, 3, 4, 1}; // 001, Alpha, Anchor, Bend, Beta
+  h.data.filteredIndices = {1, 2, 4};    // Folder, file, subcollection
+  verifyAlphaAnchorBeta(h);
+}
+
+void TestAlphabeticNavigationHandler::unmappedRowHasNoInitialOrJump() {
+  Harness h;
+  h.data.subNames = {QStringLiteral("Alpha"), QStringLiteral("Beta")};
+  h.data.filteredIndices = {-1, 1};
+  h.selection.index = 0;
+  QSignalSpy spy(&h.handler, &AlphabeticNavigationHandler::requestSelection);
+
+  QVERIFY(h.handler.getFirstCharForIndex(0).isNull());
+  QCOMPARE(h.handler.navigateToNextLetter(true), -1);
+  QCOMPARE(spy.count(), 0);
+}
+
+void TestAlphabeticNavigationHandler::emptyCollectionNameDoesNotBorrowAnotherTitle() {
+  Harness h;
+  h.data.subNames = {QStringLiteral("Other"), QString()};
+  h.data.subcollectionIndices = {1};
+  QVERIFY(h.handler.getFirstCharForIndex(0).isNull());
+}
+
+void TestAlphabeticNavigationHandler::missingFilePathIsSkippedInUnifiedOrder() {
+  Harness h;
+  h.data.filePaths = {QString(), QStringLiteral("/media/Beta.mp4")};
+  h.data.fileNames[h.data.filePaths.at(1)] = QString();
+  h.data.folderPaths << QStringLiteral("/library/Alpha");
+  h.data.subNames << QStringLiteral("Anchor\nEdition");
+  h.data.unifiedOrder = {1, 0, 2, 3}; // Folder, subcollection, missing path, file
+  h.selection.index = 0;
+
+  QCOMPARE(h.handler.getFirstCharForIndex(1), QChar('A'));
+  QVERIFY(h.handler.getFirstCharForIndex(2).isNull());
+  QCOMPARE(h.handler.getFirstCharForIndex(3), QChar('B'));
+  QCOMPARE(h.handler.navigateToNextLetter(true), 3);
 }
 
 void TestAlphabeticNavigationHandler::virtualFolderUsesFolderBaseName() {

@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Page Up and Page Down now jump to the correct letter when you filter a collection
+  or sort games, folders and subcollections together.
 - Reopening a playlist after a failed switch to another playlist now shows all its games.
 - Playlists now show and count only their own games. Sorting a playlist or
   collection keeps the same game selected.
