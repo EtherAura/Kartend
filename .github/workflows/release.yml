@@ -28,7 +28,7 @@ jobs:
           persist-credentials: false
 
       - name: Build and test the native package
-        uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1.6.0
+        uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1.6.1
         with:
           release: '15.1'
           prepare: |
@@ -343,7 +343,7 @@ jobs:
             Kartend-${{ steps.version.outputs.version }}-linux-x64.cdx.json
 
       - name: Publish release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           files: |
             ${{ steps.version.outputs.tarball }}
@@ -513,7 +513,7 @@ jobs:
 
       - name: Sign kartend.exe via SignPath
         if: steps.signpath_check.outputs.configured == 'true'
-        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
@@ -598,7 +598,7 @@ jobs:
 
       - name: Sign setup.exe via SignPath
         if: steps.signpath_check.outputs.configured == 'true'
-        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
@@ -669,7 +669,7 @@ jobs:
         # sha256 sidecars alongside. fail_on_unmatched_files keeps a
         # packaging bug from silently publishing a release without the
         # Windows assets.
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           files: |
             ${{ steps.package.outputs.zip }}
@@ -760,7 +760,7 @@ jobs:
       - name: Attach the AppImage to the release
         # fail_on_unmatched_files keeps a packaging bug from publishing a
         # release that silently lacks one of the three files.
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           files: |
             ${{ steps.package.outputs.appimage }}
