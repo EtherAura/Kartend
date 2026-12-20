@@ -17,6 +17,11 @@ private slots:
   void itemMissingTitle_isQueuedWithTitleField();
   void itemMissingArtworkOnDisk_isQueuedRegardlessOfMetadata();
   void multipleMissingFields_listedInStableOrder();
+  void nullLoader_marksAllTextFieldsMissing();
+  void emptyItemName_fallsBackToFilePath();
+  void whitespaceOnlyTextFields_countAsMissing();
+  void collectionUuid_passedToLoaderAndCopiedToEntry();
+  void hasArtworkOnDisk_copiedForEachEntry();
   void reevaluate_removesEntryWhenAllFieldsFilledIn();
   void reevaluate_keepsEntryIfArtworkStillMissing();
   void orderPreservedFromInput();
@@ -72,6 +77,58 @@ void TestMetadataQueue::multipleMissingFields_listedInStableOrder() {
   // Order is deterministic: Title, Description, Genre, then Artwork.
   // Tests stability so the UI's bulleted list reads predictably.
   QCOMPARE(out.first().missingFields, (QStringList{"Title", "Description", "Genre", "Artwork"}));
+}
+
+void TestMetadataQueue::nullLoader_marksAllTextFieldsMissing() {
+  const QList<InputRow> inputs{InputRow{"/a/concert.mp4", "Concert", true}};
+  const auto out = MetadataQueue::build("u1", inputs, nullptr);
+  QCOMPARE(out.size(), 1);
+  QCOMPARE(out.first().missingFields, (QStringList{"Title", "Description", "Genre"}));
+}
+
+void TestMetadataQueue::emptyItemName_fallsBackToFilePath() {
+  const QList<InputRow> inputs{InputRow{"/a/Live Concert.mp4", "", false}};
+  const auto out = MetadataQueue::build(
+      "u1", inputs, [](const QString &, const QString &) { return fullMetadata(); });
+  QCOMPARE(out.size(), 1);
+  QCOMPARE(out.first().itemName, inputs.first().filePath);
+}
+
+void TestMetadataQueue::whitespaceOnlyTextFields_countAsMissing() {
+  const QList<InputRow> inputs{InputRow{"/a/concert.mp4", "Concert", true}};
+  const auto out = MetadataQueue::build("u1", inputs, [](const QString &, const QString &) {
+    ItemMetadata md;
+    md.title = "   ";
+    md.description = " \n\t ";
+    md.genre = "\t";
+    return md;
+  });
+  QCOMPARE(out.size(), 1);
+  QCOMPARE(out.first().missingFields, (QStringList{"Title", "Description", "Genre"}));
+}
+
+void TestMetadataQueue::collectionUuid_passedToLoaderAndCopiedToEntry() {
+  const QString collectionUuid = QStringLiteral("a2b39a46-9158-4d12-8210-fc9c77b26751");
+  const QList<InputRow> inputs{InputRow{"/a/concert.mp4", "Concert", false}};
+  QString loadedUuid;
+  const auto out = MetadataQueue::build(collectionUuid, inputs,
+                                        [&loadedUuid](const QString &uuid, const QString &) {
+                                          loadedUuid = uuid;
+                                          return fullMetadata();
+                                        });
+  QCOMPARE(loadedUuid, collectionUuid);
+  QCOMPARE(out.size(), 1);
+  QCOMPARE(out.first().collectionUuid, collectionUuid);
+}
+
+void TestMetadataQueue::hasArtworkOnDisk_copiedForEachEntry() {
+  const QList<InputRow> inputs{InputRow{"/a/covered.mp4", "Covered", true},
+                               InputRow{"/a/coverless.mp4", "Coverless", false}};
+  const auto out = MetadataQueue::build(
+      "u1", inputs, [](const QString &, const QString &) { return ItemMetadata{}; });
+  QCOMPARE(out.size(), 2);
+  QVERIFY(out[0].hasArtworkOnDisk);
+  QVERIFY(!out[1].hasArtworkOnDisk);
 }
 
 void TestMetadataQueue::reevaluate_removesEntryWhenAllFieldsFilledIn() {
