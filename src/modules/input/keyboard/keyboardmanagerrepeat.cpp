@@ -184,7 +184,7 @@ void KeyboardManager::onRepeatStep() {
     stopRepeat();
     return;
   }
-  if (!CollectionUtils::isValidIndex(m_currentCollectionIndex, m_collections)) {
+  if (!CollectionUtils::isInteractiveViewIndex(m_currentCollectionIndex, m_collections)) {
     stopRepeat();
     return;
   }
