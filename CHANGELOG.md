@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Releasing the previous direction key no longer stops movement while you hold the new one.
 - Rescanning a collection now updates whether you can search **All collections**
   after adding the first matching file or removing the last one.
 - Holding down an arrow key on the Home view now keeps moving the selection.

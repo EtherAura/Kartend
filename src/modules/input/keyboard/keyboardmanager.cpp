@@ -261,18 +261,22 @@ bool KeyboardManager::handleKeyRelease(QKeyEvent *event) {
     return false;
   }
 
-  if (m_repeatStartTimer && m_repeatStartTimer->isActive() &&
-      keyCode == static_cast<int>(m_repeatKey)) {
+  // A newer direction can take over the hold during the delay or while repeating.
+  const bool repeatPending = m_repeatStartTimer && m_repeatStartTimer->isActive();
+  if ((repeatPending || m_repeating) && keyCode != static_cast<int>(m_repeatKey)) {
+    return false;
+  }
+
+  if (repeatPending) {
     m_repeatStartTimer->stop();
   }
 
-  if (m_repeating && keyCode == static_cast<int>(m_repeatKey)) {
-    m_physicalKeyDown = false;
+  m_physicalKeyDown = false;
+  if (m_repeating) {
     stopRepeat();
     return true;
   }
 
-  m_physicalKeyDown = false;
   if (auto *state = m_ctx ? m_ctx->interactionState() : nullptr) {
     state->scroll().horizHoldActive = false;
   }
