@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Launch previews now warn when Kartend ignores extra arguments from a
+  `.kartlink` shortcut outside the managed import folder.
 - Fixed clipping of the Name column header and sort arrow in List view with the navigation tree visible.
 - Imported launcher games keep their numbered shortcut and their artwork when
   another game with the same shortcut name disappears.

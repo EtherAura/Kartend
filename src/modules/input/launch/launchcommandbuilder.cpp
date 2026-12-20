@@ -19,8 +19,11 @@ using ErrorUtils::ErrorContext;
 
 namespace LaunchCommandBuilder {
 
-auto buildLaunchCommand(const LauncherConfig &launcher, const QString &collectionName,
-                        const QString &filePath) -> ErrorUtils::Result<LaunchCommand> {
+namespace {
+// Report the decision made for this command so the preview never has to reopen the stub.
+auto buildLaunchCommandImpl(const LauncherConfig &launcher, const QString &collectionName,
+                            const QString &filePath, bool *ignoredStubArguments)
+    -> ErrorUtils::Result<LaunchCommand> {
   // Reject collection names that would inject `..`, `/`, or `\` segments into
   // the `%collection%` substitution. Defence-in-depth against malicious or
   // mistyped names entering via kart import or settings edits.
@@ -84,6 +87,8 @@ auto buildLaunchCommand(const LauncherConfig &launcher, const QString &collectio
     // validated and dash-guarded below — it just contributes no flags.
     if (KartLink::isManagedStubPath(filePath)) {
       stubArguments = link.value().args;
+    } else if (ignoredStubArguments) {
+      *ignoredStubArguments = !link.value().args.isEmpty();
     }
   }
 
@@ -329,6 +334,12 @@ auto buildLaunchCommand(const LauncherConfig &launcher, const QString &collectio
   cmd.arguments << stubArguments;
   return cmd;
 }
+} // namespace
+
+auto buildLaunchCommand(const LauncherConfig &launcher, const QString &collectionName,
+                        const QString &filePath) -> ErrorUtils::Result<LaunchCommand> {
+  return buildLaunchCommandImpl(launcher, collectionName, filePath, nullptr);
+}
 
 auto previewLaunchCommand(const CollectionConfig &collection, const LauncherConfig &launcher,
                           const QString &filePath) -> LaunchPreview {
@@ -340,7 +351,8 @@ auto previewLaunchCommand(const CollectionConfig &collection, const LauncherConf
   // buildLaunchCommand, which also trims.
   out.program = LauncherUtils::expandCollectionPlaceholder(launcher.launcherPath, collection.name);
 
-  auto cmd = buildLaunchCommand(launcher, collection.name, filePath);
+  bool ignoredStubArguments = false;
+  auto cmd = buildLaunchCommandImpl(launcher, collection.name, filePath, &ignoredStubArguments);
   if (cmd.isError()) {
     out.buildOk = false;
     out.buildError = cmd.error().message;
@@ -358,6 +370,11 @@ auto previewLaunchCommand(const CollectionConfig &collection, const LauncherConf
   out.buildOk = true;
   out.program = cmd.value().program;
   out.arguments = cmd.value().arguments;
+
+  if (ignoredStubArguments) {
+    out.warnings << QObject::tr("Extra arguments will be ignored because this .kartlink shortcut "
+                                "is outside Kartend's managed import folder.");
+  }
 
   // Resolve the launcher to an absolute executable so the preview shows
   // both the configured value and what the OS would actually invoke. An

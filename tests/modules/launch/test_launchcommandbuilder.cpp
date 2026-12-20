@@ -50,6 +50,18 @@ QString writeManagedStub(const QString &fileName, const KartLink::LinkData &data
   return KartLink::write(path, data) ? path : QString();
 }
 
+LaunchPreview previewStub(const QString &path) {
+  CollectionConfig collection;
+  collection.name = QStringLiteral("Games");
+  return LaunchCommandBuilder::previewLaunchCommand(collection, plainLauncher(QStringLiteral("%1")),
+                                                    path);
+}
+
+// The fixture launcher may also produce an unrelated executable-not-found warning.
+QStringList stubArgumentWarnings(const LaunchPreview &preview) {
+  return preview.warnings.filter(QStringLiteral("arguments"), Qt::CaseInsensitive);
+}
+
 #if defined(Q_OS_UNIX) && !defined(Q_OS_DARWIN)
 // These fixtures relocate QStandardPaths::AppDataLocation via XDG_DATA_HOME.
 auto preserveDataHome() {
@@ -112,6 +124,7 @@ private slots:
   void testKartLinkStubArgumentsAreSecurityChecked();
   // Kartend-1o1a1: location is the credential for a stub's argv contribution.
   void testKartLinkStubArgumentsIgnoredOutsideTheManagedRoot();
+  void testKartLinkPreviewWarnsAboutIgnoredArguments();
 #if defined(Q_OS_UNIX) && !defined(Q_OS_DARWIN)
   void testKartLinkCanonicalStubKeepsArgumentsThroughSymlinkedDataHome();
   void testKartLinkSymlinkToExternalStubIgnoresArguments();
@@ -536,6 +549,10 @@ void TestLaunchCommandBuilder::testKartLinkStubResolvesToTarget() {
   QVERIFY(!cmd.isError());
   // The stub's own path never reaches the argv — only the target does.
   QCOMPARE(cmd.value().arguments, QStringList{QStringLiteral("steam://rungameid/220")});
+
+  const auto preview = previewStub(stub);
+  QVERIFY(preview.buildOk);
+  QVERIFY(stubArgumentWarnings(preview).isEmpty());
 }
 
 void TestLaunchCommandBuilder::testKartLinkStubAppendFallbackUsesTarget() {
@@ -630,6 +647,33 @@ void TestLaunchCommandBuilder::testKartLinkStubArgumentsIgnoredOutsideTheManaged
   QCOMPARE(cmd.value().arguments, QStringList{QStringLiteral("steam://rungameid/400")});
 }
 
+void TestLaunchCommandBuilder::testKartLinkPreviewWarnsAboutIgnoredArguments() {
+  QTemporaryDir scanned;
+  QVERIFY(scanned.isValid());
+  KartLink::LinkData data;
+  data.source = QStringLiteral("bottles");
+  data.target = QStringLiteral("The Game");
+  data.args = {QStringLiteral("-b"), QStringLiteral("My Bottle"), QStringLiteral("--")};
+  const QString fileName = QStringLiteral("Preview Game.kartlink");
+  const QString stub = scanned.filePath(fileName);
+  QVERIFY(KartLink::write(stub, data));
+
+  const auto unmanaged = previewStub(stub);
+  QVERIFY2(unmanaged.buildOk, qPrintable(unmanaged.buildError));
+  QCOMPARE(unmanaged.arguments, QStringList{data.target});
+  const auto warnings = stubArgumentWarnings(unmanaged);
+  QCOMPARE(warnings.size(), 1);
+  QVERIFY(warnings.first().contains(QStringLiteral("ignored")));
+  QVERIFY(warnings.first().contains(QStringLiteral("outside")));
+
+  const QString managedStub = writeManagedStub(fileName, data);
+  QVERIFY(!managedStub.isEmpty());
+  const auto managed = previewStub(managedStub);
+  QVERIFY2(managed.buildOk, qPrintable(managed.buildError));
+  QCOMPARE(managed.arguments, QStringList{data.target} + data.args);
+  QVERIFY(stubArgumentWarnings(managed).isEmpty());
+}
+
 #if defined(Q_OS_UNIX) && !defined(Q_OS_DARWIN)
 void TestLaunchCommandBuilder::testKartLinkCanonicalStubKeepsArgumentsThroughSymlinkedDataHome() {
   QTemporaryDir dir;
@@ -655,6 +699,11 @@ void TestLaunchCommandBuilder::testKartLinkCanonicalStubKeepsArgumentsThroughSym
                                                             QStringLiteral("Bottles"), canonical);
   QVERIFY(cmd.isOk());
   QCOMPARE(cmd.value().arguments, QStringList{data.target} + data.args);
+
+  const auto preview = previewStub(canonical);
+  QVERIFY(preview.buildOk);
+  QCOMPARE(preview.arguments, cmd.value().arguments);
+  QVERIFY(stubArgumentWarnings(preview).isEmpty());
 }
 
 void TestLaunchCommandBuilder::testKartLinkSymlinkToExternalStubIgnoresArguments() {
@@ -680,6 +729,11 @@ void TestLaunchCommandBuilder::testKartLinkSymlinkToExternalStubIgnoresArguments
                                                             QStringLiteral("Steam"), link);
   QVERIFY(cmd.isOk());
   QCOMPARE(cmd.value().arguments, QStringList{data.target});
+
+  const auto preview = previewStub(link);
+  QVERIFY(preview.buildOk);
+  QCOMPARE(preview.arguments, cmd.value().arguments);
+  QCOMPARE(stubArgumentWarnings(preview).size(), 1);
 }
 #endif
 
@@ -720,6 +774,13 @@ void TestLaunchCommandBuilder::testKartLinkTargetIsSecurityChecked() {
   const auto cmd = LaunchCommandBuilder::buildLaunchCommand(plainLauncher(QStringLiteral("%1")),
                                                             QStringLiteral("Steam"), stub);
   QVERIFY(cmd.isError());
+
+  // Even with ignored arguments, a failed build reports only its error.
+  data.args = {QStringLiteral("--extra")};
+  QVERIFY(KartLink::write(stub, data));
+  const auto preview = previewStub(stub);
+  QVERIFY(!preview.buildOk);
+  QCOMPARE(preview.warnings, QStringList{preview.buildError});
 }
 
 QTEST_APPLESS_MAIN(TestLaunchCommandBuilder)
