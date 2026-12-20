@@ -259,7 +259,9 @@ kartend_add_test(NAME SearchHelpers
 if (TARGET kartend_core)
   add_test(NAME SearchClearOverlay
            COMMAND test_integration TestSearchManager testClearInFlightSearch)
-  set_tests_properties(SearchClearOverlay PROPERTIES TIMEOUT 900)
+  add_test(NAME SearchModeRescan
+           COMMAND test_integration TestSearchManager testSearchModeRescan)
+  set_tests_properties(SearchClearOverlay SearchModeRescan PROPERTIES TIMEOUT 900)
 endif()
 
 # MouseHelpers tests (pure helpers extracted)

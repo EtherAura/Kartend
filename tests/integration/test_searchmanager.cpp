@@ -3,6 +3,7 @@
 #include "applicationcontext.h"
 #include "applicationmanager.h"
 #include "collection/collectionconfig.h"
+#include "collection/typehelpers.h"
 #include "databasemanager.h"
 #include "interactionmanager.h"
 #include "mainwindow.h"
@@ -219,6 +220,59 @@ void TestSearchManager::testFixtureExposesSearchManagerInDefaultState() {
   QVERIFY(!search->isSearchActive());
   QCOMPARE(search->currentSearchText(), QString());
   QVERIFY(search->debounceTimer() != nullptr);
+}
+
+void TestSearchManager::testSearchModeRescan() {
+  QTemporaryDir currentMedia;
+  QTemporaryDir siblingMedia;
+  QVERIFY(currentMedia.isValid());
+  QVERIFY(siblingMedia.isValid());
+
+  CollectionConfig current = makeRoot(QStringLiteral("Current"));
+  current.mediaDirectory = currentMedia.path();
+  current.extensions = {QStringLiteral("mp4")};
+  CollectionConfig sibling = makeRoot(QStringLiteral("Sibling"));
+  sibling.mediaDirectory = siblingMedia.path();
+  sibling.extensions = {QStringLiteral("mp4")};
+  QFile unrelated(siblingMedia.filePath(QStringLiteral("Clip.mp4.bak")));
+  QVERIFY(unrelated.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+  unrelated.close();
+
+  KartendTest::MainWindowFixture fixture;
+  auto *win = fixture.window();
+  win->m_collections = {current, sibling};
+  win->m_currentCollectionIndex = 0;
+  win->rebuildHierarchyCache();
+  auto *app = win->getApplicationManager();
+  auto *db = app->getDatabaseManager();
+  auto *settings = app->getSettingsManager();
+  auto *search = app->getInteractionManager()->searchManager();
+  QVERIFY(db && settings && search);
+  const QString uuid = CollectionUtils::computeCollectionUuid(sibling);
+  const auto offersAll = [search]() {
+    return search->buildSearchModeCycle(search->computeSearchContext())
+        .contains(SearchMode::AllCollections);
+  };
+
+  // Both negative and positive probes should stay cached until the scan completes.
+  QVERIFY(!offersAll());
+  QFile clip(siblingMedia.filePath(QStringLiteral("Clip.mp4")));
+  QVERIFY(clip.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+  clip.close();
+  QVERIFY(!offersAll());
+  emit db->collectionScanCompleted(uuid);
+  QVERIFY(offersAll());
+
+  QVERIFY(clip.remove());
+  QVERIFY(offersAll());
+  emit db->collectionScanCompleted(uuid);
+  QVERIFY(!offersAll());
+
+  // A filter change can make the remaining file eligible without a scan.
+  win->m_collections[1].extensions = {QStringLiteral("bak")};
+  QVERIFY(!offersAll());
+  emit settings->collectionsModified();
+  QVERIFY(offersAll());
 }
 
 void TestSearchManager::testClearInFlightSearch_data() {
