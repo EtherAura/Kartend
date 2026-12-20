@@ -145,11 +145,11 @@ private:
   // Memoizes hasDirectItemsForIndex() so toggling search mode / entering a
   // collection doesn't re-stat one or many media directories on the UI thread
   // (Kartend-xkxka) — allowAllFor() probes every candidate root per toggle.
-  // Keyed by collection index; the whole map is dropped on collectionsModified
-  // (the same trigger that rebuilds the hierarchy cache), since that's when
-  // indices and media-dir config can change.
+  // Drop all entries when configuration changes can shift indices or when a
+  // completed scan can change which directories contain matching files.
   mutable QHash<int, bool> m_hasDirectItemsCache;
   QMetaObject::Connection m_collectionsModifiedConn;
+  QMetaObject::Connection m_collectionScanCompletedConn;
 
   TimerUtils::DebouncedTimer *m_searchDebounceTimer = nullptr;
   QMetaObject::Connection m_searchItemsLoadedConn;

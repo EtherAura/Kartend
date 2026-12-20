@@ -39,6 +39,7 @@ private slots:
   void testToggleSearchModeNoSignalWhenSingleElementCycleMatchesCurrent();
 
   void testFixtureExposesSearchManagerInDefaultState();
+  void testSearchModeRescan();
   void testClearInFlightSearch_data();
   void testClearInFlightSearch();
 };

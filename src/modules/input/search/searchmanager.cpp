@@ -83,6 +83,13 @@ void SearchManager::setupReferences(const SearchManagerSetup &setup) {
     m_collectionsModifiedConn = connect(settings, &ISettingsManager::collectionsModified, this,
                                         [this]() { m_hasDirectItemsCache.clear(); });
   }
+
+  // A rescan can find the first matching file or lose the last one without a settings change.
+  QObject::disconnect(m_collectionScanCompletedConn);
+  if (auto *db = databaseMgr()) {
+    m_collectionScanCompletedConn = connect(db, &IDatabaseManager::collectionScanCompleted, this,
+                                            [this]() { m_hasDirectItemsCache.clear(); });
+  }
 }
 
 void SearchManager::toggleSearchMode() {
