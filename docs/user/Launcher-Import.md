@@ -45,6 +45,11 @@ where that matters most, because launchers write menu entries too: an entry
 that runs Steam, Lutris, Heroic, Bottles, itch, or `flatpak run` is left to
 the source that owns it, so ticking every box doesn't produce duplicates.
 
+**Multiple Lutris installations.** If you install the same game with two
+runners, each shortcut launches its own installation by Lutris ID. Both
+can use the same cover art. Sync existing collections to update their
+shortcuts. Older libraries without IDs still launch by slug.
+
 **Heroic and itch.io covers are fetched in the background.** Neither keeps
 its covers as files on disk — they are remote URLs their clients fetch on
 demand — so Kartend downloads them for you just after the import, straight

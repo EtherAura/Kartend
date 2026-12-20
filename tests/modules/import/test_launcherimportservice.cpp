@@ -7,6 +7,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QObject>
+#include <QScopeGuard>
 #include <QSet>
 #include <QSqlDatabase>
 #include <QSqlError>
@@ -51,6 +52,8 @@ private slots:
   void keepsOnlyMatchingStubNames();
   void collisionPreservesExistingStubs_data();
   void collisionPreservesExistingStubs();
+  void lutrisSyncKeepsSameSlugInstallsSeparate();
+  void lutrisSyncPreservesSlugOrder();
   void artworkFillMissingNeverOverwrites();
   void makeCollectionConfigShape();
   void multiCollectionSourceKeepsSlicesApart();
@@ -74,6 +77,7 @@ private slots:
   void cleanupKeepsBaseWhenUserContentRemains();
 
 private:
+  void checkLutrisSync(bool migrate);
   QTemporaryDir m_dir;
   int m_caseCounter = 0;
 
@@ -180,7 +184,7 @@ void TestLauncherImportService::resyncIsIdempotent() {
   freshDirs(stubDir, artworkDir);
 
   const QList<GameEntry> entries = {
-      entry(QStringLiteral("Celeste"), QStringLiteral("lutris:rungame/celeste"))};
+      entry(QStringLiteral("Celeste"), QStringLiteral("lutris:rungameid/12"))};
   SyncResult first =
       LauncherImportService::syncEntries(entries, QStringLiteral("lutris"), stubDir, artworkDir);
   QCOMPARE(first.written, 1);
@@ -613,6 +617,98 @@ void TestLauncherImportService::collisionPreservesExistingStubs() {
     QVERIFY(!QFileInfo::exists(missingTarget));
 #endif
   }
+}
+
+void TestLauncherImportService::lutrisSyncKeepsSameSlugInstallsSeparate() {
+  checkLutrisSync(false);
+}
+
+void TestLauncherImportService::lutrisSyncPreservesSlugOrder() {
+  checkLutrisSync(true);
+}
+
+void TestLauncherImportService::checkLutrisSync(bool migrate) {
+  QTemporaryDir home;
+  QVERIFY(home.isValid());
+  const QString dataDir = home.filePath(QStringLiteral(".local/share/lutris"));
+  QVERIFY(QDir().mkpath(dataDir + QStringLiteral("/coverart")));
+  {
+    const QString connection = QStringLiteral("lutris_same_slug");
+    const auto cleanup = qScopeGuard([&] { QSqlDatabase::removeDatabase(connection); });
+    QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);
+    db.setDatabaseName(dataDir + QStringLiteral("/pga.db"));
+    QVERIFY2(db.open(), qPrintable(db.lastError().text()));
+    QSqlQuery query(db);
+    QVERIFY2(query.exec(QStringLiteral("CREATE TABLE games (id INTEGER PRIMARY KEY, name TEXT, "
+                                       "slug TEXT, runner TEXT, installed INTEGER)")),
+             qPrintable(query.lastError().text()));
+    QVERIFY2(
+        query.exec(QStringLiteral("INSERT INTO games VALUES "
+                                  "(4, 'Celeste', 'celeste', 'wine', 1),"
+                                  "(42, 'Celeste', '%1', 'linux', 1),"
+                                  "(43, 'Celeste', 'celeste', 'steam', 0)")
+                       .arg(migrate ? QStringLiteral("alternate") : QStringLiteral("celeste"))),
+        qPrintable(query.lastError().text()));
+  }
+  QCOMPARE(QDir(LutrisLibrary::defaultDataDir(home.path())).canonicalPath(),
+           QDir(dataDir).canonicalPath());
+  const auto makeCover = [&](const QString &slug) {
+    QFile cover(dataDir + QStringLiteral("/coverart/") + slug + QStringLiteral(".jpg"));
+    QVERIFY(cover.open(QIODevice::WriteOnly));
+    QCOMPARE(cover.write(slug.toUtf8()), slug.size());
+  };
+  makeCover(QStringLiteral("celeste"));
+
+  QString stubDir;
+  QString artworkDir;
+  freshDirs(stubDir, artworkDir);
+  if (migrate) {
+    // The old first game has been removed. ID order is the reverse of slug
+    // order, and both survivors must keep their numbered paths and covers.
+    makeCover(QStringLiteral("alternate"));
+    const auto gone = entry(QStringLiteral("Celeste"), QStringLiteral("lutris:rungame/aa-gone"));
+    auto wine = entry(QStringLiteral("Celeste"), QStringLiteral("lutris:rungame/celeste"));
+    auto native = entry(QStringLiteral("Celeste"), QStringLiteral("lutris:rungame/alternate"));
+    wine.coverPath = dataDir + QStringLiteral("/coverart/celeste.jpg");
+    native.coverPath = dataDir + QStringLiteral("/coverart/alternate.jpg");
+    const auto old = LauncherImportService::syncEntries(
+        {wine, native, gone}, QStringLiteral("lutris"), stubDir, artworkDir);
+    QCOMPARE(old.written, 3);
+    QCOMPARE(old.artworkCopied, 2);
+  }
+  const auto sync = [&] {
+    return LauncherImportService::syncSource(QStringLiteral("lutris"), stubDir, artworkDir,
+                                             LauncherImportService::ImportScope::Installed, {},
+                                             home.path());
+  };
+  const auto first = sync();
+  QVERIFY(first.errors.isEmpty());
+  QCOMPARE(first.written, 2);
+  QCOMPARE(first.removed, migrate ? 1 : 0);
+  QCOMPARE(first.artworkCopied, migrate ? 0 : 2);
+  const auto checkStub = [&](const QString &base, const QString &target, const QByteArray &art) {
+    const auto stub =
+        KartLink::read(stubDir + QLatin1Char('/') + base + QStringLiteral(".kartlink"));
+    QVERIFY(!stub.isError());
+    QCOMPARE(stub.value().target, target);
+    QFile cover(artworkDir + QStringLiteral("/front/") + base + QStringLiteral(".jpg"));
+    QVERIFY(cover.open(QIODevice::ReadOnly));
+    QCOMPARE(cover.readAll(), art);
+  };
+  const auto checkStubs = [&] {
+    checkStub(migrate ? QStringLiteral("Celeste (3)") : QStringLiteral("Celeste"),
+              QStringLiteral("lutris:rungameid/4"), "celeste");
+    checkStub(QStringLiteral("Celeste (2)"), QStringLiteral("lutris:rungameid/42"),
+              migrate ? "alternate" : "celeste");
+  };
+  checkStubs();
+
+  const auto again = sync();
+  QVERIFY(again.errors.isEmpty());
+  QCOMPARE(again.unchanged, 2);
+  QVERIFY(!again.changed());
+  QCOMPARE(again.artworkCopied, 0);
+  checkStubs();
 }
 
 void TestLauncherImportService::artworkFillMissingNeverOverwrites() {

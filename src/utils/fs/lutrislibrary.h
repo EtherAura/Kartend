@@ -16,8 +16,11 @@ namespace LutrisLibrary {
 
 struct Game {
   QString name;
-  QString slug;   ///< Stable id; also the artwork filename and the lutris: URI path.
+  QString slug;   ///< Artwork filename stem. Several installs can share a slug.
   QString runner; ///< "wine", "linux", "steam", … — informational.
+  qint64 id = 0;  ///< Primary key of the games row, or zero if unavailable.
+
+  [[nodiscard]] QString slugTarget() const { return QStringLiteral("lutris:rungame/") + slug; }
 };
 
 struct Artwork {
@@ -38,6 +41,9 @@ struct Artwork {
 [[nodiscard]] ErrorUtils::Result<QList<Game>> installedGames(const QString &dataDir);
 
 [[nodiscard]] Artwork artworkFor(const QString &dataDir, const QString &slug);
+
+/// Launch this installation by row ID, falling back to the slug for older databases.
+[[nodiscard]] QString launchTarget(const Game &game);
 
 } // namespace LutrisLibrary
 

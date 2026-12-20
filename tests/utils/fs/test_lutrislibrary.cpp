@@ -6,6 +6,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QObject>
+#include <QScopeGuard>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QTemporaryDir>
@@ -24,6 +25,8 @@ private slots:
   void traversingSlugYieldsNoArtwork();
   void readsLutris0522Profile();
   void readsGamesFromNewLutrisSources();
+  void fallsBackToSlugWithoutUsableId_data();
+  void fallsBackToSlugWithoutUsableId();
 
 private:
   /// The games table of a fresh Lutris 0.5.22 profile (no `hidden` column).
@@ -261,6 +264,7 @@ void TestLutrisLibrary::readsLutris0522Profile() {
   const QList<LutrisLibrary::Game> games = result.value();
   QCOMPARE(games.size(), 2);
   QCOMPARE(games.at(0).name, QStringLiteral("Custom Cover Game"));
+  QCOMPARE(LutrisLibrary::launchTarget(games.at(0)), QStringLiteral("lutris:rungameid/2"));
   QCOMPARE(games.at(0).slug, QStringLiteral("custom-cover-game"));
   QCOMPARE(games.at(0).runner, QStringLiteral("wine"));
   QCOMPARE(games.at(1).name, QStringLiteral("Synthetic Standard"));
@@ -400,6 +404,40 @@ void TestLutrisLibrary::readsGamesFromNewLutrisSources() {
     QCOMPARE(QFileInfo(art.banner).canonicalFilePath(),
              QFileInfo(dataDir + QStringLiteral("/banners/") + row.slug + ext).canonicalFilePath());
   }
+}
+
+void TestLutrisLibrary::fallsBackToSlugWithoutUsableId_data() {
+  QTest::addColumn<QString>("idColumn");
+  QTest::newRow("absent") << QString();
+  QTest::newRow("null") << QStringLiteral(", id INTEGER");
+  QTest::newRow("zero") << QStringLiteral(", id INTEGER DEFAULT 0");
+  QTest::newRow("negative") << QStringLiteral(", id INTEGER DEFAULT -3");
+  QTest::newRow("malformed") << QStringLiteral(", id TEXT DEFAULT '7x'");
+}
+
+void TestLutrisLibrary::fallsBackToSlugWithoutUsableId() {
+  QFETCH(QString, idColumn);
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  {
+    const QString connection = QStringLiteral("lutris_legacy");
+    const auto cleanup = qScopeGuard([&] { QSqlDatabase::removeDatabase(connection); });
+    QSqlDatabase db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);
+    db.setDatabaseName(dir.filePath(QStringLiteral("pga.db")));
+    QVERIFY(db.open());
+    QSqlQuery query(db);
+    QVERIFY(
+        query.exec(QStringLiteral("CREATE TABLE games (name TEXT, slug TEXT%1)").arg(idColumn)));
+    QVERIFY(
+        query.exec(QStringLiteral("INSERT INTO games (name, slug) VALUES ('Celeste', 'celeste')")));
+  }
+
+  const auto result = LutrisLibrary::installedGames(dir.path());
+  QVERIFY(!result.isError());
+  QCOMPARE(result.value().size(), 1);
+  const auto &game = result.value().first();
+  QCOMPARE(game.id, qint64(0));
+  QCOMPARE(LutrisLibrary::launchTarget(game), QStringLiteral("lutris:rungame/celeste"));
 }
 
 QTEST_MAIN(TestLutrisLibrary)
