@@ -13,11 +13,8 @@
  * setupReferences inside applicationmanager / interactionmanager_setup
  * is caught here too.
  *
- * The full debounced search path (onSearchTextChanged, performDebouncedSearch)
- * needs NavigationManager + ScrollManager + DatabaseManager wired together;
- * its end-to-end behavior is covered by the existing scroll/navigation
- * integration tests via the same MainWindowFixture. Here we stop at the
- * coordinator's local state machine.
+ * The in-flight clear test uses MainWindowFixture with a populated on-disk
+ * database to exercise the overlay and the asynchronous count reply.
  */
 
 #ifndef KARTEND_TESTS_TEST_SEARCHMANAGER_H
@@ -42,6 +39,8 @@ private slots:
   void testToggleSearchModeNoSignalWhenSingleElementCycleMatchesCurrent();
 
   void testFixtureExposesSearchManagerInDefaultState();
+  void testClearInFlightSearch_data();
+  void testClearInFlightSearch();
 };
 
 #endif // KARTEND_TESTS_TEST_SEARCHMANAGER_H
