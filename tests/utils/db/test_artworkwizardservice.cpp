@@ -7,6 +7,7 @@
 // asserted. No DB mocking (project rule).
 #include <QDir>
 #include <QFile>
+#include <QScopeGuard>
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
@@ -71,9 +72,13 @@ private slots:
   void queuesOnlyItemsWithoutArtwork_nameOrdered();
   void scopedToCollectionUuid();
   void snapshotsArtworkDirectoryFilesOnly();
+  void blankArtworkDirSkipsSnapshotWithQueuedItems();
   void allItemsHaveArtwork_leavesQueueAndDirectoryEmpty();
   void emptyDbPathReturnsNotOk();
+  void missingItemsTableReturnsNotOk();
   void reportsProgressPrologueAndEpilogue();
+  void reportsProgressEvery64RowsAndAtEnd();
+  void emptyCollectionReportsProgressOnce();
 };
 
 void TestArtworkWizardService::queuesOnlyItemsWithoutArtwork_nameOrdered() {
@@ -149,6 +154,32 @@ void TestArtworkWizardService::snapshotsArtworkDirectoryFilesOnly() {
   QVERIFY(prepared.directoryFiles.contains(QDir(artworkDir).absoluteFilePath("b.jpg")));
 }
 
+void TestArtworkWizardService::blankArtworkDirSkipsSnapshotWithQueuedItems() {
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  const QString dbPath = tmp.filePath("lib.db");
+  {
+    auto db = openItemsDb("aw_blank_dir", dbPath);
+    insertItem(db, "uuid-1", "One", "/media/one.mp4", QVariant());
+    closeAndRemove(db, "aw_blank_dir");
+  }
+
+  const QString artworkDir = QStringLiteral("   ");
+  const auto restoreCwd =
+      qScopeGuard([original = QDir::currentPath()] { QVERIFY(QDir::setCurrent(original)); });
+  QVERIFY(QDir::setCurrent(tmp.path()));
+#ifndef Q_OS_WIN
+  // Make an accidental scan observable where a directory name can consist solely of spaces.
+  QVERIFY(QDir().mkdir(artworkDir));
+  writeFile(QDir(artworkDir).filePath("stray.png"));
+#endif
+
+  const auto prepared = ArtworkWizardService::prepare(dbPath, "uuid-1", artworkDir);
+  QVERIFY(prepared.dbOk);
+  QCOMPARE(prepared.queue.size(), 1);
+  QVERIFY(prepared.directoryFiles.isEmpty());
+}
+
 void TestArtworkWizardService::allItemsHaveArtwork_leavesQueueAndDirectoryEmpty() {
   QTemporaryDir tmp;
   QVERIFY(tmp.isValid());
@@ -178,6 +209,22 @@ void TestArtworkWizardService::emptyDbPathReturnsNotOk() {
   QVERIFY(prepared.directoryFiles.isEmpty());
 }
 
+void TestArtworkWizardService::missingItemsTableReturnsNotOk() {
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  const QString dbPath = tmp.filePath("lib.db");
+  {
+    auto db = openItemsDb("aw_missing_table", dbPath);
+    const auto cleanup = qScopeGuard([&db] { closeAndRemove(db, "aw_missing_table"); });
+    QSqlQuery q(db);
+    QVERIFY2(q.exec("DROP TABLE items"), qPrintable(q.lastError().text()));
+  }
+
+  const auto prepared = ArtworkWizardService::prepare(dbPath, "uuid-1", tmp.path());
+  QVERIFY(!prepared.dbOk);
+  QVERIFY(prepared.queue.isEmpty());
+}
+
 void TestArtworkWizardService::reportsProgressPrologueAndEpilogue() {
   QTemporaryDir tmp;
   QVERIFY(tmp.isValid());
@@ -198,6 +245,49 @@ void TestArtworkWizardService::reportsProgressPrologueAndEpilogue() {
   QVERIFY(!calls.isEmpty());
   QCOMPARE(calls.first(), qMakePair(0, 5)); // prologue
   QCOMPARE(calls.last(), qMakePair(5, 5));  // epilogue: every row examined
+}
+
+void TestArtworkWizardService::reportsProgressEvery64RowsAndAtEnd() {
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  const QString dbPath = tmp.filePath("lib.db");
+  {
+    auto db = openItemsDb("aw_stride", dbPath);
+    // Progress counts every examined row, including the half that already have artwork.
+    for (int i = 0; i < 130; ++i) {
+      insertItem(db, "uuid-1", QStringLiteral("i%1").arg(i),
+                 QStringLiteral("/media/i%1.mp4").arg(i), i % 2 == 0 ? "" : "/art/cover.png");
+    }
+    closeAndRemove(db, "aw_stride");
+  }
+
+  QList<QPair<int, int>> calls;
+  const auto prepared = ArtworkWizardService::prepare(
+      dbPath, "uuid-1", tmp.path(), [&calls](int done, int total) { calls.append({done, total}); });
+
+  QVERIFY(prepared.dbOk);
+  QCOMPARE(prepared.queue.size(), 65);
+  const QList<QPair<int, int>> expected = {{0, 130}, {64, 130}, {128, 130}, {130, 130}};
+  QCOMPARE(calls, expected);
+}
+
+void TestArtworkWizardService::emptyCollectionReportsProgressOnce() {
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  const QString dbPath = tmp.filePath("lib.db");
+  {
+    auto db = openItemsDb("aw_empty", dbPath);
+    closeAndRemove(db, "aw_empty");
+  }
+
+  QList<QPair<int, int>> calls;
+  const auto prepared = ArtworkWizardService::prepare(
+      dbPath, "uuid-1", tmp.path(), [&calls](int done, int total) { calls.append({done, total}); });
+
+  QVERIFY(prepared.dbOk);
+  QVERIFY(prepared.queue.isEmpty());
+  const QList<QPair<int, int>> expected = {{0, 0}};
+  QCOMPARE(calls, expected);
 }
 
 QTEST_MAIN(TestArtworkWizardService)
