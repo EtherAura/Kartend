@@ -295,7 +295,10 @@ ErrorUtils::Result<QList<GameEntry>> lutrisEntries(const QString &home = QString
     const LutrisLibrary::Artwork art = LutrisLibrary::artworkFor(dataDir, game.slug);
     GameEntry entry;
     entry.title = game.name;
-    entry.target = QStringLiteral("lutris:rungame/") + game.slug;
+    entry.target = LutrisLibrary::launchTarget(game);
+    if (game.id > 0) {
+      entry.previousTarget = game.slugTarget();
+    }
     // No portrait cover before Lutris 0.5.8 — the wide banner is still a
     // better tile face than a blank placeholder.
     entry.coverPath = art.cover.isEmpty() ? art.banner : art.cover;
@@ -954,7 +957,12 @@ auto syncEntries(const QList<GameEntry> &entries, const QString &sourceId, const
     const QString base = sanitizeStubBaseName(entry.title);
     const QString prefix = base + QStringLiteral(" (");
     const QString suffix = QStringLiteral(")") + dotExtension;
-    const auto names = ownedNamesByTarget.constFind(entry.target);
+    auto names = ownedNamesByTarget.constFind(entry.target);
+    // Prefer the exact installation. On first sync after an upgrade, keep
+    // its old slug-based filename, including any suffix and matching artwork.
+    if (names == ownedNamesByTarget.constEnd() && !entry.previousTarget.isEmpty()) {
+      names = ownedNamesByTarget.constFind(entry.previousTarget);
+    }
     if (names != ownedNamesByTarget.constEnd()) {
       const auto match = std::ranges::find_if(names.value(), [&](const QString &fileName) {
         if (desired.contains(fileName)) {

@@ -78,6 +78,7 @@ auto installedGames(const QString &dataDir) -> ErrorUtils::Result<QList<Game>> {
         errorMessage = query.lastError().text();
       } else {
         const QSqlRecord record = query.record();
+        const int idCol = record.indexOf(QStringLiteral("id"));
         const int nameCol = record.indexOf(QStringLiteral("name"));
         const int slugCol = record.indexOf(QStringLiteral("slug"));
         const int runnerCol = record.indexOf(QStringLiteral("runner"));
@@ -95,6 +96,11 @@ auto installedGames(const QString &dataDir) -> ErrorUtils::Result<QList<Game>> {
               continue;
             }
             Game game;
+            if (idCol >= 0) {
+              bool idOk = false;
+              const qint64 id = query.value(idCol).toString().toLongLong(&idOk);
+              game.id = idOk && id > 0 ? id : 0;
+            }
             game.name = query.value(nameCol).toString();
             game.slug = query.value(slugCol).toString();
             game.runner = runnerCol >= 0 ? query.value(runnerCol).toString() : QString();
@@ -142,6 +148,14 @@ auto artworkFor(const QString &dataDir, const QString &slug) -> Artwork {
       dataDir + QStringLiteral("/banners/") + slug + QStringLiteral(".png"),
   });
   return art;
+}
+
+auto launchTarget(const Game &game) -> QString {
+  // Lutris looks up only the first row for a slug shared by several installs.
+  if (game.id > 0) {
+    return QStringLiteral("lutris:rungameid/") + QString::number(game.id);
+  }
+  return game.slugTarget();
 }
 
 } // namespace LutrisLibrary

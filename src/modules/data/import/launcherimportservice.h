@@ -83,6 +83,8 @@ struct GameEntry {
   /// syncEntries is offline by contract, so this is carried through to
   /// SyncedStub for the controller's background pass (Kartend-g1g30).
   QString coverUrl;
+  /// Former launch target for matching an existing shortcut during migration.
+  QString previousTarget;
 };
 
 struct SourceInfo {
