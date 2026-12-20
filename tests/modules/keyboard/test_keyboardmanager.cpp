@@ -9,12 +9,14 @@
  *  - hasRowChanged
  *  - deriveDirectionForKey
  *
- * Repeat tests drive the timer slot directly with a physical arrow key held.
+ * Repeat tests cover individual steps and timed holds across key releases.
  */
 
 #include "applicationcontext.h"
+#include "interactionstateholder.h"
 #include "iselectionoverlayscroll.h"
 #include "keyboardmanager.h"
+#include "scrollmanager.h"
 #include <QSignalSpy>
 #include <QStackedWidget>
 #include <Qt>
@@ -82,6 +84,10 @@ private slots:
 
   void testRepeatStep_data();
   void testRepeatStep();
+  void testNavigationHoldSurvivesRelease_data();
+  void testNavigationHoldSurvivesRelease();
+  void testActiveKeyReleaseDuringDelay();
+  void testReleaseWithoutRepeatKey();
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -443,6 +449,117 @@ void TestKeyboardManager::testRepeatStep() {
   QVERIFY(QMetaObject::invokeMethod(&keyboard, "onRepeatStep", Qt::DirectConnection));
   QCOMPARE(steps.count(), shouldRepeat ? 1 : 0);
   QCOMPARE(keyboard.isRepeating(), shouldRepeat);
+}
+
+void TestKeyboardManager::testNavigationHoldSurvivesRelease_data() {
+  QTest::addColumn<Qt::Key>("leftKey");
+  QTest::addColumn<Qt::Key>("rightKey");
+  QTest::addColumn<bool>("repeating");
+  QTest::addColumn<bool>("autoRepeat");
+
+  QTest::newRow("older-during-delay") << Qt::Key_Left << Qt::Key_Right << false << false;
+  QTest::newRow("older-during-repeat") << Qt::Key_Left << Qt::Key_Right << true << false;
+  QTest::newRow("rebound-keys") << Qt::Key_A << Qt::Key_D << true << false;
+  QTest::newRow("auto-release-during-delay") << Qt::Key_Left << Qt::Key_Right << false << true;
+  QTest::newRow("auto-release-during-repeat") << Qt::Key_Left << Qt::Key_Right << true << true;
+}
+
+void TestKeyboardManager::testNavigationHoldSurvivesRelease() {
+  QFETCH(Qt::Key, leftKey);
+  QFETCH(Qt::Key, rightKey);
+  QFETCH(bool, repeating);
+  QFETCH(bool, autoRepeat);
+
+  GeneralSettings settings;
+  settings.keybindings.keyNavLeft = leftKey;
+  settings.keybindings.keyNavRight = rightKey;
+  settings.input.keyboardRepeatDelayMs = 20;
+  settings.input.keyboardRepeatIntervalMs = 20;
+  QList<CollectionConfig> collections(1);
+  const int index = 0;
+  QStackedWidget stack;
+  QWidget itemsPage;
+  stack.addWidget(&itemsPage);
+  ScrollManager scroll;
+  InteractionStateHolder state;
+  ApplicationContext ctx;
+  ctx.managers.seedScrollRoles(&scroll);
+  ctx.managers.interactionState = &state;
+  KeyboardManagerSetup setup;
+  setup.ctx = &ctx;
+  setup.generalSettings = &settings;
+  setup.stackedWidget = &stack;
+  setup.itemsPage = &itemsPage;
+  setup.collections = &collections;
+  setup.currentCollectionIndex = &index;
+  KeyboardManager keyboard;
+  keyboard.setupReferences(setup);
+
+  // Follow ArrowNavigationHandler's handoff so repeat uses the physical binding.
+  connect(&keyboard, &KeyboardManager::requestSelectionMove, &keyboard,
+          [&keyboard](int direction, bool vertical) {
+            keyboard.prepareKeyNavigationState();
+            Qt::Key key = Qt::Key_unknown;
+            QVERIFY(keyboard.consumePendingNavigationKey(key));
+            keyboard.finalizeKeyRepeatForKey(key, direction, vertical);
+          });
+  QSignalSpy steps(&keyboard, &KeyboardManager::repeatStepRequested);
+  QSignalSpy stops(&keyboard, &KeyboardManager::stopRepeatRequested);
+  QKeyEvent leftPress(QEvent::KeyPress, leftKey, Qt::NoModifier);
+  QVERIFY(keyboard.handleKeyPress(&leftPress, false));
+  QCOMPARE(keyboard.repeatKey(), leftKey);
+  if (repeating) {
+    QVERIFY(steps.wait());
+  }
+
+  QKeyEvent rightPress(QEvent::KeyPress, rightKey, Qt::NoModifier);
+  QVERIFY(keyboard.handleKeyPress(&rightPress, false));
+  QCOMPARE(keyboard.repeatKey(), rightKey);
+  QCOMPARE(keyboard.isRepeating(), repeating);
+  QCOMPARE(state.scroll().horizHoldActive, repeating);
+
+  QKeyEvent release(QEvent::KeyRelease, autoRepeat ? rightKey : leftKey, Qt::NoModifier, {},
+                    autoRepeat);
+  QVERIFY(!keyboard.handleKeyRelease(&release));
+  QCOMPARE(keyboard.repeatKey(), rightKey);
+  QVERIFY(keyboard.isPhysicalKeyDown());
+  QCOMPARE(keyboard.isRepeating(), repeating);
+  QCOMPARE(state.scroll().horizHoldActive, repeating);
+  QVERIFY(steps.wait());
+  QCOMPARE(keyboard.repeatDelta(), 1);
+  QVERIFY(keyboard.isRepeating());
+  QVERIFY(state.scroll().horizHoldActive);
+  QCOMPARE(stops.count(), 0);
+
+  QKeyEvent rightRelease(QEvent::KeyRelease, rightKey, Qt::NoModifier);
+  QVERIFY(keyboard.handleKeyRelease(&rightRelease));
+  QCOMPARE(stops.count(), 1);
+  QVERIFY(!keyboard.isPhysicalKeyDown());
+  QVERIFY(!keyboard.isRepeating());
+  QVERIFY(!state.scroll().horizHoldActive);
+  QCOMPARE(keyboard.repeatKey(), Qt::Key_unknown);
+}
+
+void TestKeyboardManager::testActiveKeyReleaseDuringDelay() {
+  KeyboardManager keyboard;
+  keyboard.prepareKeyNavigationState();
+  keyboard.finalizeKeyRepeatForKey(Qt::Key_Right, 1, false);
+  QKeyEvent release(QEvent::KeyRelease, Qt::Key_Right, Qt::NoModifier);
+  QVERIFY(!keyboard.handleKeyRelease(&release));
+  QVERIFY(!keyboard.isPhysicalKeyDown());
+  QVERIFY(!keyboard.isRepeating());
+  for (const auto *timer : keyboard.findChildren<QTimer *>()) {
+    QVERIFY(!timer->isActive());
+  }
+}
+
+void TestKeyboardManager::testReleaseWithoutRepeatKey() {
+  // An empty view can return after preparing navigation, before arming repeat.
+  KeyboardManager keyboard;
+  keyboard.prepareKeyNavigationState();
+  QKeyEvent release(QEvent::KeyRelease, Qt::Key_Left, Qt::NoModifier);
+  QVERIFY(!keyboard.handleKeyRelease(&release));
+  QVERIFY(!keyboard.isPhysicalKeyDown());
 }
 
 QTEST_MAIN(TestKeyboardManager)
