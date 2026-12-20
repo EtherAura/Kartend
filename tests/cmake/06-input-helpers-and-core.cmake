@@ -255,6 +255,13 @@ kartend_add_test(NAME SearchHelpers
   LINK kartend_input kartend_data kartend_chrome kartend_api kartend_utils
 )
 
+# Exercise the live search bar and database worker in the shared MainWindow fixture.
+if (TARGET kartend_core)
+  add_test(NAME SearchClearOverlay
+           COMMAND test_integration TestSearchManager testClearInFlightSearch)
+  set_tests_properties(SearchClearOverlay PROPERTIES TIMEOUT 900)
+endif()
+
 # MouseHelpers tests (pure helpers extracted)
 kartend_add_test(NAME MouseHelpers
   SOURCES modules/mouse/test_mousehelpers.cpp

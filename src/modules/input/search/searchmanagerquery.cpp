@@ -71,6 +71,10 @@ void SearchManager::onSearchTextChanged(const QString &text, int currentSelected
     if (navMgr()) {
       navMgr()->invalidatePendingItemCount();
     }
+    // The stale count reply returns before it can dismiss the search overlay.
+    if (scrollMgr()) {
+      scrollMgr()->hideSearchLoadingOverlay();
+    }
     // Reset adaptive debounce state when search is cleared
     m_lastKeystrokeTime = 0;
     m_adaptiveDebounceMs = 0;

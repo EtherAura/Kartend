@@ -1,23 +1,30 @@
 #include "test_searchmanager.h"
 
+#include "applicationcontext.h"
 #include "applicationmanager.h"
 #include "collection/collectionconfig.h"
+#include "databasemanager.h"
 #include "interactionmanager.h"
 #include "mainwindow.h"
-// Kartend-xrj9r: this suite asserts only on in-memory coordinator state
-// (never on persisted rows/INI), so it runs against the mocked fixture —
-// no SQLite/QSettings setup per slot.
+#include "mainwindowfixture.h"
 #include "mocks/mockedmainwindowfixture.h"
+#include "navigationmanager.h"
+#include "scrollmanager.h"
+#include "searchloadingoverlay.h"
 #include "searchmanager.h"
 #include "searchutils.h"
+#include "settingsmanager.h"
 #include "timerutils.h"
 
+#include <algorithm>
+#include <QFile>
 #include <QLineEdit>
 #include <QList>
 #include <QMetaObject>
 #include <QSignalSpy>
 #include <QString>
 #include <QStringLiteral>
+#include <QTemporaryDir>
 #include <QTest>
 
 namespace {
@@ -212,4 +219,93 @@ void TestSearchManager::testFixtureExposesSearchManagerInDefaultState() {
   QVERIFY(!search->isSearchActive());
   QCOMPARE(search->currentSearchText(), QString());
   QVERIFY(search->debounceTimer() != nullptr);
+}
+
+void TestSearchManager::testClearInFlightSearch_data() {
+  QTest::addColumn<bool>("home");
+  QTest::addColumn<QString>("clearText");
+  const QString whitespace = QStringLiteral(" \t\n ");
+  QTest::newRow("collection-empty") << false << QString();
+  QTest::newRow("collection-whitespace") << false << whitespace;
+  QTest::newRow("home-empty") << true << QString();
+  QTest::newRow("home-whitespace") << true << whitespace;
+}
+
+void TestSearchManager::testClearInFlightSearch() {
+  QFETCH(bool, home);
+  QFETCH(QString, clearText);
+
+  // Only one file matches, so applying a late search count would shrink the collection.
+  QTemporaryDir media;
+  QVERIFY(media.isValid());
+  for (const auto &name :
+       {QStringLiteral("Amber.mp4"), QStringLiteral("Jade.mp4"), QStringLiteral("Quartz.mp4")}) {
+    QFile file(media.filePath(name));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write("clip"), 4);
+  }
+  CollectionConfig cfg = makeRoot(QStringLiteral("Clips"));
+  cfg.type = QStringLiteral("video");
+  cfg.mediaDirectory = media.path();
+  cfg.extensions = {QStringLiteral("mp4")};
+  // Use the directory signature so a fresh directory's subsecond mtime
+  // cannot trigger repeated scans and extra count requests during the test.
+  cfg.folderBrowsing.includeContentSubfolders = true;
+  KartendTest::MainWindowFixture fixture([&cfg]() {
+    ApplicationContext ctx;
+    SettingsManager settings(&ctx);
+    if (settings.saveCollections({cfg}).isError()) {
+      qFatal("Failed to seed the search collection");
+    }
+  });
+  auto *win = fixture.window();
+  auto *app = win->getApplicationManager();
+  auto *db = qobject_cast<DatabaseManager *>(app->getDatabaseManager());
+  auto *nav = app->getNavigationManager();
+  auto *scroll = app->getScrollManager();
+  auto *search = app->getInteractionManager()->searchManager();
+  auto *bar = win->findChild<QLineEdit *>(QStringLiteral("searchBar"));
+  auto *overlay = scroll->findChild<SearchLoadingOverlay *>();
+  QVERIFY(db && nav && search && bar && overlay);
+
+  win->show();
+  QTRY_COMPARE_WITH_TIMEOUT(scroll->getTotalItems(), 3, 30000);
+  QTRY_VERIFY(!scroll->getActiveWidgets().isEmpty());
+  if (home) {
+    nav->loadRootView();
+  }
+  const int originalTotal = scroll->getTotalItems();
+  QVERIFY(originalTotal > 0);
+  QCOMPARE(scroll->getSubcollectionCount(), home ? originalTotal : 0);
+  QCOMPARE(search->currentMode(),
+           home ? SearchMode::AllCollections : SearchMode::CurrentCollection);
+  QVERIFY(!overlay->isVisible());
+
+  QSignalSpy requests(db, &DatabaseManager::requestFetchItemCount);
+  QSignalSpy replies(db, &DatabaseManager::itemCountLoadedWithToken);
+  bar->setText(QStringLiteral("Quartz"));
+  QVERIFY(search->isSearchActive());
+  QCOMPARE(scroll->hasPreSearchState(), !home);
+  // Fire the debounce synchronously. The worker's reply cannot reach the GUI
+  // thread until we return to the event loop, even on a very fast database.
+  search->performDebouncedSearch();
+  QVERIFY(overlay->isVisible());
+  QCOMPARE(requests.size(), 1);
+  QCOMPARE(requests.first().at(2).toString(), QStringLiteral("Quartz"));
+  const int token = requests.first().at(3).toInt();
+  bar->setText(clearText);
+  QVERIFY(replies.isEmpty());
+  QVERIFY(!search->isSearchActive());
+  QVERIFY(!scroll->hasPreSearchState());
+  QCOMPARE(scroll->getTotalItems(), originalTotal);
+
+  const auto isSearchReply = [token](const auto &reply) {
+    return reply.at(1).toInt() == token && reply.at(0).toInt() == 1;
+  };
+  QTRY_VERIFY_WITH_TIMEOUT(std::ranges::any_of(replies, isSearchReply), 10000);
+  QTRY_VERIFY_WITH_TIMEOUT(!overlay->isVisible(), 2000);
+  QVERIFY(!search->isSearchActive());
+  QCOMPARE(nav->isInRootView(), home);
+  QCOMPARE(scroll->getSubcollectionCount(), home ? originalTotal : 0);
+  QCOMPARE(scroll->getTotalItems(), originalTotal);
 }
