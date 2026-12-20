@@ -539,14 +539,13 @@ bool ScanService::prepareCollectionForItemsInsert(const CollectionConfig &collec
                                                   int &legacyIdOut) {
   legacyIdOut = -1;
 
-  // Retry constants for lock handling. Kartend-6yhq dropped MAX_RETRIES
-  // from 5 to 4: the previous worst-case backoff cumulative was
-  // 100+200+400+800+1600 = 3.1s of dead worker thread time on a
-  // genuinely contended DB. The new ceiling is 100+200+400+800 = 1.5s,
-  // which is still long enough for sane contention to clear without
-  // pinning the scan worker for multiple seconds per collection.
-  // Cancellation is also polled between sleeps so the user can interrupt
-  // mid-backoff.
+  // needsRescan leaves cached SELECT cursors on the collection's old WAL
+  // snapshot. If another connection committed during the walk, retrying the
+  // UPDATE on that snapshot can never succeed. Finish the reads but keep
+  // the prepared statements for the next scan.
+  m_cache.finishAll();
+
+  // Four attempts with three waits (100, 200 and 400 ms).
   constexpr int MAX_RETRIES = 4;
   constexpr int BASE_DELAY_MS = 100;
 
@@ -556,8 +555,11 @@ bool ScanService::prepareCollectionForItemsInsert(const CollectionConfig &collec
       if (isScanCancelled()) {
         return false;
       }
-      // Exponential backoff: 100ms, 200ms, 400ms, 800ms
       QThread::msleep(BASE_DELAY_MS * (1 << (attempt - 1)));
+    }
+    // Teardown can cancel while the worker sleeps, even on the last retry.
+    if (isScanCancelled()) {
+      return false;
     }
 
     // Guard on the shared depth counter (Kartend-l94tw). A failed BEGIN just

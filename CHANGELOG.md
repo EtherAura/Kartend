@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Saving a play count during a collection rescan no longer causes a false
+  “database is locked” error when you close Kartend.
 - Turning off multi-disc grouping keeps existing playlists if the rescan fails to save.
 - Page Up and Page Down now jump to the correct letter when you filter a collection
   or sort games, folders and subcollections together.

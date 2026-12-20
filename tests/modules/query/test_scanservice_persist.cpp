@@ -35,6 +35,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 
+#include "../../support/inspectordb.h"
 #include "collection/collectionconfig.h"
 #include "databaseschema.h"
 #include "errorutils.h"
@@ -205,6 +206,8 @@ private slots:
   void deleteThenRescan_prunesMissingFile();
   void cancelledSave_leavesCommittedStateIntact();
   void cancelledScan_doesNotPoisonRescan();
+  void rescan_afterConcurrentCommit_preservesBothWrites();
+  void persistentWriterLock_reportsPrepareFailureOnce();
   void genuineScanFailure_poisonsUuidForSession();
   void emptiedDirectoryRescan_prunesAllAndStampsMetadata();
   void missingDirectoryScan_reportsNotCompleted();
@@ -651,6 +654,69 @@ void TestScanServicePersist::cancelledScan_doesNotPoisonRescan() {
   QCOMPARE(itemCount(fx.db()), 2);
   QCOMPARE(itemBaseNames(fx.db()),
            (QSet<QString>{QStringLiteral("a.bin"), QStringLiteral("b.bin")}));
+}
+
+void TestScanServicePersist::rescan_afterConcurrentCommit_preservesBothWrites() {
+  PersistFixture fx;
+  QVERIFY(fx.opened());
+  QTemporaryDir media;
+  QVERIFY(media.isValid());
+  QVERIFY(writeFile(media.filePath(QStringLiteral("a.bin")), "a"));
+  CollectionConfig cfg = makeConfig(media.path());
+  scanAndSave(fx.service(), cfg);
+  QCOMPARE(itemCount(fx.db()), 1);
+
+  // Changing the extension list forces a rescan regardless of filesystem
+  // timestamp resolution. Commit a play count on a second connection after
+  // needsRescan reads the collection and before the scan starts writing.
+  cfg.extensions.append(QStringLiteral("rom"));
+  QVERIFY(writeFile(media.filePath(QStringLiteral("b.rom")), "b"));
+  KartendTest::InspectorDb writer(fx.db().databaseName(), QStringLiteral("scan-writer"));
+  QVERIFY(writer.isOpen());
+  bool committed = false;
+  connect(fx.service(), &ScanService::scanStarting, this, [&]() {
+    QSqlQuery update(writer.db());
+    committed = update.exec(QStringLiteral("UPDATE items SET play_count = 7")) &&
+                update.numRowsAffected() == 1;
+  });
+  QSignalSpy errors(fx.service(), &ScanService::errorOccurred);
+  const bool scanned = fx.service()->ensureCollectionScanned(0, cfg);
+  QVERIFY(committed);
+  QCOMPARE(errors.count(), 0);
+  QVERIFY(scanned);
+  QCOMPARE(itemBaseNames(fx.db()),
+           (QSet<QString>{QStringLiteral("a.bin"), QStringLiteral("b.rom")}));
+  QSqlQuery check(writer.db());
+  QVERIFY(check.prepare(QStringLiteral("SELECT play_count FROM items WHERE path = ?")));
+  check.addBindValue(media.filePath(QStringLiteral("a.bin")));
+  QVERIFY(check.exec());
+  QVERIFY(check.next());
+  QCOMPARE(check.value(0).toInt(), 7);
+}
+
+void TestScanServicePersist::persistentWriterLock_reportsPrepareFailureOnce() {
+  PersistFixture fx;
+  QVERIFY(fx.opened());
+  QTemporaryDir media;
+  QVERIFY(media.isValid());
+  QVERIFY(writeFile(media.filePath(QStringLiteral("a.bin")), "a"));
+
+  // Unlike a stale read snapshot, a live writer must still exhaust the
+  // bounded retries and report a real failure. Skip only SQLite's own waits.
+  QSqlQuery setup(fx.db());
+  QVERIFY(setup.exec(QStringLiteral("PRAGMA busy_timeout=0")));
+  KartendTest::InspectorDb writer(fx.db().databaseName(), QStringLiteral("scan-lock"));
+  QVERIFY(writer.isOpen());
+  QSqlQuery lock(writer.db());
+  QVERIFY(lock.exec(QStringLiteral("BEGIN IMMEDIATE")));
+  QSignalSpy errors(fx.service(), &ScanService::errorOccurred);
+  QVERIFY(!fx.service()->ensureCollectionScanned(0, makeConfig(media.path())));
+  QVERIFY(lock.exec(QStringLiteral("ROLLBACK")));
+  QCOMPARE(errors.count(), 1);
+  const auto err = errors.at(0).at(0).value<ErrorUtils::ErrorContext>();
+  QCOMPARE(err.source, QStringLiteral("ScanService::prepareCollectionForItemsInsert"));
+  QVERIFY2(err.details.contains(QStringLiteral("locked")), qPrintable(err.details));
+  QCOMPARE(itemCount(fx.db()), 0);
 }
 
 void TestScanServicePersist::genuineScanFailure_poisonsUuidForSession() {
