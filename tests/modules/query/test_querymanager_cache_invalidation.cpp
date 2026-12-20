@@ -12,6 +12,7 @@
 #include <QDir>
 #include <QFile>
 #include <QSqlDatabase>
+#include <QSqlError>
 #include <QSqlQuery>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -31,6 +32,8 @@ class TestQueryManagerCacheInvalidation : public QObject {
 private slots:
   void initTestCase();
   void rescanInvalidatesSortedRangeCache();
+  void playlistScopeAfterSwitch_data();
+  void playlistScopeAfterSwitch();
 };
 
 void TestQueryManagerCacheInvalidation::initTestCase() {
@@ -159,6 +162,158 @@ void TestQueryManagerCacheInvalidation::rescanInvalidatesSortedRangeCache() {
 
   // The rebuilt cache reflects the new item set.
   QCOMPARE(fetchRangeCount(), 7);
+}
+
+void TestQueryManagerCacheInvalidation::playlistScopeAfterSwitch_data() {
+  QTest::addColumn<QString>("smartFilter");
+  QTest::addColumn<bool>("expectAbort");
+  // A null filter denotes a static playlist. An empty smart filter is invalid.
+  QTest::newRow("static-abort") << QString() << true;
+  QTest::newRow("smart-partial-abort")
+      << QStringLiteral(R"({"kind":"by_extension","extensions":["rom"]})") << true;
+  QTest::newRow("smart-malformed") << QStringLiteral("{") << false;
+  QTest::newRow("smart-empty-filter") << QStringLiteral("") << false;
+}
+
+void TestQueryManagerCacheInvalidation::playlistScopeAfterSwitch() {
+  QFETCH(QString, smartFilter);
+  QFETCH(bool, expectAbort);
+
+  QTemporaryDir media;
+  QVERIFY(media.isValid());
+  const QStringList pathsA{media.filePath("Alpha.bin"), media.filePath("Beta.bin")};
+  const QStringList pathsB{media.filePath("Alpha Extra.rom"), media.filePath("Delta.rom")};
+  for (const QString &path : pathsA + pathsB) {
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write("game"), 4);
+  }
+
+  CollectionContext source;
+  source.currentIndex = 0;
+  source.config.name = QStringLiteral("Games");
+  source.config.mediaDirectory = media.path();
+  source.config.extensions = {QStringLiteral("bin"), QStringLiteral("rom")};
+  const auto playlist = [](int index, const QString &id) {
+    CollectionContext ctx;
+    ctx.currentIndex = index;
+    ctx.config.isPlaylist = true;
+    ctx.config.name = id;
+    ctx.config.playlistId = id;
+    ctx.sortMode = SortMode::NameAscending;
+    return ctx;
+  };
+  const auto a = playlist(1, "A");
+  const auto b = playlist(2, "B");
+  const QList<CollectionConfig> collections{source.config, a.config, b.config};
+
+  SessionManager sessionManager;
+  const QString connection = QStringLiteral("test_playlist_scope_worker");
+  auto *qm = new QueryManager(&sessionManager, connection);
+  QThread worker;
+  qm->moveToThread(&worker);
+  connect(&worker, &QThread::finished, qm, &QObject::deleteLater);
+  worker.start();
+  const auto workerCleanup = KartendTest::makeScopeExit([&]() {
+    worker.quit();
+    if (!worker.wait(10'000)) {
+      worker.terminate();
+      worker.wait(10'000);
+    }
+  });
+  QVERIFY(QMetaObject::invokeMethod(qm, &QueryManager::initDatabase, Qt::BlockingQueuedConnection));
+
+  const QDir dbDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation));
+  KartendTest::InspectorDb inspector(dbDir.filePath("media.db"), "test_playlist_scope_inspect");
+  QVERIFY(inspector.isOpen());
+  QSqlQuery q(inspector.db());
+  QVERIFY(q.exec("DELETE FROM playlist_items"));
+  QVERIFY(q.exec("DELETE FROM playlists"));
+  QVERIFY(q.exec("DELETE FROM items"));
+  QVERIFY(q.exec("DELETE FROM collections"));
+
+  WorkerSignalSpy scanSpy(qm, &QueryManager::collectionScanSummary);
+  QVERIFY(QMetaObject::invokeMethod(
+      qm, [qm, source, collections]() { qm->ensureScannedForContext(source, collections); },
+      Qt::QueuedConnection));
+  QVERIFY(scanSpy.wait(10'000));
+  QVERIFY(scanSpy.takeFirst().at(3).toBool());
+
+  QVERIFY(q.exec("INSERT INTO playlists (id, name) VALUES ('A', 'A'), ('B', 'B')"));
+  if (!smartFilter.isNull()) {
+    QVERIFY(q.prepare("UPDATE playlists SET is_smart = 1, smart_filter = ? WHERE id = 'B'"));
+    q.addBindValue(smartFilter);
+    QVERIFY(q.exec());
+    QCOMPARE(q.numRowsAffected(), 1);
+  }
+  // Both playlists use the same source UUID. Even smart queries look up their
+  // source UUIDs in playlist_items before evaluating the filter.
+  QVERIFY(q.prepare("INSERT INTO playlist_items (playlist_id, position, source_collection_uuid, "
+                    "source_path) SELECT ?, ?, collection_uuid, path FROM items WHERE path = ?"));
+  const auto addItems = [&](const CollectionContext &ctx, const QStringList &paths) {
+    for (int i = 0; i < paths.size(); ++i) {
+      q.bindValue(0, ctx.config.playlistId);
+      q.bindValue(1, i);
+      q.bindValue(2, paths.at(i));
+      QVERIFY2(q.exec(), qPrintable(q.lastError().text()));
+      QCOMPARE(q.numRowsAffected(), 1);
+    }
+  };
+  addItems(a, pathsA);
+  addItems(b, pathsB);
+
+  WorkerSignalSpy countSpy(qm, &QueryManager::itemCountLoaded);
+  WorkerSignalSpy rangeSpy(qm, &QueryManager::itemsRangeLoaded);
+  WorkerSignalSpy errorSpy(qm, &QueryManager::errorOccurred);
+  QVERIFY(countSpy.isValid() && rangeSpy.isValid() && errorSpy.isValid());
+  const auto fetchCount = [&](const CollectionContext &ctx) {
+    const bool queued = QMetaObject::invokeMethod(
+        qm, [qm, ctx, collections]() { qm->fetchItemCount(ctx, collections, {}); },
+        Qt::QueuedConnection);
+    return queued && countSpy.wait();
+  };
+  const auto checkPlaylist = [&](const CollectionContext &ctx, const QStringList &expected) {
+    QVERIFY(fetchCount(ctx));
+    QCOMPARE(countSpy.takeFirst().at(0).toInt(), expected.size());
+    QVERIFY(QMetaObject::invokeMethod(
+        qm, [qm, ctx, collections]() { qm->fetchItemsRange(ctx, collections, 0, 10, {}); },
+        Qt::QueuedConnection));
+    QVERIFY(rangeSpy.wait());
+    QCOMPARE(rangeSpy.takeFirst().at(1).toStringList(), expected);
+    QCOMPARE(errorSpy.count(), 0);
+  };
+
+  // TEMP objects are connection-local. Execute the DDL on the query worker.
+  const auto execOnWorker = [&](const QString &sql) {
+    bool ok = false;
+    const bool invoked = QMetaObject::invokeMethod(
+        qm,
+        [&]() {
+          QSqlQuery query(QSqlDatabase::database(connection, /*open=*/false));
+          ok = query.exec(sql);
+        },
+        Qt::BlockingQueuedConnection);
+    return invoked && ok;
+  };
+
+  checkPlaylist(a, pathsA);
+  if (QTest::currentTestFailed()) return;
+  // ABORT rolls back the static INSERT ... SELECT. The smart path inserts
+  // matches individually, so its first match survives the second one's failure.
+  QVERIFY(execOnWorker("CREATE TEMP TRIGGER fail_scope BEFORE INSERT ON query_playlist_scope "
+                       "WHEN NEW.path LIKE '%/Delta.rom' BEGIN SELECT RAISE(ABORT, 'scope'); END"));
+  QVERIFY(fetchCount(b));
+  QCOMPARE(countSpy.takeFirst().at(0).toInt(), 0);
+  QCOMPARE(errorSpy.count(), expectAbort ? 1 : 0);
+  if (expectAbort) {
+    QCOMPARE(errorSpy.takeFirst().at(0).value<ErrorUtils::ErrorContext>().code,
+             ErrorUtils::ErrorCode::DatabaseQueryFailed);
+  }
+  QVERIFY(execOnWorker("DROP TRIGGER fail_scope"));
+
+  // No explicit invalidation between the failed switch and reopening A.
+  checkPlaylist(a, pathsA);
+  checkPlaylist(b, expectAbort ? pathsB : QStringList{});
 }
 
 QTEST_MAIN(TestQueryManagerCacheInvalidation)
