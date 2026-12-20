@@ -810,6 +810,9 @@ bool QueryManager::ensurePlaylistScopePopulated(const QString &playlistId) {
     return true;
   }
 
+  // Population deletes the old rows first. A failed insert can leave the
+  // scope empty or partially filled, so the old key must no longer match.
+  m_cachedPlaylistScopeKey.clear();
   if (!populatePlaylistScopeTempTable(playlistId)) {
     return false;
   }

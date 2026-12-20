@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Reopening a playlist after a failed switch to another playlist now shows all its games.
 - Playlists now show and count only their own games. Sorting a playlist or
   collection keeps the same game selected.
 - Fixed clipping of the Name column header and sort arrow in List view with the navigation tree visible.
