@@ -7,6 +7,7 @@
 // asserted. No DB mocking (project rule).
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QScopeGuard>
 #include <QSqlDatabase>
 #include <QSqlError>
@@ -75,6 +76,8 @@ private slots:
   void blankArtworkDirSkipsSnapshotWithQueuedItems();
   void allItemsHaveArtwork_leavesQueueAndDirectoryEmpty();
   void emptyDbPathReturnsNotOk();
+  void missingDbFileReturnsNotOkAndCreatesNothing();
+  void directoryDbPathReturnsNotOk();
   void missingItemsTableReturnsNotOk();
   void reportsProgressPrologueAndEpilogue();
   void reportsProgressEvery64RowsAndAtEnd();
@@ -207,6 +210,48 @@ void TestArtworkWizardService::emptyDbPathReturnsNotOk() {
   QVERIFY(!prepared.dbOk);
   QVERIFY(prepared.queue.isEmpty());
   QVERIFY(prepared.directoryFiles.isEmpty());
+}
+
+void TestArtworkWizardService::missingDbFileReturnsNotOkAndCreatesNothing() {
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  // A real database next to the missing one, so a name that merely contains
+  // the existing file's name cannot be mistaken for it.
+  const QString realDbPath = tmp.filePath("lib.db");
+  {
+    auto db = openItemsDb("aw_missing_file", realDbPath);
+    insertItem(db, "uuid-1", "One", "/media/one.mp4", QVariant());
+    closeAndRemove(db, "aw_missing_file");
+  }
+  const QStringList before = QDir(tmp.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot);
+  const QString dbPath = tmp.filePath("lib.db.missing");
+  QVERIFY(!QFileInfo::exists(dbPath));
+
+  const auto prepared = ArtworkWizardService::prepare(dbPath, "uuid-1", tmp.path());
+
+  QVERIFY(!prepared.dbOk);
+  QVERIFY(prepared.queue.isEmpty());
+  QVERIFY(prepared.directoryFiles.isEmpty());
+  // Read-only contract: no database (or journal) file appears at the path.
+  QVERIFY(!QFileInfo::exists(dbPath));
+  QCOMPARE(QDir(tmp.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot), before);
+}
+
+void TestArtworkWizardService::directoryDbPathReturnsNotOk() {
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  QVERIFY(QDir(tmp.path()).mkdir("lib.db"));
+  const QString dbPath = tmp.filePath("lib.db");
+
+  const auto prepared = ArtworkWizardService::prepare(dbPath, "uuid-1", tmp.path());
+
+  QVERIFY(!prepared.dbOk);
+  QVERIFY(prepared.queue.isEmpty());
+  QVERIFY(prepared.directoryFiles.isEmpty());
+  QVERIFY(QFileInfo(dbPath).isDir());
+  QVERIFY(QDir(dbPath).isEmpty());
+  QCOMPARE(QDir(tmp.path()).entryList(QDir::AllEntries | QDir::NoDotAndDotDot),
+           QStringList{QStringLiteral("lib.db")});
 }
 
 void TestArtworkWizardService::missingItemsTableReturnsNotOk() {
