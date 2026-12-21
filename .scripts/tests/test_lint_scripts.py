@@ -15,10 +15,13 @@ from __future__ import annotations
 
 import os
 import pathlib
+import re
+import runpy
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent.parent
 REPO = SCRIPTS.parent
@@ -43,6 +46,53 @@ def make_tree(base: pathlib.Path, dirs: list[str], files: dict[str, str]) -> Non
         p = base / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content, encoding="utf-8")
+
+
+class TestPrChecks(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.policy = runpy.run_path(str(SCRIPTS / "check-required-checks-consistency.py"))
+
+    def select(self, diff):
+        with mock.patch("subprocess.check_output", return_value=diff) as git:
+            checks = self.policy["pr_matrix"]("1" * 40, "2" * 40)
+        git.assert_called_once_with(
+            ["git", "diff", "--no-renames", "--name-only", "-z", "1" * 40 + "..." + "2" * 40, "--"],
+            cwd=REPO,
+        )
+        return checks
+
+    def test_docs_only_fills_every_build_and_coverage_name_once(self):
+        checks = self.select(b"LICENSE\0.gitignore\0docs/guide.txt\0sub/README.md\0")
+        expected = {"pr-checks"}
+        for file in ("build.yml", "coverage.yml"):
+            workflow = (REPO / ".github" / "workflows" / file).read_text()
+            jobs = re.findall(r"^  ([\w-]+):$", workflow.split("\njobs:\n", 1)[1], re.M)
+            for job in jobs:
+                if job == "build":
+                    expected.update(f"build ({cell})" for cell in ("Release, gcc", "Release, clang", "Debug, gcc"))
+                elif job in {"macos-build-test", "windows-build-test"}:
+                    expected.update(f"{job} ({mode})" for mode in ("Release", "Debug"))
+                else:
+                    expected.add(job)
+        self.assertCountEqual(checks, expected)
+
+    def test_code_and_mixed_changes_never_fill_real_checks(self):
+        for diff in (b"src/app.cpp\0", b"CHANGELOG.md\0src/x.cpp\0", b"src/old\0docs/new\0",
+                     b"Docs/x\0", b"nested/LICENSE\0", b"docs/file\n.cpp\0other\0",
+                     b"docs/guide.md\0" * 301 + b"build.sh\0"):
+            with self.subTest(diff=diff[:32]):
+                self.assertEqual(self.select(diff), ["pr-checks"])
+
+    def test_unknown_diff_never_grants_exemptions(self):
+        for diff in (b"", b"README.md"):
+            with self.assertRaises(ValueError):
+                self.select(diff)
+        with self.assertRaises(ValueError):
+            self.policy["pr_matrix"]("main", "HEAD")
+        with mock.patch("subprocess.check_output", side_effect=subprocess.CalledProcessError(1, "git")):
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.policy["pr_matrix"]("a" * 40, "b" * 40)
 
 
 class TestCheckTestMapping(unittest.TestCase):

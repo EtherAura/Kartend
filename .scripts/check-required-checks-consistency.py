@@ -1,22 +1,15 @@
 #!/usr/bin/env python3
-"""Guard the doc-only path lists that branch protection depends on (Kartend
-audit DX-12).
+"""Keep PR check selection consistent with the build and coverage filters.
 
-build.yml and coverage.yml SKIP doc-only changes via `paths-ignore`
-(Kartend-q9gmq). Because those skipped runs would otherwise leave the required
-status checks pending forever, required-checks-noop.yml (Kartend-gy0o4) emits
-same-named green jobs on the INVERSE `paths` set. The whole scheme only works
-while every one of those bracketed path lists is byte-identical -- if they
-drift, doc-only PRs hang (no required check ever reports) or a code PR gets a
-green no-op instead of the real build.
-
-Today the three workflow files are kept in lockstep only by comments. This
-check enforces it so a future edit to one list can't silently break merges.
-
-Pure-Python, no deps (mirrors the other .scripts/check-*.py gates).
+The CLI guard uses only the standard library. In Actions, --pr-matrix
+selects the jobs that may report a documentation exemption. Normal, mixed
+and ambiguous diffs must get all their results from the real workflows.
 """
+import fnmatch
+import json
 import pathlib
 import re
+import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -26,8 +19,38 @@ WF = ROOT / ".github" / "workflows"
 SOURCES = [
     ("build.yml", "paths-ignore"),
     ("coverage.yml", "paths-ignore"),
-    ("required-checks-noop.yml", "paths"),
 ]
+
+
+# GitHub matches these four filters from the repository root. Refuse new
+# glob syntax until the classifier below understands it.
+DOC_PATHS = ["**.md", "docs/**", "LICENSE", ".gitignore"]
+DOC_CHECKS = [
+    "script-lint", "build (Release, gcc)", "build (Release, clang)", "build (Debug, gcc)",
+    "build-no-zstd", "build-no-libarchive-maintenance", "sanitizers", "thread-sanitizer",
+    "maintenance-check", "windows-build-test (Release)", "windows-build-test (Debug)",
+    "linux-qt-newer", "appimage", "macos-build-test (Release)", "macos-build-test (Debug)",
+    "coverage",
+]
+
+
+def pr_matrix(base, head):
+    if not all(re.fullmatch(r"[0-9a-f]{40}", oid) for oid in (base, head)):
+        raise ValueError("Expected full event commit IDs")
+    diff = subprocess.check_output(
+        ["git", "diff", "--no-renames", "--name-only", "-z", f"{base}...{head}", "--"],
+        cwd=ROOT,
+    )
+    if not diff or not diff.endswith(b"\0"):
+        raise ValueError("Empty or incomplete file list")
+    paths = diff[:-1].split(b"\0")
+    docs_only = all(
+        path and any(fnmatch.fnmatchcase(path, pat.encode()) for pat in DOC_PATHS)
+        for path in paths
+    )
+    # A nonempty matrix reports the policy decision even on a code PR.
+    # In particular, no same-named no-op competes with any real build job.
+    return ["pr-checks", *(DOC_CHECKS if docs_only else [])]
 
 
 def extract_lists(path, key):
@@ -59,7 +82,7 @@ def main():
         for _pos, items in lists:
             collected.append((f"{fname} `{key}`", items))
 
-    canonical = collected[0][1]
+    canonical = DOC_PATHS
     drift = [(label, items) for label, items in collected if items != canonical]
     if drift:
         print(
@@ -71,11 +94,14 @@ def main():
         for label, items in drift:
             print(f"  MISMATCH {label}: {items}", file=sys.stderr)
         print(
-            "  Keep build.yml/coverage.yml `paths-ignore` and required-checks-noop.yml "
-            "`paths` byte-identical (Kartend-gy0o4 / audit DX-12).",
+            "  Keep build.yml/coverage.yml `paths-ignore` and DOC_PATHS identical.",
             file=sys.stderr,
         )
         return 1
+
+    if sys.argv[1:2] == ["--pr-matrix"]:
+        print("checks=" + json.dumps(pr_matrix(*sys.argv[2:]), separators=(",", ":")))
+        return 0
 
     print(
         f"check-required-checks-consistency: OK ({len(collected)} path lists match {canonical})"

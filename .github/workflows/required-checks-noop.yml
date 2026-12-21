@@ -1,61 +1,50 @@
-name: Build and Test
+name: PR check selection
 
-# Kartend-gy0o4: companion to build.yml for branch protection.
-#
-# build.yml skips entirely on doc-only changes via paths-ignore
-# (Kartend-q9gmq). With `script-lint`, `build (Release, gcc)` and, since
-# Kartend-7a941, `macos-build-test (Debug)` and `windows-build-test (Debug)`
-# REQUIRED status checks on main, a skipped workflow would leave those
-# checks eternally "expected" and block doc-only PRs. This workflow runs
-# on exactly the INVERSE path set and reports same-named, instantly-green
-# jobs — GitHub's documented "handling skipped but required checks"
-# pattern.
-#
-# Mixed docs+code PRs trigger BOTH workflows (paths-ignore skips only when
-# EVERY changed file matches; paths triggers when ANY file matches): the
-# no-op passes immediately and the real jobs still gate the merge, because
-# all check runs with a required name must pass.
-#
-# Keep the job names and the path lists below in EXACT lockstep with
-# build.yml's paths-ignore and required-check job names. A check is named
-# after its job, not its runner, so every no-op runs on ubuntu.
-
+# All real builds and coverage are required on main. Only a verified
+# documentation-only diff may fill their otherwise absent check names.
 on:
   pull_request:
     branches: [ main ]
-    paths: [ '**.md', 'docs/**', 'LICENSE', '.gitignore' ]
 
 permissions:
   contents: read
 
 jobs:
-  script-lint:
+  pr-files:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    outputs:
+      checks: ${{ steps.plan.outputs.checks }}
     steps:
-      - name: No-op (docs-only change)
-        run: echo "docs-only change — real script-lint skipped by build.yml paths-ignore (Kartend-gy0o4)"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Use both immutable event commits, including deleted paths and
+          # both sides of renames. A paths filter alone also matches mixed PRs.
+          fetch-depth: 0
+          persist-credentials: false
+      - id: plan
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 .scripts/check-required-checks-consistency.py --pr-matrix "$BASE" "$HEAD_SHA" >> "$GITHUB_OUTPUT"
 
-  build-release-gcc:
-    name: build (Release, gcc)
+  report:
+    needs: pr-files
+    name: ${{ matrix.check }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        check: ${{ fromJSON(needs.pr-files.outputs.checks) }}
     steps:
-      - name: No-op (docs-only change)
-        run: echo "docs-only change — real build matrix skipped by build.yml paths-ignore (Kartend-gy0o4)"
-
-  macos-build-test-debug:
-    name: macos-build-test (Debug)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: No-op (docs-only change)
-        run: echo "docs-only change — real macOS test leg skipped by build.yml paths-ignore (Kartend-7a941)"
-
-  windows-build-test-debug:
-    name: windows-build-test (Debug)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: No-op (docs-only change)
-        run: echo "docs-only change — real Windows test leg skipped by build.yml paths-ignore (Kartend-7a941)"
+      - name: Record the selected checks
+        env:
+          CHECK: ${{ matrix.check }}
+          CHECKS: ${{ needs.pr-files.outputs.checks }}
+        run: |
+          if [[ "$CHECK" == "pr-checks" ]]; then
+            echo "Documentation exemptions (the other names in this list): $CHECKS"
+          else
+            echo "Documentation-only change. $CHECK has no applicable build or coverage work."
+          fi
