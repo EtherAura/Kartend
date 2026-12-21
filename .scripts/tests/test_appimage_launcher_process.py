@@ -22,7 +22,9 @@ the kernel ran, so the rewritten AppRun also sets argument zero to kartend
 it), the --help tests copy it into a second AppDir under a directory named
 like the AppImage runtime's mount point (.mount_...), run AppRun --help with
 a private HOME and XDG directories on the offscreen platform, and check the
-first line of its stdout.
+first line of its stdout. Of the caller's environment only PATH and the
+sanitizer options (ASAN_OPTIONS, LSAN_OPTIONS) reach it, so a sanitized
+kartend runs with the leak checking and suppressions the caller chose.
 
 The same tests start AppRun with and without QT_QPA_PLATFORMTHEME: the hook
 passes a caller's theme on unchanged (an empty one too) and, only when the
@@ -56,6 +58,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 
 REPO = pathlib.Path(__file__).resolve().parent.parent.parent
 APPIMAGE_DIR = REPO / "packaging" / "appimage"
@@ -72,6 +75,10 @@ PATH_EXEC = 'exec "$this_dir/usr/bin/kartend" "$@"'
 KARTEND_EXECUTABLE = os.environ.get("KARTEND_EXECUTABLE", "")
 # Like the AppImage runtime's mount point, /tmp/.mount_<name><random>.
 MOUNT_DIR = ".mount_KartenQ1w2E3"
+# Passed to the --help runs as the caller set them (CI sets both, LSAN_OPTIONS
+# naming tests/suppressions/lsan.txt); without them a sanitized kartend would
+# still check for leaks but ignore the project's suppressions (Kartend-c621y).
+SANITIZER_VARIABLES = ("ASAN_OPTIONS", "LSAN_OPTIONS")
 
 # What linuxdeploy writes as AppRun when the AppDir has apprun-hooks.
 GENERATED_APPRUN = f"""#! /usr/bin/env bash
@@ -308,8 +315,8 @@ class TestAppImageLauncherProcess(unittest.TestCase):
         (appdir / "AppRun").chmod(0o755)
         return appdir
 
-    def help_first_line(self, appdir: pathlib.Path) -> str:
-        """Run AppRun --help offscreen with private HOME/XDG paths; return the first stdout line."""
+    def help_environment(self) -> dict:
+        """The --help runs' environment: private HOME/XDG paths, offscreen, the caller's PATH and sanitizer options."""
         private = pathlib.Path(self._tmp.name) / "home"
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(private), "LANG": "C.UTF-8"}
         for key, sub in (("XDG_CONFIG_HOME", "config"), ("XDG_DATA_HOME", "data"),
@@ -319,6 +326,14 @@ class TestAppImageLauncherProcess(unittest.TestCase):
         env["QT_QPA_PLATFORM"] = "offscreen"
         for key in QT_VARIABLES:
             env[key] = "/caller/system-qt/plugins"  # the hook must drop these
+        for key in SANITIZER_VARIABLES:
+            if key in os.environ:
+                env[key] = os.environ[key]
+        return env
+
+    def help_first_line(self, appdir: pathlib.Path) -> str:
+        """Run AppRun --help in help_environment(); return the first stdout line."""
+        env = self.help_environment()
         result = subprocess.run(
             [str(appdir / "AppRun"), "--help"], env=env, cwd=self._tmp.name,
             stdin=subprocess.DEVNULL, capture_output=True, check=False, timeout=DEADLINE,
@@ -343,6 +358,31 @@ class TestAppImageLauncherProcess(unittest.TestCase):
         if line != "Usage: kartend [options]":
             return "does not name kartend"
         return None
+
+    def test_help_environment_keeps_only_the_callers_sanitizer_options(self) -> None:
+        # Set, empty or unset, each sanitizer variable arrives exactly as the caller has it;
+        # the caller's theme never does, so the hook still asks for the portal theme.
+        cases = {
+            "unset": {},
+            "empty": {"ASAN_OPTIONS": "", "LSAN_OPTIONS": ""},
+            "ci": {"ASAN_OPTIONS": "detect_leaks=1:halt_on_error=1",
+                   "LSAN_OPTIONS": "suppressions=/a dir/tests/suppressions/lsan.txt"},
+            "only lsan, odd value": {"LSAN_OPTIONS": "suppressions=tests/suppressions/lsan.txt\nverbosity=1"},
+        }
+        for name, caller in cases.items():
+            with self.subTest(case=name), unittest.mock.patch.dict(os.environ, {THEME_VARIABLE: "gtk3"}):
+                for key in SANITIZER_VARIABLES:
+                    os.environ.pop(key, None)
+                os.environ.update(caller)
+                env = self.help_environment()
+                for key in SANITIZER_VARIABLES:
+                    if key in caller:
+                        self.assertEqual(env.get(key), caller[key])
+                    else:
+                        self.assertNotIn(key, env)
+                self.assertNotIn(THEME_VARIABLE, env)
+                self.assertEqual(env["QT_QPA_PLATFORM"], "offscreen")
+                self.assertEqual(env["HOME"], str(pathlib.Path(self._tmp.name) / "home"))
 
     def test_help_usage_line_before_and_after_the_handoff(self) -> None:
         appdir = self.help_appdir()

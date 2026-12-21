@@ -150,6 +150,7 @@ without waiting on the upstream fix (tracked as a follow-up).
 | `leak:QThreadPool::QThreadPool` | CacheDiskStorage's worker pool fallback path when long I/O ignores cancel — covered by a bounded timeout | Kartend-pa5a |
 | `leak:ScanWorkController`, `leak:ScanService::ScanService` | ScanWorkController abandons its pool at exit; `~QThreadPool()` would block DatabaseManager teardown | Kartend-dw0j |
 | `leak:gst_device_monitor_new` + 3 GStreamer entries | Qt6 GStreamer multimedia plugin caches; upstream-Qt issue. Re-evaluate when CI bumps Qt to >= 6.10 | Kartend-l52j |
+| `leak:libqxdgdesktopportal.so` | Qt's XDG desktop portal theme leaves its self-deleting `QDBusPendingCallWatcher` behind when the process exits before the event loop runs (`kartend --help`); seen with Qt 6.12.1, not in CI's Qt 6.4.2 (no portal plugin there) | Kartend-c621y |
 
 ## TSan suppression audit (Kartend-3hjs.2, 2026-05-27)
 
