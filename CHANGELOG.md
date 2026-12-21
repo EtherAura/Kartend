@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Loading two collections at once no longer causes games from one to appear in the other.
 - Searching from Home now shows matching games across all collections.
 - If Kartend can't read every playlist item, JSON and M3U exports now report
   an error and leave the destination file untouched.

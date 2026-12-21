@@ -181,7 +181,8 @@ public slots:
                           const QHash<QString, QString> &fileNames,
                           const QHash<QString, QString> &fileToArtworkDir,
                           const QHash<QString, QString> &fileToMediaDir,
-                          const QHash<QString, int> &fileToCollectionIndex);
+                          const QHash<QString, int> &fileToCollectionIndex,
+                          int requestedCollectionIndex);
   void fetchItemsRange(int offset, int limit);
   void onMediaLibraryError(const ErrorUtils::ErrorContext &error);
   void onViewportChanged();
@@ -390,10 +391,14 @@ private:
   // from a different folder scope).
   bool m_forceTopOnNextItemsViewLoad = false;
 
-  // Guards against stale range-load results arriving after the items view
-  // has been rebuilt (e.g., search text changed). Offset->generation.
+  // A shared range reply must match the view and the requesting collection
+  // at this offset. Individual files can belong to other collections.
+  struct PendingRange {
+    quint64 generation;
+    int requestedCollectionIndex;
+  };
   quint64 m_itemsViewGeneration = 0;
-  QHash<int, quint64> m_pendingRangeGenerations;
+  QHash<int, PendingRange> m_pendingRangeGenerations;
 
   // Debounced reload state for safeReloadCollection().
   // safeReloadCollection() is invoked from multiple UI entry points (virtual

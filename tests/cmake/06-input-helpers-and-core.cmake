@@ -264,7 +264,11 @@ if (TARGET kartend_core)
   add_test(NAME NavigationHomeSearch
            COMMAND test_integration TestNavigationManager
                    testHomeSearch testInvalidSearchContext)
-  set_tests_properties(SearchClearOverlay SearchModeRescan NavigationHomeSearch PROPERTIES TIMEOUT 900)
+  add_test(NAME NavigationRangeOwnership
+           COMMAND test_integration TestNavigationManager
+                   testUnsolicitedRangeBeforeRebuild testRangeOwnership)
+  set_tests_properties(SearchClearOverlay SearchModeRescan NavigationHomeSearch
+                       NavigationRangeOwnership PROPERTIES TIMEOUT 900)
 endif()
 
 # MouseHelpers tests (pure helpers extracted)
