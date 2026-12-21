@@ -36,12 +36,20 @@ bool isGameClassification(const QString &classification) {
 } // namespace
 
 auto defaultConfigDir() -> QString {
+  return defaultConfigDir(QDir::homePath());
+}
+
+auto defaultConfigDir(const QString &homeDir) -> QString {
+  if (homeDir.isEmpty()) {
+    return {};
+  }
+  const QDir home(homeDir);
   const QStringList candidates = {
-      QDir::homePath() + QStringLiteral("/.config/itch"),
-      QDir::homePath() + QStringLiteral("/.var/app/io.itch.itch/config/itch"),
+      home.filePath(QStringLiteral(".config/itch")),
+      home.filePath(QStringLiteral(".var/app/io.itch.itch/config/itch")),
   };
   for (const QString &dir : candidates) {
-    if (QFileInfo::exists(databasePath(dir))) {
+    if (QFileInfo(databasePath(dir)).isFile()) {
       return dir;
     }
   }
