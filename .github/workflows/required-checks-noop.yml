@@ -26,25 +26,39 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: python3 .scripts/check-required-checks-consistency.py --pr-matrix "$BASE" "$HEAD_SHA" >> "$GITHUB_OUTPUT"
+          SOURCE_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          SOURCE_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          python3 .scripts/check-required-checks-consistency.py --pr-matrix \
+            "$BASE" "$HEAD_SHA" "$SOURCE_REPO" "$SOURCE_REF" "$GITHUB_REPOSITORY" >> "$GITHUB_OUTPUT"
 
   report:
     needs: pr-files
     name: ${{ matrix.check }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
         check: ${{ fromJSON(needs.pr-files.outputs.checks) }}
     steps:
+      # Fork pushes and develop pushes do not run Branch Lint in this
+      # repository. For those PRs, run it on the same source tree here.
+      - if: matrix.check == 'branch-lint'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - if: matrix.check == 'branch-lint'
+        uses: ./.github/actions/script-lint
       - name: Record the selected checks
+        if: matrix.check != 'branch-lint'
         env:
           CHECK: ${{ matrix.check }}
           CHECKS: ${{ needs.pr-files.outputs.checks }}
         run: |
           if [[ "$CHECK" == "pr-checks" ]]; then
-            echo "Documentation exemptions (the other names in this list): $CHECKS"
+            echo "Selected PR jobs: $CHECKS"
           else
             echo "Documentation-only change. $CHECK has no applicable build or coverage work."
           fi

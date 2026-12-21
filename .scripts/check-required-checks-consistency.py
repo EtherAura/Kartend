@@ -34,7 +34,9 @@ DOC_CHECKS = [
 ]
 
 
-def pr_matrix(base, head):
+def pr_matrix(base, head, source_repo, source_ref, target_repo):
+    if not (source_repo and source_ref and target_repo):
+        raise ValueError("Expected PR source and destination")
     if not all(re.fullmatch(r"[0-9a-f]{40}", oid) for oid in (base, head)):
         raise ValueError("Expected full event commit IDs")
     diff = subprocess.check_output(
@@ -50,7 +52,14 @@ def pr_matrix(base, head):
     )
     # A nonempty matrix reports the policy decision even on a code PR.
     # In particular, no same-named no-op competes with any real build job.
-    return ["pr-checks", *(DOC_CHECKS if docs_only else [])]
+    checks = ["pr-checks"]
+    # branch-lint.yml runs only for pushes to feature branches in this repo.
+    # The matching PR job runs the actual lint action, even for documentation.
+    if source_repo.lower() != target_repo.lower() or source_ref in ("main", "develop"):
+        checks.append("branch-lint")
+    if docs_only:
+        checks.extend(DOC_CHECKS)
+    return checks
 
 
 def extract_lists(path, key):
@@ -90,7 +99,7 @@ def main():
             "(branch protection will break on doc-only or mixed PRs):",
             file=sys.stderr,
         )
-        print(f"  canonical ({collected[0][0]}): {canonical}", file=sys.stderr)
+        print(f"  canonical (DOC_PATHS): {canonical}", file=sys.stderr)
         for label, items in drift:
             print(f"  MISMATCH {label}: {items}", file=sys.stderr)
         print(
