@@ -331,9 +331,12 @@ auto bottles(const QString &dataDir) -> QList<Bottle> {
       continue;
     }
     seenDirectories.insert(directory);
-    const Bottle bottle = parseConfig(directory + QStringLiteral("/bottle.yml"));
+    Bottle bottle = parseConfig(directory + QStringLiteral("/bottle.yml"));
     if (bottle.name.isEmpty() || bottle.programs.isEmpty()) {
       continue;
+    }
+    for (Program &program : bottle.programs) {
+      program.bottleDirectory = directory;
     }
     found.append(bottle);
   }
@@ -346,8 +349,14 @@ auto installedPrograms(const QString &dataDir) -> QList<Program> {
     programs.append(bottle.programs);
   }
   std::sort(programs.begin(), programs.end(), [](const Program &a, const Program &b) {
-    const int byName = a.name.localeAwareCompare(b.name);
-    return byName != 0 ? byName < 0 : a.bottle.localeAwareCompare(b.bottle) < 0;
+    if (const int byName = a.name.localeAwareCompare(b.name); byName != 0) {
+      return byName < 0;
+    }
+    if (const int byBottle = a.bottle.localeAwareCompare(b.bottle); byBottle != 0) {
+      return byBottle < 0;
+    }
+    // Same program in two bottles that share a name: keep a fixed order.
+    return a.bottleDirectory < b.bottleDirectory;
   });
   return programs;
 }

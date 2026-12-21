@@ -26,6 +26,7 @@ private slots:
   void rejectsMalformedEscapes();
   void refusesShapesItDoesNotUnderstand();
   void listsProgramsAcrossBottles();
+  void keepsSameNamedBottlesApart();
 #ifndef Q_OS_WIN
   void readsEachBottleDirectoryOnce();
 #endif
@@ -328,6 +329,65 @@ void TestBottlesLibrary::listsProgramsAcrossBottles() {
   QVERIFY(BottlesLibrary::installedPrograms(QString()).isEmpty());
 }
 
+void TestBottlesLibrary::keepsSameNamedBottlesApart() {
+  // Bottles keeps two bottles with the same Name in two directories; each
+  // has a program of the same name, but a different executable behind it.
+  const QString dataDir = newDataDir();
+  stageBottle(dataDir, QStringLiteral("Gaming"),
+              QByteArrayLiteral("External_Programs:\n"
+                                "    id-1:\n"
+                                "        executable: first.exe\n"
+                                "        name: Game\n"
+                                "Name: Gaming\n"
+                                "Path: Gaming\n"));
+  stageBottle(dataDir, QStringLiteral("Gaming-2"),
+              QByteArrayLiteral("External_Programs:\n"
+                                "    id-1:\n"
+                                "        executable: second.exe\n"
+                                "        name: Game\n"
+                                "    id-2:\n"
+                                "        executable: tool.exe\n"
+                                "        name: Tool\n"
+                                "Name: Gaming\n"
+                                "Path: Gaming-2\n"));
+  const QString first = QFileInfo(dataDir + QStringLiteral("/bottles/Gaming")).canonicalFilePath();
+  const QString second =
+      QFileInfo(dataDir + QStringLiteral("/bottles/Gaming-2")).canonicalFilePath();
+  QVERIFY(!first.isEmpty());
+  QVERIFY(!second.isEmpty());
+  QVERIFY(first != second);
+
+  const auto bottles = BottlesLibrary::bottles(dataDir);
+  QCOMPARE(bottles.size(), 2);
+  QCOMPARE(bottles.at(0).name, QStringLiteral("Gaming"));
+  QCOMPARE(bottles.at(1).name, QStringLiteral("Gaming"));
+
+  // Both programs survive, each tied to its own directory, in a fixed order.
+  const QList<BottlesLibrary::Program> programs = BottlesLibrary::installedPrograms(dataDir);
+  QCOMPARE(programs.size(), 3);
+  QCOMPARE(programs.at(0).name, QStringLiteral("Game"));
+  QCOMPARE(programs.at(0).bottle, QStringLiteral("Gaming"));
+  QCOMPARE(programs.at(0).executable, QStringLiteral("first.exe"));
+  QCOMPARE(programs.at(0).bottleDirectory, first);
+  QCOMPARE(programs.at(1).name, QStringLiteral("Game"));
+  QCOMPARE(programs.at(1).bottle, QStringLiteral("Gaming"));
+  QCOMPARE(programs.at(1).executable, QStringLiteral("second.exe"));
+  QCOMPARE(programs.at(1).bottleDirectory, second);
+  QCOMPARE(programs.at(2).name, QStringLiteral("Tool"));
+  QCOMPARE(programs.at(2).bottleDirectory, second);
+
+  // Launch arguments are unchanged: both still pass the shared name.
+  const QStringList args = {QStringLiteral("-b"), QStringLiteral("Gaming"), QStringLiteral("--")};
+  QCOMPARE(BottlesLibrary::stubLaunchArguments(programs.at(0)), args);
+  QCOMPARE(BottlesLibrary::stubLaunchArguments(programs.at(1)), args);
+
+  // parseConfig() reads one file and knows no directory of its own.
+  const BottlesLibrary::Bottle parsed =
+      BottlesLibrary::parseConfig(first + QStringLiteral("/bottle.yml"));
+  QCOMPARE(parsed.programs.size(), 1);
+  QVERIFY(parsed.programs.first().bottleDirectory.isEmpty());
+}
+
 #ifndef Q_OS_WIN
 void TestBottlesLibrary::readsEachBottleDirectoryOnce() {
   QVERIFY(m_dir.isValid());
@@ -351,6 +411,11 @@ void TestBottlesLibrary::readsEachBottleDirectoryOnce() {
   QCOMPARE(aliasedPrograms.size(), 2);
   QCOMPARE(aliasedPrograms.at(0).name, QStringLiteral("Shared Game"));
   QCOMPARE(aliasedPrograms.at(1).name, QStringLiteral("Solo Game"));
+  // The alias is the first name seen, but the program names the real directory.
+  const QString realDir = QFileInfo(root.filePath(firstDir)).canonicalFilePath();
+  QVERIFY(!realDir.isEmpty());
+  QCOMPARE(aliasedPrograms.at(0).bottleDirectory, realDir);
+  QCOMPARE(aliasedPrograms.at(1).bottleDirectory, realDir);
   const QStringList firstArgs = {QStringLiteral("-b"), QStringLiteral("Gaming"),
                                  QStringLiteral("--")};
   QCOMPARE(BottlesLibrary::stubLaunchArguments(aliasedPrograms.at(0)), firstArgs);
