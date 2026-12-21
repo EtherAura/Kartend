@@ -83,6 +83,7 @@ private slots:
   void testSaveItemArtwork_galleryOnlyTypeLeavesArtworkPathUntouched();
   void testRemoveItemArtwork_retractsTheLinkItHadWrittenThrough();
   void testRemoveItemArtwork_keepsAnAutoDiscoveredCover();
+  void testLoadItemArtwork_reflectsSaveAndRemoveAfterCaching();
 
 private:
   std::unique_ptr<SessionManager> m_session;
@@ -1101,6 +1102,43 @@ void TestDatabaseManager::testRemoveItemArtwork_keepsAnAutoDiscoveredCover() {
                                            "WHERE path='%1'")
                                 .arg(itemPath)),
            autoCover);
+}
+
+// loadItemArtwork answers from the metadata cache once an item has been read,
+// and an empty answer is cached as well. Only the invalidations in
+// saveItemArtwork and removeItemArtwork keep it fresh: without them the
+// sidebar would keep showing the links as they were before the edit
+// (Kartend-5xwk0).
+void TestDatabaseManager::testLoadItemArtwork_reflectsSaveAndRemoveAfterCaching() {
+  m_session = std::make_unique<SessionManager>();
+  auto appCtx = makeCtxWithSession(m_session.get());
+  DatabaseManager db(&appCtx);
+  db.initDatabase();
+
+  QSqlDatabase insp = openInspector();
+  QVERIFY(insp.isValid() && insp.isOpen());
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString uuid = QStringLiteral("load-cache-uuid");
+  QString cover;
+  const QString itemPath = seedLinkableItem(insp, uuid, dir, cover);
+
+  // Prime the cache with the item's empty link list.
+  QVERIFY(db.loadItemArtwork(uuid, itemPath).isEmpty());
+
+  QVERIFY(db.saveItemArtwork(makeLink(uuid, itemPath, QStringLiteral("front"), cover)));
+
+  // This read also re-primes the cache, now holding the front link.
+  const auto afterSave = db.loadItemArtwork(uuid, itemPath);
+  QCOMPARE(afterSave.size(), 1);
+  QCOMPARE(afterSave.first().collectionUuid, uuid);
+  QCOMPARE(afterSave.first().path, itemPath);
+  QCOMPARE(afterSave.first().artworkType, QStringLiteral("front"));
+  QCOMPARE(afterSave.first().manualPath, cover);
+
+  QVERIFY(db.removeItemArtwork(uuid, itemPath, QStringLiteral("front")));
+
+  QVERIFY(db.loadItemArtwork(uuid, itemPath).isEmpty());
 }
 
 QTEST_MAIN(TestDatabaseManager)
