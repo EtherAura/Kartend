@@ -45,6 +45,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   your collection or Home screen.
 - Page Up and Page Down now jump to the correct letter when you filter a collection
   or sort games, folders and subcollections together.
+- If the library database file is missing, **Assign missing artwork** now reports
+  that it can't read the collection without leaving an empty database file in its place.
 - Reopening a playlist after a failed switch to another playlist now shows all its games.
 - Playlists now show and count only their own games. Sorting a playlist or
   collection keeps the same game selected.

@@ -28,6 +28,17 @@ Prepared prepare(const QString &dbPath, const QString &collectionUuid, const QSt
   if (dbPath.isEmpty()) {
     return out;
   }
+  // QSQLITE opens READWRITE|CREATE by default, so a path naming a missing file
+  // would leave a stray 0-byte database behind. Only an existing regular file
+  // (or a link to one) is opened; anything else is reported as not readable.
+  if (!QFileInfo(dbPath).isFile()) {
+    ErrorUtils::logError(
+        ErrorUtils::ErrorContext::error(ErrorUtils::ErrorCode::FileNotFound,
+                                        "Artwork-wizard database file does not exist",
+                                        "ArtworkWizardService::prepare")
+            .withDetails(dbPath));
+    return out;
+  }
 
   // Unique connection name per call so concurrent / sequential runs never
   // collide in QSqlDatabase's global registry (same shape as BulkEditService).
