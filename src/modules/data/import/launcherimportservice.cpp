@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <utility>
 
 #include <QDateTime>
 #include <QDir>
@@ -1053,14 +1054,14 @@ auto syncEntries(const QList<GameEntry> &entries, const QString &sourceId, const
   // directory simply gets no covers (matching the rest of the app's
   // "empty artworkDirectory means no artwork" behaviour).
   if (!artworkDir.isEmpty()) {
-    for (auto it = desired.constBegin(); it != desired.constEnd(); ++it) {
-      const QString base = QFileInfo(it.key()).completeBaseName();
-      copyArtworkIfMissing(it.value().coverPath, artworkDir + QStringLiteral("/front"), base,
-                           result);
-      copyArtworkIfMissing(it.value().logoPath, artworkDir + QStringLiteral("/logo"), base, result);
-      copyArtworkIfMissing(it.value().heroPath, artworkDir + QStringLiteral("/fanart"), base,
-                           result);
-      copyVideoIfMissing(it.value().videoPath, artworkDir + QStringLiteral("/video"), base, result);
+    for (const SyncedStub &stub : std::as_const(result.syncedStubs)) {
+      const QFileInfo info(stub.path);
+      const GameEntry &entry = *desired.constFind(info.fileName());
+      const QString base = info.completeBaseName();
+      copyArtworkIfMissing(entry.coverPath, artworkDir + QStringLiteral("/front"), base, result);
+      copyArtworkIfMissing(entry.logoPath, artworkDir + QStringLiteral("/logo"), base, result);
+      copyArtworkIfMissing(entry.heroPath, artworkDir + QStringLiteral("/fanart"), base, result);
+      copyVideoIfMissing(entry.videoPath, artworkDir + QStringLiteral("/video"), base, result);
     }
   }
   return result;

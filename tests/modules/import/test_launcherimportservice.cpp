@@ -46,6 +46,7 @@ private slots:
   void lutrisSyncRequiresReadableLibrary_data();
   void lutrisSyncRequiresReadableLibrary();
   void mediaSurvivesVanishAndReturn();
+  void mediaRequiresSuccessfulStub();
   void collisionNumberingIsStable();
   void collisionSurvivorKeepsPathAndCover();
   void keepsOnlyMatchingStubNames_data();
@@ -382,6 +383,95 @@ void TestLauncherImportService::mediaSurvivesVanishAndReturn() {
   QCOMPARE(returned.artworkCopied, 0);
   QCOMPARE(read(coverPath), customCover);
   QCOMPARE(read(videoPath), previewVideo);
+}
+
+void TestLauncherImportService::mediaRequiresSuccessfulStub() {
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString stubDir = dir.filePath(QStringLiteral("games"));
+  const QString artworkDir = dir.filePath(QStringLiteral("artwork"));
+  const QString source = QStringLiteral("esde");
+  const QString cover = dir.filePath(QStringLiteral("cover.jpg"));
+  const QString video = dir.filePath(QStringLiteral("preview.mp4"));
+  for (const QString &path : {cover, video}) {
+    QFile fixture(path);
+    QVERIFY(fixture.open(QIODevice::WriteOnly));
+    QCOMPARE(fixture.write("media"), 5);
+    QVERIFY(fixture.flush());
+  }
+
+  GameEntry good = entry(QStringLiteral("Good Game"), QStringLiteral("/roms/good.zip"));
+  good.coverPath = cover;
+  good.videoPath = video;
+#ifdef Q_OS_LINUX
+  // A directory reserves the unnumbered name. On a filesystem with a 255-byte
+  // component limit, adding " (2)" makes the stub name too long, while the
+  // shorter artwork extensions still fit.
+  const QString base = QString(81, QChar(0x754c));
+  const QString failedBase = base + QStringLiteral(" (2)");
+#else
+  // Exercise a failed update on filesystems with different filename limits.
+  const QString base = QStringLiteral("Blocked Game");
+  const QString failedBase = base;
+#endif
+  GameEntry blocked = entry(base, QStringLiteral("/roms/blocked.zip"));
+  blocked.coverPath = cover;
+  blocked.videoPath = video;
+  const QString stubPath = stubDir + QLatin1Char('/') + base + QStringLiteral(".kartlink");
+  const QString failedPath = stubDir + QLatin1Char('/') + failedBase + QStringLiteral(".kartlink");
+#ifdef Q_OS_LINUX
+  QVERIFY(QDir().mkpath(stubPath));
+#else
+  KartLink::LinkData oldStub;
+  oldStub.source = source;
+  oldStub.target = blocked.target;
+  oldStub.title = QStringLiteral("Old Title");
+  QVERIFY(KartLink::write(stubPath, oldStub));
+  QVERIFY(QFile::setPermissions(stubPath, QFileDevice::ReadOwner));
+#endif
+
+  const QString goodPath = stubDir + QStringLiteral("/Good Game.kartlink");
+  const QString front = artworkDir + QStringLiteral("/front/");
+  const QString videos = artworkDir + QStringLiteral("/video/");
+  const auto first =
+      LauncherImportService::syncEntries({blocked, good}, source, stubDir, artworkDir);
+  QCOMPARE(first.errors, QStringList{QStringLiteral("Cannot write stub %1").arg(failedPath)});
+  QCOMPARE(first.written, 1);
+  QCOMPARE(first.unchanged, 0);
+  QCOMPARE(first.syncedStubs.size(), 1);
+  QCOMPARE(first.syncedStubs.front().path, goodPath);
+  QVERIFY(QFileInfo(goodPath).isFile());
+  QVERIFY(QFileInfo::exists(front + QStringLiteral("Good Game.jpg")));
+  QVERIFY(QFileInfo::exists(videos + QStringLiteral("Good Game.mp4")));
+  QVERIFY(!QFileInfo::exists(front + failedBase + QStringLiteral(".jpg")));
+  QVERIFY(!QFileInfo::exists(videos + failedBase + QStringLiteral(".mp4")));
+  QCOMPARE(first.artworkCopied, 2);
+
+#ifdef Q_OS_LINUX
+  QVERIFY(QDir().rmdir(stubPath));
+#else
+  QVERIFY(QFile::setPermissions(stubPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+#endif
+  QVERIFY(QFile::remove(videos + QStringLiteral("Good Game.mp4")));
+  const auto retry =
+      LauncherImportService::syncEntries({blocked, good}, source, stubDir, artworkDir);
+  QVERIFY(retry.errors.isEmpty());
+  QCOMPARE(retry.written, 1);
+  QCOMPARE(retry.unchanged, 1);
+  QCOMPARE(retry.syncedStubs.size(), 2);
+  QSet<QString> paths;
+  for (const auto &stub : retry.syncedStubs) {
+    paths.insert(stub.path);
+  }
+  QCOMPARE(paths, (QSet<QString>{goodPath, stubPath}));
+  const auto imported = KartLink::read(stubPath);
+  QVERIFY(!imported.isError());
+  QCOMPARE(imported.value().target, blocked.target);
+  QCOMPARE(imported.value().title, blocked.title);
+  QVERIFY(QFileInfo::exists(front + base + QStringLiteral(".jpg")));
+  QVERIFY(QFileInfo::exists(videos + base + QStringLiteral(".mp4")));
+  QVERIFY(QFileInfo::exists(videos + QStringLiteral("Good Game.mp4")));
+  QCOMPARE(retry.artworkCopied, 3);
 }
 
 void TestLauncherImportService::collisionNumberingIsStable() {
