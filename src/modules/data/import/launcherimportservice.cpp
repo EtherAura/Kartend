@@ -360,19 +360,48 @@ QList<GameEntry> bottlesEntries() {
   }
   const QList<BottlesLibrary::Program> programs = BottlesLibrary::installedPrograms(dataDir);
   entries.reserve(programs.size());
-  QSet<QString> bottleNames;
+  // Bottle display name → the directories carrying it. Bottles lets two
+  // bottles share a name, never a directory (Kartend-smnfq).
+  QHash<QString, QSet<QString>> directoriesByBottle;
   for (const BottlesLibrary::Program &program : programs) {
-    bottleNames.insert(program.bottle);
+    directoriesByBottle[program.bottle].insert(program.bottleDirectory);
   }
-  const bool multipleBottles = bottleNames.size() > 1;
+  const bool multipleBottles = directoriesByBottle.size() > 1;
+  // Only bottles whose name is shared get a directory label: the directory's
+  // own name, or its full path when that name is shared too (bottles moved to
+  // other disks and linked back under new names).
+  QHash<QString, QString> directoryLabels;
+  for (const QSet<QString> &directories : std::as_const(directoriesByBottle)) {
+    if (directories.size() < 2) {
+      continue;
+    }
+    QHash<QString, int> baseNameCounts;
+    for (const QString &directory : directories) {
+      ++baseNameCounts[QFileInfo(directory).fileName()];
+    }
+    for (const QString &directory : directories) {
+      const QString baseName = QFileInfo(directory).fileName();
+      directoryLabels[directory] = baseName.isEmpty() || baseNameCounts.value(baseName) > 1
+                                       ? QDir::toNativeSeparators(directory)
+                                       : baseName;
+    }
+  }
   for (const BottlesLibrary::Program &program : programs) {
     GameEntry entry;
     // Disambiguate across bottles only when there IS more than one: the same
     // program installed in two bottles is a normal Bottles workflow (a test
     // prefix beside a working one) and the collision suffix " (2)" would say
-    // nothing about which is which.
-    entry.title = multipleBottles ? QStringLiteral("%1 (%2)").arg(program.name, program.bottle)
-                                  : program.name;
+    // nothing about which is which. A shared bottle name adds the directory,
+    // which also gives each its own stub on every sync, as the target (the
+    // program name) is the same.
+    const QString directoryLabel = directoryLabels.value(program.bottleDirectory);
+    if (!directoryLabel.isEmpty()) {
+      entry.title = QStringLiteral("%1 (%2, %3)").arg(program.name, program.bottle, directoryLabel);
+    } else if (multipleBottles) {
+      entry.title = QStringLiteral("%1 (%2)").arg(program.name, program.bottle);
+    } else {
+      entry.title = program.name;
+    }
     // The program name identifies the game; the bottle rides along as a stub
     // argument, since `bottles-cli run` needs both (Kartend-4cff2).
     entry.target = program.name;

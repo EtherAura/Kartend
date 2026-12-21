@@ -24,6 +24,11 @@ struct Program {
   QString name;       ///< Program display name — `bottles-cli run -p`.
   QString executable; ///< Windows executable file name; informational.
   QString iconPath;   ///< Absolute path to a real icon file, when one is set.
+  /// Canonical directory of the bottle the program comes from. Bottles lets
+  /// two bottles share a display name, never a directory, so this is what
+  /// tells them apart (Kartend-smnfq). Set by bottles(); parseConfig() alone
+  /// leaves it empty.
+  QString bottleDirectory;
 };
 
 struct Bottle {
@@ -38,10 +43,13 @@ struct Bottle {
 
 /// Every bottle under `<dataDir>/bottles/`, each with the external programs
 /// its config lists, sorted by bottle then program name. A bottle whose config
-/// is missing or unparseable is skipped.
+/// is missing or unparseable is skipped. A directory reached under several
+/// names (symlinks) is read once; each program carries its bottle's canonical
+/// directory in Program::bottleDirectory.
 [[nodiscard]] QList<Bottle> bottles(const QString &dataDir);
 
-/// Flattened `bottles()` — every program across every bottle, sorted by name.
+/// Flattened `bottles()` — every program across every bottle, sorted by name,
+/// then bottle name, then bottle directory.
 [[nodiscard]] QList<Program> installedPrograms(const QString &dataDir);
 
 /// The fields this reader needs from one `bottle.yml`. Exposed for tests.
