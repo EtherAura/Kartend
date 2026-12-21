@@ -373,6 +373,100 @@ void TestNavigationManager::testRangeOwnership() {
   QCOMPARE(replies.at(2).stored, marker);
 }
 
+void TestNavigationManager::testFolderOnlyStaleCount_data() {
+  QTest::addColumn<QString>("filter");
+  QTest::addColumn<int>("expectedCount");
+  QTest::newRow("collection") << QString() << 1;
+  QTest::newRow("matching-search") << QStringLiteral("Orbit") << 1;
+  QTest::newRow("empty-search-result") << QStringLiteral("Zircon") << 0;
+}
+
+void TestNavigationManager::testFolderOnlyStaleCount() {
+  QFETCH(QString, filter);
+  QFETCH(int, expectedCount);
+  QTemporaryDir media;
+  QTemporaryDir firstDir;
+  QTemporaryDir secondDir;
+  QVERIFY(media.isValid() && firstDir.isValid() && secondDir.isValid());
+  const QString path = media.filePath(QStringLiteral("Orbit.mp4"));
+  QFile file(path);
+  QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+  QCOMPARE(file.write("clip"), 4);
+  file.close();
+  auto first = makeCollectionStub(QStringLiteral("First"), 1);
+  auto second = makeCollectionStub(QStringLiteral("Second"), 1);
+  first.mediaDirectory = firstDir.path();
+  second.mediaDirectory = secondDir.path();
+  KartendTest::MainWindowFixture fixture([&] {
+    seedSearchCollections({searchCollection(QStringLiteral("A"), media),
+                           makeCollectionStub(QStringLiteral("B")), first, second});
+  });
+  auto *win = fixture.window();
+  auto *app = win->getApplicationManager();
+  auto *db = qobject_cast<DatabaseManager *>(app->getDatabaseManager());
+  auto *nav = app->getNavigationManager();
+  auto *scroll = app->getScrollManager();
+  QVERIFY(db && nav && scroll && win->m_loadingLabel);
+  // Wait for A's initial scan and range before starting the count under test.
+  QTRY_COMPARE_WITH_TIMEOUT(scroll->getFilePaths(), QStringList{path}, 30000);
+  QCOMPARE(win->m_currentCollectionIndex, 0);
+
+  QSignalSpy requests(db, &DatabaseManager::requestFetchItemCount);
+  QSignalSpy replies(db, &DatabaseManager::itemCountLoadedWithToken);
+  const auto receivedCount = [&](int token, int count) {
+    return std::ranges::any_of(replies, [=](const auto &reply) {
+      return reply.at(1).toInt() == token && reply.at(0).toInt() == count;
+    });
+  };
+  if (filter.isEmpty()) {
+    QVERIFY(nav->showCollectionItems(0));
+  } else {
+    nav->filterItems(filter);
+  }
+  QCOMPARE(requests.size(), 1);
+  QCOMPARE(requests.first().at(0).value<CollectionContext>().currentIndex, 0);
+  QCOMPARE(requests.first().at(2).toString(), filter);
+  const int staleToken = requests.first().at(3).toInt();
+
+  // Switch synchronously, before the worker reply can reach the GUI thread.
+  QVERIFY(nav->showCollectionItems(1));
+  QCOMPARE(requests.size(), 1);
+  QVERIFY(replies.isEmpty());
+  const auto checkFolder = [&] {
+    QCOMPARE(win->m_currentCollectionIndex, 1);
+    QVERIFY(win->m_loadingLabel->isHidden());
+    QCOMPARE(scroll->getTotalItems(), 2);
+    QCOMPARE(scroll->getSubcollectionCount(), 2);
+    QCOMPARE(scroll->subcollectionIndexFromActual(0), 2);
+    QCOMPARE(scroll->subcollectionIndexFromActual(1), 3);
+    QVERIFY(scroll->getFilePaths().isEmpty());
+  };
+  checkFolder();
+  QSignalSpy rebuilds(scroll, &ScrollManager::virtualScrollSetupComplete);
+  QSignalSpy ranges(db, &DatabaseManager::requestFetchItemsRange);
+  QVERIFY(rebuilds.isValid() && ranges.isValid());
+  QTRY_VERIFY_WITH_TIMEOUT(receivedCount(staleToken, expectedCount), 10000);
+  checkFolder();
+  QVERIFY(rebuilds.isEmpty());
+  QVERIFY(ranges.isEmpty());
+
+  // A later range request must also have shed A's context and filter.
+  nav->fetchItemsRange(0, 1);
+  QCOMPARE(ranges.size(), 1);
+  QCOMPARE(ranges.first().at(0).value<CollectionContext>().currentIndex, 1);
+  QVERIFY(ranges.first().at(4).toString().isEmpty());
+
+  QVERIFY(nav->showCollectionItems(0));
+  QCOMPARE(requests.size(), 2);
+  const int freshToken = requests.last().at(3).toInt();
+  QVERIFY(freshToken != staleToken);
+  QTRY_VERIFY_WITH_TIMEOUT(receivedCount(freshToken, 1), 10000);
+  QTRY_COMPARE_WITH_TIMEOUT(scroll->getFilePaths(), QStringList{path}, 10000);
+  QCOMPARE(win->m_currentCollectionIndex, 0);
+  QCOMPARE(scroll->getTotalItems(), 1);
+  QCOMPARE(scroll->getSubcollectionCount(), 0);
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Root/Home view routing
 // ─────────────────────────────────────────────────────────────────────────────

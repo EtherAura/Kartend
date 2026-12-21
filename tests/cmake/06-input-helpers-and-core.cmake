@@ -267,8 +267,11 @@ if (TARGET kartend_core)
   add_test(NAME NavigationRangeOwnership
            COMMAND test_integration TestNavigationManager
                    testUnsolicitedRangeBeforeRebuild testRangeOwnership)
+  add_test(NAME NavigationFolderOnlyStaleCount
+           COMMAND test_integration TestNavigationManager testFolderOnlyStaleCount)
   set_tests_properties(SearchClearOverlay SearchModeRescan NavigationHomeSearch
-                       NavigationRangeOwnership PROPERTIES TIMEOUT 900)
+                       NavigationRangeOwnership NavigationFolderOnlyStaleCount
+                       PROPERTIES TIMEOUT 900)
 endif()
 
 # MouseHelpers tests (pure helpers extracted)

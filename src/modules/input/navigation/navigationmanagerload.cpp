@@ -102,6 +102,11 @@ auto NavigationManager::loadCollectionData(int collectionIndex) -> void {
       // Items are fetched on-demand via fetchItemsRange as user scrolls
       requestItemCountForContext(context, QString());
     } else {
+      // Folder tiles render without a new count, so retire the previous
+      // collection's request and replace its range query context here.
+      invalidatePendingItemCount();
+      m_hasItemsQueryContext = true;
+      m_itemsQueryContext = context;
       QStringList emptyFilePaths;
       QHash<QString, QString> emptyFileNames;
       onItemsLoaded(emptyFilePaths, emptyFileNames);
