@@ -182,7 +182,11 @@ void NavigationManager::onItemCountLoaded(int count, int requestToken) {
   }
 
   const int idx = (*m_currentCollectionIndex);
-  if (idx < 0 || idx >= (*m_collections).size()) {
+  // Only Home's all-collections query can supply media without a host.
+  const bool homeSearch = idx == -1 && m_hasItemsQueryContext &&
+                          m_itemsQueryContext.currentIndex == -1 &&
+                          m_itemsQueryContext.queryIncludeAllCollections;
+  if (!homeSearch && !NavigationHelpers::isValidCollectionIndex(idx, *m_collections)) {
     return;
   }
 
@@ -293,6 +297,10 @@ void NavigationManager::onItemCountLoaded(int count, int requestToken) {
     qCDebug(lcSearchDiag) << "onItemCountLoaded: totalItems==0, calling handleEmptyContent";
     // Hide search loading overlay even when no results
     if (scrollMgr()) {
+      if (homeSearch) {
+        // Replace the Home tiles or previous matches with an empty grid.
+        scrollMgr()->setupVirtualScrolling(0, context);
+      }
       scrollMgr()->hideSearchLoadingOverlay();
     }
     handleEmptyContent();
@@ -300,7 +308,7 @@ void NavigationManager::onItemCountLoaded(int count, int requestToken) {
   }
 
   // Update loading overlay to show item count found
-  if (m_loadingOverlay && m_loadingOverlay->isActive()) {
+  if (!homeSearch && m_loadingOverlay && m_loadingOverlay->isActive()) {
     const QString &collectionName = (*m_collections)[idx].name;
     m_loadingOverlay->setMessage(
         QString("Loading %1 (%2 items)...").arg(collectionName).arg(totalItems));

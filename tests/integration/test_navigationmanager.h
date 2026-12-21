@@ -33,6 +33,10 @@ private slots:
   void testLoadRootViewEntersRootState();
   void testLoadRootViewHonorsCustomHomeLabel();
   void testLoadRootViewWithNoCollectionsShowsEmptyState();
+  void testHomeSearch_data();
+  void testHomeSearch();
+  void testInvalidSearchContext_data();
+  void testInvalidSearchContext();
   void testGoBackIsNoOpInRootView();
   void testGoBackEscapesToHomeViewForRootCollection();
   void testGoBackPopsNavigationStack();

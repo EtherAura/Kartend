@@ -332,6 +332,10 @@ void NavigationManager::invalidatePendingItemCount() {
   // and clear the filter so nothing can re-derive search state from it.
   ++m_itemCountRequestToken;
   m_itemsQueryFilter.clear();
+  // Restoring Home tiles doesn't load another count to dismiss "No matches".
+  if (m_inRootView && m_itemsQueryContext.queryIncludeAllCollections && m_loadingLabel) {
+    m_loadingLabel->hide();
+  }
   qCDebug(lcSearchDiag) << "invalidatePendingItemCount: newToken=" << m_itemCountRequestToken;
 }
 
@@ -626,7 +630,10 @@ void NavigationManager::onItemsRangeLoaded(int offset, const QStringList &filePa
 
 void NavigationManager::fetchItemsRange(int offset, int limit) {
   const int idx = (*m_currentCollectionIndex);
-  if (idx < 0 || idx >= (*m_collections).size()) {
+  const bool homeSearch = idx == -1 && m_hasItemsQueryContext &&
+                          m_itemsQueryContext.currentIndex == -1 &&
+                          m_itemsQueryContext.queryIncludeAllCollections;
+  if (!homeSearch && !NavigationHelpers::isValidCollectionIndex(idx, *m_collections)) {
     return;
   }
 

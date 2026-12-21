@@ -7,6 +7,7 @@
 #include "collection/collectioncontext.h"
 #include "collection/hierarchyhelpers.h"
 #include "collection/typehelpers.h"
+#include "databasemanager.h"
 #include "detailspane.h"
 #include "detailspanemanager.h"
 #include "emptystatewidget.h"
@@ -15,8 +16,9 @@
 #include "interactionmanager.h"
 #include "isettingsmanager.h"
 #include "launcherimportservice.h"
+#include "loadingoverlay.h"
 #include "mainwindow.h"
-// The startup tests that wait for a count reply use the real on-disk SQLite fixture.
+// Tests that wait for database replies use the real on-disk SQLite fixture.
 #include "mainwindowfixture.h"
 // Kartend-xrj9r: the rest of this suite asserts only on in-memory coordinator
 // state (never on persisted rows/INI), so it runs against the mocked fixture —
@@ -25,6 +27,8 @@
 #include "navigationmanager.h"
 #include "navigationstackmanager.h"
 #include "scrollmanager.h"
+#include "searchloadingoverlay.h"
+#include "searchmanager.h"
 #include "selectionmanager.h"
 #include "sessionmanager.h"
 #include "settingsmanager.h"
@@ -39,6 +43,7 @@
 #include <QFileInfo>
 #include <QHash>
 #include <QLabel>
+#include <QLineEdit>
 #include <QList>
 #include <QObject>
 #include <QPointer>
@@ -64,6 +69,24 @@ CollectionConfig makeCollectionStub(const QString &name, int parentIndex = -1) {
   // descendants), which is exactly the unwind-on-failure path we want to
   // exercise.
   return cfg;
+}
+
+CollectionConfig searchCollection(const QString &name, const QTemporaryDir &media) {
+  auto cfg = makeCollectionStub(name);
+  cfg.type = QStringLiteral("video");
+  cfg.mediaDirectory = media.path();
+  cfg.extensions = {QStringLiteral("mp4")};
+  // Use the directory signature to avoid repeat scans on subsecond mtimes.
+  cfg.folderBrowsing.includeContentSubfolders = true;
+  return cfg;
+}
+
+void seedSearchCollections(const QList<CollectionConfig> &collections) {
+  ApplicationContext ctx;
+  SettingsManager settings(&ctx);
+  if (settings.saveCollections(collections).isError()) {
+    qFatal("Failed to seed search collections");
+  }
 }
 
 } // namespace
@@ -306,6 +329,185 @@ void TestNavigationManager::testLoadRootViewWithNoCollectionsShowsEmptyState() {
     }
   }
   QVERIFY2(found, "EmptyStateWidget should carry the 'No collections yet' message");
+}
+
+void TestNavigationManager::testHomeSearch_data() {
+  QTest::addColumn<QString>("query");
+  QTest::addColumn<bool>("matches");
+  QTest::newRow("across-collections") << QStringLiteral("Orbit") << true;
+  QTest::newRow("no-matches") << QStringLiteral("Zircon") << false;
+}
+
+void TestNavigationManager::testHomeSearch() {
+  QFETCH(QString, query);
+  QFETCH(bool, matches);
+  QTemporaryDir first;
+  QTemporaryDir second;
+  QVERIFY(first.isValid() && second.isValid());
+  const QStringList firstPaths{first.filePath(QStringLiteral("Jade.mp4")),
+                               first.filePath(QStringLiteral("Orbit Alpha.mp4"))};
+  const QStringList secondPaths{second.filePath(QStringLiteral("Orbit Beta.mp4")),
+                                second.filePath(QStringLiteral("Pearl.mp4")),
+                                second.filePath(QStringLiteral("Quartz.mp4"))};
+  for (const auto &path : firstPaths + secondPaths) {
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    QCOMPARE(file.write("clip"), 4);
+  }
+  KartendTest::MainWindowFixture fixture([&] {
+    seedSearchCollections({searchCollection(QStringLiteral("A"), first),
+                           searchCollection(QStringLiteral("B"), second)});
+  });
+  auto *win = fixture.window();
+  auto *app = win->getApplicationManager();
+  auto *db = qobject_cast<DatabaseManager *>(app->getDatabaseManager());
+  auto *nav = app->getNavigationManager();
+  auto *scroll = app->getScrollManager();
+  auto *search = app->getInteractionManager()->searchManager();
+  auto *bar = win->findChild<QLineEdit *>(QStringLiteral("searchBar"));
+  auto *overlay = scroll->findChild<SearchLoadingOverlay *>();
+  QVERIFY(db && nav && search && bar && overlay && win->m_loadingOverlay && win->m_loadingLabel);
+
+  // Filtered queries don't trigger scans. Wait for both collections' real
+  // ranges before switching to Home so neither scan can race the search.
+  win->show();
+  QTRY_COMPARE_WITH_TIMEOUT(scroll->getFilePaths(), firstPaths, 30000);
+  QVERIFY(nav->showCollectionItems(1));
+  QTRY_COMPARE_WITH_TIMEOUT(scroll->getFilePaths(), secondPaths, 30000);
+  nav->loadRootView();
+  // Home also includes the built-in Favorites playlist.
+  const auto homeTiles = [scroll] {
+    QList<int> indices;
+    for (int i = 0; i < scroll->getSubcollectionCount(); ++i) {
+      indices.append(scroll->subcollectionIndexFromActual(i));
+    }
+    return indices;
+  };
+  const auto originalTiles = homeTiles();
+  QVERIFY(originalTiles.contains(0) && originalTiles.contains(1));
+  QCOMPARE(search->currentMode(), SearchMode::AllCollections);
+
+  QSignalSpy requests(db, &DatabaseManager::requestFetchItemCount);
+  QSignalSpy counts(db, &DatabaseManager::itemCountLoadedWithToken);
+  QSignalSpy rangeRequests(db, &DatabaseManager::requestFetchItemsRange);
+  QSignalSpy ranges(db, &DatabaseManager::itemsRangeLoaded);
+  QVERIFY(rangeRequests.isValid() && ranges.isValid());
+  const QStringList expected = matches ? QStringList{firstPaths[1], secondPaths[0]} : QStringList{};
+  // Exercise completion with the general loading overlay active as well.
+  win->m_loadingOverlay->show();
+  QVERIFY(win->m_loadingOverlay->isActive());
+  bar->setText(query);
+  QTRY_COMPARE_WITH_TIMEOUT(requests.size(), 1, 10000);
+  const auto context = requests.first().at(0).value<CollectionContext>();
+  QVERIFY(context.isRootView && context.queryIncludeAllCollections);
+  QCOMPARE(context.currentIndex, -1);
+  QCOMPARE(requests.first().at(2).toString(), query);
+  const int token = requests.first().at(3).toInt();
+  const auto isSearchCount = [&](const auto &reply) {
+    return reply.at(1).toInt() == token && reply.at(0).toInt() == expected.size();
+  };
+  QTRY_VERIFY_WITH_TIMEOUT(std::ranges::any_of(counts, isSearchCount), 10000);
+  QCOMPARE(scroll->getTotalItems(), expected.size());
+  QCOMPARE(scroll->getSubcollectionCount(), 0);
+  QCOMPARE(scroll->getVirtualFolderCount(), 0);
+  if (matches) {
+    QVERIFY(win->m_loadingLabel->isHidden());
+    const auto hasRange = [&](int offset, const QStringList &paths) {
+      return std::ranges::any_of(ranges, [&](const auto &reply) {
+        return reply.at(6).toInt() == -1 && reply.at(0).toInt() == offset &&
+               reply.at(1).toStringList() == paths;
+      });
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(hasRange(0, expected), 10000);
+    QCOMPARE(scroll->getFilePaths(), expected);
+    // A later page must use the same cross-collection filter.
+    nav->fetchItemsRange(1, 1);
+    QTRY_VERIFY_WITH_TIMEOUT(hasRange(1, expected.mid(1, 1)), 10000);
+  } else {
+    QVERIFY(!win->m_loadingLabel->isHidden());
+    const auto labels = win->m_loadingLabel->findChildren<QLabel *>();
+    QVERIFY(std::ranges::any_of(labels, [&](const auto *label) {
+      return label->isVisible() && label->text().contains(query);
+    }));
+    QVERIFY(rangeRequests.isEmpty());
+    QVERIFY(ranges.isEmpty());
+  }
+  QCOMPARE(scroll->getFilePaths(), expected);
+  // The search overlay stays visible until its fade-out finishes.
+  QTRY_VERIFY_WITH_TIMEOUT(!overlay->isVisible(), 2000);
+  QVERIFY(!win->m_loadingOverlay->isActive());
+  QVERIFY(search->isSearchActive());
+  QCOMPARE(bar->text(), query);
+  QCOMPARE(win->m_currentCollectionIndex, -1);
+  QVERIFY(nav->isInRootView());
+
+  bar->clear();
+  QVERIFY(!search->isSearchActive());
+  QVERIFY(nav->isInRootView());
+  QCOMPARE(win->m_currentCollectionIndex, -1);
+  QVERIFY(win->m_loadingLabel->isHidden());
+  QCOMPARE(scroll->getTotalItems(), originalTiles.size());
+  QCOMPARE(homeTiles(), originalTiles);
+  QVERIFY(scroll->getFilePaths().isEmpty());
+  // The restored root context has index -1 but no all-collections query.
+  rangeRequests.clear();
+  nav->fetchItemsRange(0, 1);
+  QVERIFY(rangeRequests.isEmpty());
+}
+
+void TestNavigationManager::testInvalidSearchContext_data() {
+  QTest::addColumn<int>("invalidIndex");
+  QTest::addColumn<bool>("allCollections");
+  QTest::newRow("no-host-for-collection-query") << -1 << false;
+  QTest::newRow("all-collections-lost-host") << -1 << true;
+  QTest::newRow("below-home") << -2 << true;
+  QTest::newRow("past-last-collection") << 99 << true;
+}
+
+void TestNavigationManager::testInvalidSearchContext() {
+  QFETCH(int, invalidIndex);
+  QFETCH(bool, allCollections);
+  QTemporaryDir media;
+  QVERIFY(media.isValid());
+  const QString path = media.filePath(QStringLiteral("Orbit.mp4"));
+  QFile file(path);
+  QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+  QCOMPARE(file.write("clip"), 4);
+  file.close();
+  KartendTest::MainWindowFixture fixture(
+      [&] { seedSearchCollections({searchCollection(QStringLiteral("Clips"), media)}); });
+  auto *win = fixture.window();
+  auto *app = win->getApplicationManager();
+  auto *db = qobject_cast<DatabaseManager *>(app->getDatabaseManager());
+  auto *nav = app->getNavigationManager();
+  auto *scroll = app->getScrollManager();
+  QVERIFY(db && nav && scroll);
+  QTRY_COMPARE_WITH_TIMEOUT(scroll->filePathForVisualIndex(0), path, 30000);
+
+  QSignalSpy requests(db, &DatabaseManager::requestFetchItemCount);
+  QSignalSpy counts(db, &DatabaseManager::itemCountLoadedWithToken);
+  if (invalidIndex != -1) {
+    nav->loadRootView();
+  }
+  if (allCollections) {
+    nav->filterItemsAllCollections(QStringLiteral("Orbit"));
+  } else {
+    nav->filterItems(QStringLiteral("Orbit"));
+  }
+  QCOMPARE(requests.size(), 1);
+  const int token = requests.first().at(3).toInt();
+  // Lose the valid index before the worker reply can reach the GUI thread.
+  QSignalSpy rebuilds(scroll, &ScrollManager::virtualScrollSetupComplete);
+  QSignalSpy ranges(db, &DatabaseManager::requestFetchItemsRange);
+  QVERIFY(rebuilds.isValid() && ranges.isValid());
+  win->m_currentCollectionIndex = invalidIndex;
+  nav->fetchItemsRange(0, 1);
+  const auto isSearchCount = [token](const auto &reply) {
+    return reply.at(1).toInt() == token && reply.at(0).toInt() == 1;
+  };
+  QTRY_VERIFY_WITH_TIMEOUT(std::ranges::any_of(counts, isSearchCount), 10000);
+  QVERIFY(rebuilds.isEmpty());
+  QVERIFY(ranges.isEmpty());
 }
 
 void TestNavigationManager::testGoBackIsNoOpInRootView() {
