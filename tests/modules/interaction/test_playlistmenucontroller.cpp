@@ -4,16 +4,23 @@
 // and the JSON/M3U import/export flows. The controller issues no SQL of its
 // own; it orchestrates IPlaylistManager + the owner-supplied dialog runners,
 // so it is exercised against a capturing IPlaylistManager double plus stubbed
-// DialogRunners (the established pattern, cf. test_itemmetadataactioncontroller
-// — no modal ever opens headlessly).
+// DialogRunners. The overwrite tests also drive the real message box offscreen.
 
 #include <functional>
 #include <optional>
 
+#include <QApplication>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QList>
+#include <QMessageBox>
+#include <QPushButton>
 #include <QString>
 #include <QStringList>
+#include <QTemporaryDir>
 #include <QTest>
+#include <QTimer>
 
 #include "applicationcontext.h"
 #include "collection/collectionconfig.h"
@@ -23,6 +30,8 @@
 #include "smartfilter.h"
 
 namespace {
+
+enum class Destination { Missing, File, Directory, Symlink, DanglingSymlink };
 
 /// Capturing IPlaylistManager double: every mutation records its arguments;
 /// return values are caller-configurable so both the success and error paths
@@ -215,6 +224,7 @@ struct Harness {
     setup.dialogs.warn = [this](const QString &title, const QString &) { warnings << title; };
     setup.dialogs.info = [this](const QString &title, const QString &) { infos << title; };
     setup.dialogs.confirm = [](const QString &, const QString &) { return true; };
+    setup.dialogs.confirmOverwrite = [](const QString &) { return true; };
     setup.dialogs.getText = [](const QString &, const QString &,
                                const QString &) -> std::optional<QString> { return std::nullopt; };
     setup.dialogs.getOpenFileName = [](const QString &, const QString &, const QString &) {
@@ -238,6 +248,9 @@ struct Harness {
 
 class TestPlaylistMenuController : public QObject {
   Q_OBJECT
+public:
+  static void initMain() { qputenv("QT_QPA_PLATFORM", "offscreen"); }
+
 private slots:
   // addItemToNewPlaylist
   void newPlaylistCancelledCreatesNothing();
@@ -262,6 +275,8 @@ private slots:
   void exportCancelledExportsNothing();
   void exportAppendsMissingJsonExtension();
   void exportKeepsExistingExtensionCaseInsensitive();
+  void exportOverwriteConfirmation_data();
+  void exportOverwriteConfirmation();
   void exportM3uShowsLossyInteropNote();
   void exportFailureWarns();
 
@@ -422,6 +437,148 @@ void TestPlaylistMenuController::exportKeepsExistingExtensionCaseInsensitive() {
   h.controller.exportPlaylistToFile(QStringLiteral("pl-1"), QStringLiteral("Mix"), /*asJson=*/true);
   QCOMPARE(h.playlists.exportedJsonPaths,
            QStringList{QStringLiteral("/tmp/kart_pl_export/mix.JSON")});
+}
+
+void TestPlaylistMenuController::exportOverwriteConfirmation_data() {
+  QTest::addColumn<bool>("asJson");
+  QTest::addColumn<QString>("chosenName");
+  QTest::addColumn<QString>("finalName");
+  QTest::addColumn<Destination>("destination");
+  QTest::addColumn<QMessageBox::StandardButton>("answer"); // NoButton means no prompt expected.
+  QTest::addColumn<bool>("useFallback");
+
+  for (bool json : {true, false}) {
+    const QString ext = json ? QStringLiteral(".json") : QStringLiteral(".m3u");
+    const QString mixed = json ? QStringLiteral("mix.JsOn") : QStringLiteral("mix.m3U");
+    const auto add = [json](const char *name, const QString &chosen, const QString &finalName,
+                            Destination destination, QMessageBox::StandardButton answer,
+                            bool useFallback = false) {
+      QTest::addRow("%s-%s", json ? "json" : "m3u", name)
+          << json << chosen << finalName << destination << answer << useFallback;
+    };
+    const QString mix = QStringLiteral("mix");
+    add("decline", mix, mix + ext, Destination::File, QMessageBox::No);
+    add("accept", mix, mix + ext, Destination::File, QMessageBox::Yes);
+    add("new", mix, mix + ext, Destination::Missing, QMessageBox::NoButton);
+    add("mixed-case", mixed, mixed, Destination::File, QMessageBox::NoButton);
+    const QString longer = mix + ext + QStringLiteral(".bak");
+    add("longer", longer, longer + ext, Destination::File, QMessageBox::No);
+    add("directory", mix, mix + ext, Destination::Directory, QMessageBox::No);
+#ifdef Q_OS_UNIX
+    add("symlink", mix, mix + ext, Destination::Symlink, QMessageBox::No);
+    add("dangling-symlink", mix, mix + ext, Destination::DanglingSymlink, QMessageBox::No);
+    const QString newline = QStringLiteral("my\nmix");
+    add("newline", newline, newline + ext, Destination::File, QMessageBox::No);
+    const QString markup = QStringLiteral("mix<b>");
+    add("markup-decline", markup, markup + ext, Destination::File, QMessageBox::No);
+    add("markup-accept", markup, markup + ext, Destination::File, QMessageBox::Yes);
+    add("markup-fallback", markup, markup + ext, Destination::File, QMessageBox::No, true);
+#endif
+  }
+}
+
+void TestPlaylistMenuController::exportOverwriteConfirmation() {
+  QFETCH(bool, asJson);
+  QFETCH(QString, chosenName);
+  QFETCH(QString, finalName);
+  QFETCH(Destination, destination);
+  QFETCH(QMessageBox::StandardButton, answer);
+  QFETCH(bool, useFallback);
+
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString chosen = dir.filePath(chosenName);
+  const QString path = dir.filePath(finalName);
+  const QString target = dir.filePath(QStringLiteral("target"));
+  const QByteArray original = QByteArrayLiteral("original playlist\n");
+  QFile file(destination == Destination::File ? path : target);
+  if (destination == Destination::File || destination == Destination::Symlink) {
+    QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    QCOMPARE(file.write(original), original.size());
+    file.close();
+  }
+  if (destination == Destination::Symlink || destination == Destination::DanglingSymlink) {
+    QVERIFY(QFile::link(target, path));
+    QVERIFY(QFileInfo(path).isSymLink());
+  } else if (destination == Destination::Directory) {
+    QVERIFY(QDir().mkdir(path));
+  }
+  if (chosen != path) {
+    QVERIFY(!QFileInfo::exists(chosen));
+  }
+
+  Harness h;
+  h.m_setup.dialogs.getSaveFileName = [&](const QString &, const QString &, const QString &) {
+    return chosen;
+  };
+  int otherConfirmations = 0;
+  h.m_setup.dialogs.confirm = [&](const QString &, const QString &) {
+    ++otherConfirmations;
+    return false;
+  };
+  QStringList promptedPaths;
+  if (useFallback) {
+    h.m_setup.dialogs.confirmOverwrite = {};
+  } else {
+    h.m_setup.dialogs.confirmOverwrite = [&](const QString &destinationPath) {
+      promptedPaths << destinationPath;
+      return PlaylistMenuController::confirmFileOverwrite(nullptr, destinationPath);
+    };
+  }
+  h.rewire();
+
+  // Inspect the actual box inside exec() and answer it even if an assertion will fail.
+  QTimer responder;
+  QStringList messages;
+  Qt::TextFormat format = Qt::AutoText;
+  QMessageBox::StandardButtons buttons;
+  QMessageBox::StandardButton defaultButton = QMessageBox::NoButton;
+  connect(&responder, &QTimer::timeout, this, [&] {
+    auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+    if (!box) {
+      return;
+    }
+    messages << box->text();
+    format = box->textFormat();
+    buttons = box->standardButtons();
+    defaultButton = box->standardButton(box->defaultButton());
+    if (auto *button = box->button(answer)) {
+      button->click();
+    } else {
+      box->reject();
+    }
+  });
+  responder.start(0);
+  h.controller.exportPlaylistToFile(QStringLiteral("pl-1"), QStringLiteral("Mix"), asJson);
+  responder.stop();
+
+  const bool expectPrompt = answer != QMessageBox::NoButton;
+  QCOMPARE(otherConfirmations, 0);
+  QCOMPARE(promptedPaths, expectPrompt && !useFallback ? QStringList{path} : QStringList{});
+  QCOMPARE(messages.size(), expectPrompt ? 1 : 0);
+  if (expectPrompt) {
+    QCOMPARE(format, Qt::PlainText);
+    QVERIFY(messages.first().contains(path));
+    QCOMPARE(buttons, QMessageBox::Yes | QMessageBox::No);
+    QCOMPARE(defaultButton, QMessageBox::No);
+  }
+  const bool exported = answer != QMessageBox::No;
+  QCOMPARE(h.playlists.exportedJsonPaths, exported && asJson ? QStringList{path} : QStringList{});
+  QCOMPARE(h.playlists.exportedM3uPaths, exported && !asJson ? QStringList{path} : QStringList{});
+  QCOMPARE(h.infos.size(), exported ? 1 : 0);
+  QVERIFY(h.warnings.isEmpty());
+  if (!exported) {
+    if (destination == Destination::File || destination == Destination::Symlink) {
+      QVERIFY(file.open(QIODevice::ReadOnly));
+      QCOMPARE(file.readAll(), original);
+    }
+    if (destination == Destination::Symlink || destination == Destination::DanglingSymlink) {
+      QVERIFY(QFileInfo(path).isSymLink());
+      QCOMPARE(QFileInfo::exists(target), destination == Destination::Symlink);
+    } else if (destination == Destination::Directory) {
+      QVERIFY(QFileInfo(path).isDir());
+    }
+  }
 }
 
 void TestPlaylistMenuController::exportM3uShowsLossyInteropNote() {
@@ -605,5 +762,5 @@ void TestPlaylistMenuController::smartEditKeepsNameWhenUnchanged() {
   QVERIFY(h.playlists.renames.isEmpty());
 }
 
-QTEST_GUILESS_MAIN(TestPlaylistMenuController)
+QTEST_MAIN(TestPlaylistMenuController)
 #include "test_playlistmenucontroller.moc"

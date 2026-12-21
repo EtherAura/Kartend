@@ -8596,7 +8596,17 @@ The app will still load, but please fix these — collections that share an iden
         <translation>Delete the playlist &quot;%1&quot;? Its items will not be removed from their source collections.</translation>
     </message>
     <message>
-        <location line="+26"/>
+        <location line="+14"/>
+        <source>Replace File</source>
+        <translation>Replace File</translation>
+    </message>
+    <message>
+        <location line="+4"/>
+        <source>&quot;%1&quot; already exists. Do you want to replace it?</source>
+        <translation>&quot;%1&quot; already exists. Do you want to replace it?</translation>
+    </message>
+    <message>
+        <location line="+18"/>
         <source>Kartend Playlist (*.json)</source>
         <translation>Kartend Playlist (*.json)</translation>
     </message>
@@ -8611,7 +8621,7 @@ The app will still load, but please fix these — collections that share an iden
         <translation>Export Playlist</translation>
     </message>
     <message>
-        <location line="+15"/>
+        <location line="+26"/>
         <source>Export Failed</source>
         <translation>Export Failed</translation>
     </message>

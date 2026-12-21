@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Playlist export now asks before replacing an existing file when Kartend
+  adds `.json` or `.m3u` to the name you chose.
 - Games from the previous collection no longer appear when you quickly switch
   to a collection that shows only folders.
 - Loading two collections at once no longer causes games from one to appear in the other.
