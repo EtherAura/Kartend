@@ -32,3 +32,19 @@ leak:QPlatformMediaIntegration::instance
 # CacheDiskStorage suppression above. Closed: Kartend-dw0j.
 leak:ScanWorkController
 leak:ScanService::ScanService
+
+# Qt's XDG desktop portal platform theme (platformthemes/libqxdgdesktopportal.so,
+# loaded for QT_QPA_PLATFORMTHEME=xdgdesktopportal, the AppImage's default)
+# starts an async org.freedesktop.portal.Settings call in its constructor with
+# a parentless QDBusPendingCallWatcher that only its own finished() lambda
+# deletes (deleteLater). A process that exits before its event loop runs
+# (kartend --help: QCommandLineParser::showHelp() calls exit()) never deletes
+# it, so the watcher, its QObjectPrivate, the connection and the slot object
+# are reported as an unreachable cycle of indirect leaks (456 bytes). The
+# plugin makes every allocation inside QApplication's constructor; no Kartend
+# code holds them. Suppressing the plugin's own frames also releases the Qt
+# internals reachable from them. Seen on Gentoo with Qt 6.12.1 and GCC 16
+# libasan (AppImageLauncherProcess --help test); CI's Ubuntu Qt 6.4.2 has no
+# portal plugin installed. Re-evaluate when CI's Qt ships the portal theme or
+# a Qt release parents or deletes that watcher. Kartend-c621y.
+leak:libqxdgdesktopportal.so
