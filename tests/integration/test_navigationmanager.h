@@ -29,6 +29,8 @@ private slots:
   void testUnsolicitedRangeBeforeRebuild();
   void testRangeOwnership_data();
   void testRangeOwnership();
+  void testFolderOnlyStaleCount_data();
+  void testFolderOnlyStaleCount();
 
   // Root/Home view routing (Kartend-ood0m): loadRootView's synchronous state
   // transition and goBackToCollections' three dispatch branches (root-view

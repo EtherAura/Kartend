@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Games from the previous collection no longer appear when you quickly switch
+  to a collection that shows only folders.
 - Loading two collections at once no longer causes games from one to appear in the other.
 - Searching from Home now shows matching games across all collections.
 - If Kartend can't read every playlist item, JSON and M3U exports now report
