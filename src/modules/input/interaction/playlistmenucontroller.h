@@ -15,6 +15,7 @@
 
 class IPlaylistManager;
 class INavigationManager;
+class QWidget;
 struct CollectionConfig;
 
 // ── Smart-playlist dialog plumbing (moved here with the playlist actions,
@@ -59,7 +60,7 @@ struct PlaylistMenuControllerSetup {
   SmartPlaylistDialogRunner runSmartPlaylistDialog;
 
   /// Kartend-sqoq0: generic stock-modal runners for the name prompts,
-  /// delete confirmation, import/export pickers, and result message boxes.
+  /// delete and overwrite confirmations, import/export pickers, and result message boxes.
   /// Null runners fall back to direct Qt dialog construction parented on
   /// QApplication::activeWindow() (the pre-runner behavior).
   DialogRunners dialogs;
@@ -102,6 +103,9 @@ public:
   /// Export/import. JSON is the lossless Kartend format; M3U is interop.
   void exportPlaylistToFile(const QString &playlistId, const QString &currentName, bool asJson);
   void importPlaylistFromFile();
+
+  /// Shared by the main-window runner and the unwired export fallback.
+  [[nodiscard]] static bool confirmFileOverwrite(QWidget *parent, const QString &path);
 
 private:
   // ctx is the single source of truth for sibling managers (same rule as

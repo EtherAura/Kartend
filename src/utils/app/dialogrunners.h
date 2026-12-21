@@ -28,6 +28,9 @@ struct DialogRunners {
   /// Yes/No confirmation, No as the default button. Returns true on Yes.
   std::function<bool(const QString &title, const QString &text)> confirm;
 
+  /// Confirm replacement of a file, showing its path literally. Defaults to No.
+  std::function<bool(const QString &path)> confirmOverwrite;
+
   /// Warning message box (single OK button).
   std::function<void(const QString &title, const QString &text)> warn;
 

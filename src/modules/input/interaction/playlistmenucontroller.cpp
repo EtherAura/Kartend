@@ -237,6 +237,16 @@ void PlaylistMenuController::deletePlaylistConfirm(const QString &playlistId,
   }
 }
 
+bool PlaylistMenuController::confirmFileOverwrite(QWidget *parent, const QString &path) {
+  QMessageBox box(QMessageBox::Question, tr("Replace File"), QString(),
+                  QMessageBox::Yes | QMessageBox::No, parent);
+  // A filename can contain markup such as <b>. Show the exact path being replaced.
+  box.setTextFormat(Qt::PlainText);
+  box.setText(tr("\"%1\" already exists. Do you want to replace it?").arg(path));
+  box.setDefaultButton(QMessageBox::No);
+  return box.exec() == QMessageBox::Yes;
+}
+
 void PlaylistMenuController::exportPlaylistToFile(const QString &playlistId,
                                                   const QString &currentName, bool asJson) {
   if (!playlistMgr() || playlistId.isEmpty()) {
@@ -263,6 +273,17 @@ void PlaylistMenuController::exportPlaylistToFile(const QString &playlistId,
   QString outPath = chosen;
   if (!outPath.endsWith(defaultExt, Qt::CaseInsensitive)) {
     outPath += defaultExt;
+    // The save dialog checked only the name the user picked. A dangling
+    // symlink also occupies the new path even though exists() returns false.
+    const QFileInfo destination(outPath);
+    if (destination.exists() || destination.isSymLink()) {
+      const bool replace = m_dialogs.confirmOverwrite
+                               ? m_dialogs.confirmOverwrite(outPath)
+                               : confirmFileOverwrite(QApplication::activeWindow(), outPath);
+      if (!replace) {
+        return;
+      }
+    }
   }
 
   auto result = asJson ? playlistMgr()->exportToJson(playlistId, outPath)

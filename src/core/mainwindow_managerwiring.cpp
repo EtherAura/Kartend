@@ -36,6 +36,7 @@
 #include "navigationmanager.h"
 #include "nowplayingoverlay.h"
 #include "playlistmanager.h"
+#include "playlistmenucontroller.h"
 #include "smartfilter.h"
 #include "toolbarcontroller.h"
 #include "ui_mainwindow.h"
@@ -61,6 +62,9 @@ DialogRunners MainWindow::makeDialogRunners() {
   r.confirm = [this](const QString &title, const QString &text) {
     return QMessageBox::question(this, title, text, QMessageBox::Yes | QMessageBox::No,
                                  QMessageBox::No) == QMessageBox::Yes;
+  };
+  r.confirmOverwrite = [this](const QString &path) {
+    return PlaylistMenuController::confirmFileOverwrite(this, path);
   };
   r.warn = [this](const QString &title, const QString &text) {
     QMessageBox::warning(this, title, text);
