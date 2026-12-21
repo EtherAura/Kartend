@@ -7,8 +7,8 @@ name: Coverage
 on:
   # paths-ignore (Kartend-q9gmq): coverage can't change from a docs-only diff;
   # skip it for pure markdown/doc changes (GitHub runs anyway if any non-doc
-  # file is also touched). `main` has no required checks, so a skipped run
-  # can't block a merge.
+  # file is also touched). The PR selector reports the required coverage
+  # check for a documentation-only diff.
   push:
     branches: [ main, develop ]
     paths-ignore: [ '**.md', 'docs/**', 'LICENSE', '.gitignore' ]

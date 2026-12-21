@@ -65,7 +65,11 @@ does not excuse the same failure on a pull request.
 The PR files job compares both event commits. Only changes confined to
 Markdown, `docs/`, `LICENSE` and `.gitignore` can use the documentation
 workflow for the build and coverage checks. A mixed change runs the real
-suite. When changing CI jobs, update `DOC_CHECKS` in
+suite. The `branch-lint` check covers the pushed commit and has a separate
+name from the PR's `script-lint` check. For forks and `develop`, the PR
+workflow runs the same branch lint on the source commit.
+
+When changing CI jobs, update `DOC_CHECKS` in
 `.scripts/check-required-checks-consistency.py` and the required checks
 on `main` together.
 

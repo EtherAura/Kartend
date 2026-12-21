@@ -53,9 +53,9 @@ class TestPrChecks(unittest.TestCase):
     def setUpClass(cls):
         cls.policy = runpy.run_path(str(SCRIPTS / "check-required-checks-consistency.py"))
 
-    def select(self, diff):
+    def select(self, diff, repo="org/example", ref="feature"):
         with mock.patch("subprocess.check_output", return_value=diff) as git:
-            checks = self.policy["pr_matrix"]("1" * 40, "2" * 40)
+            checks = self.policy["pr_matrix"]("1" * 40, "2" * 40, repo, ref, "org/example")
         git.assert_called_once_with(
             ["git", "diff", "--no-renames", "--name-only", "-z", "1" * 40 + "..." + "2" * 40, "--"],
             cwd=REPO,
@@ -84,15 +84,31 @@ class TestPrChecks(unittest.TestCase):
             with self.subTest(diff=diff[:32]):
                 self.assertEqual(self.select(diff), ["pr-checks"])
 
+    def test_push_and_pull_request_lint_have_distinct_names(self):
+        workflow = (REPO / ".github/workflows/branch-lint.yml").read_text()
+        self.assertIn("branches-ignore: [ main, develop ]", workflow)
+        self.assertIn("jobs:\n  branch-lint:", workflow)
+        self.assertNotIn("branch-lint", self.select(b"README.md\0"))
+        self.assertEqual(self.select(b"file.cpp\0", repo="Org/Example"), ["pr-checks"])
+
+    def test_forks_and_develop_run_real_branch_lint_in_the_pr(self):
+        for repo, ref in (("other/fork", "feature"), ("org/example", "develop")):
+            with self.subTest(repo=repo, ref=ref):
+                self.assertEqual(self.select(b"file.cpp\0", repo, ref), ["pr-checks", "branch-lint"])
+                self.assertCountEqual(self.select(b"README.md\0", repo, ref),
+                                      ["pr-checks", "branch-lint", *self.policy["DOC_CHECKS"]])
+        with self.assertRaises(ValueError):
+            self.select(b"README.md\0", repo="")
+
     def test_unknown_diff_never_grants_exemptions(self):
         for diff in (b"", b"README.md"):
             with self.assertRaises(ValueError):
                 self.select(diff)
         with self.assertRaises(ValueError):
-            self.policy["pr_matrix"]("main", "HEAD")
+            self.policy["pr_matrix"]("main", "HEAD", "org/example", "fix", "org/example")
         with mock.patch("subprocess.check_output", side_effect=subprocess.CalledProcessError(1, "git")):
             with self.assertRaises(subprocess.CalledProcessError):
-                self.policy["pr_matrix"]("a" * 40, "b" * 40)
+                self.policy["pr_matrix"]("a" * 40, "b" * 40, "org/example", "fix", "org/example")
 
 
 class TestCheckTestMapping(unittest.TestCase):

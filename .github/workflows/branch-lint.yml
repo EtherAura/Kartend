@@ -8,9 +8,9 @@ name: Branch Lint
 # build.yml's REQUIRED script-lint job too, so the two can't drift) on every
 # non-main/develop push. Sub-minute, no matrix, no build.
 #
-# Deliberately NO paths-ignore: this is not a required check, so a doc-only
-# push burning ~30s of lint is cheaper than wiring its path list into the
-# required-checks lockstep scheme (check-required-checks-consistency.py).
+# Keep the push result distinct from the required PR script-lint job.
+# Every branch push gets real lint, including docs. For forks and develop,
+# the PR workflow runs this same lint against the head commit instead.
 
 on:
   push:
@@ -25,7 +25,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  script-lint:
+  branch-lint:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
