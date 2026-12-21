@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- itch.io import now finds Flatpak games when a folder, a link to a folder or a broken
+  link occupies the native installation's database path.
 - Playlist export now asks before replacing an existing file when Kartend
   adds `.json` or `.m3u` to the name you chose.
 - Games from the previous collection no longer appear when you quickly switch

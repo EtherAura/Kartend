@@ -4,6 +4,7 @@
 #include <algorithm>
 
 #include <QDir>
+#include <QFile>
 #include <QObject>
 #include <QSqlDatabase>
 #include <QSqlQuery>
@@ -16,6 +17,9 @@ class TestItchLibrary : public QObject {
   Q_OBJECT
 
 private slots:
+  void defaultConfigDir_data();
+  void defaultConfigDir();
+  void emptyHomeHasNoConfigDir();
   void missingDatabaseIsAnError();
   void cavesSchema_data();
   void cavesSchema();
@@ -27,6 +31,16 @@ private slots:
   void coverUrlPrefersTheStill();
 
 private:
+  enum class DatabasePath {
+    Missing,
+    BackupOnly,
+    File,
+    Directory,
+    FileLink,
+    DirectoryLink,
+    DanglingLink
+  };
+
   QTemporaryDir m_dir;
   int m_dbCounter = 0;
 
@@ -94,6 +108,83 @@ private:
     });
   }
 };
+
+void TestItchLibrary::defaultConfigDir_data() {
+  using enum DatabasePath;
+  QTest::addColumn<DatabasePath>("nativePath");
+  QTest::addColumn<DatabasePath>("flatpakPath");
+  QTest::addColumn<QString>("expectedRelativeDir");
+
+  const QString native = QStringLiteral(".config/itch");
+  const QString flatpak = QStringLiteral(".var/app/io.itch.itch/config/itch");
+  QTest::newRow("fallback-native-missing") << Missing << File << flatpak;
+  QTest::newRow("fallback-native-backup-only") << BackupOnly << File << flatpak;
+  QTest::newRow("fallback-native-directory") << Directory << File << flatpak;
+  QTest::newRow("native-regular-file-priority") << File << File << native;
+  QTest::newRow("empty-both-missing") << Missing << Missing << QString();
+  QTest::newRow("empty-both-directories") << Directory << Directory << QString();
+#ifndef Q_OS_WIN
+  QTest::newRow("fallback-native-directory-link") << DirectoryLink << File << flatpak;
+  QTest::newRow("fallback-native-dangling-link") << DanglingLink << File << flatpak;
+  QTest::newRow("native-file-link-priority") << FileLink << File << native;
+  QTest::newRow("fallback-flatpak-file-link") << Missing << FileLink << flatpak;
+  QTest::newRow("empty-flatpak-directory-link") << Directory << DirectoryLink << QString();
+  QTest::newRow("empty-flatpak-dangling-link") << Missing << DanglingLink << QString();
+#endif
+}
+
+void TestItchLibrary::defaultConfigDir() {
+  QFETCH(DatabasePath, nativePath);
+  QFETCH(DatabasePath, flatpakPath);
+  QFETCH(QString, expectedRelativeDir);
+
+  QVERIFY(m_dir.isValid());
+  const QTemporaryDir home(m_dir.filePath(QStringLiteral("itch home XXXXXX")));
+  QVERIFY(home.isValid());
+  const QString fixture = stageDatabase(/*withGames=*/true);
+  QVERIFY(!fixture.isEmpty());
+  const QString fixtureDb = fixture + QStringLiteral("/db/butler.db");
+  const auto stage = [&](const QString &relativeDir, DatabasePath kind) {
+    using enum DatabasePath;
+    const QString dir = home.filePath(relativeDir + QStringLiteral("/db"));
+    const QString database = dir + QStringLiteral("/butler.db");
+    if (!QDir().mkpath(dir)) {
+      return false;
+    }
+    switch (kind) {
+    case Missing:
+      return true;
+    case BackupOnly:
+      return QFile::copy(fixtureDb, database + QStringLiteral(".bak"));
+    case File:
+      return QFile::copy(fixtureDb, database);
+    case Directory:
+      return QDir().mkpath(database);
+    case FileLink:
+      return QFile::link(fixtureDb, database);
+    case DirectoryLink:
+      return QFile::link(fixture, database);
+    case DanglingLink:
+      return QFile::link(home.filePath(QStringLiteral("missing-target")), database);
+    }
+    return false;
+  };
+  QVERIFY(stage(QStringLiteral(".config/itch"), nativePath));
+  QVERIFY(stage(QStringLiteral(".var/app/io.itch.itch/config/itch"), flatpakPath));
+
+  const QString configDir = ItchLibrary::defaultConfigDir(home.path());
+  QCOMPARE(configDir,
+           expectedRelativeDir.isEmpty() ? QString() : home.filePath(expectedRelativeDir));
+  if (!configDir.isEmpty()) {
+    const auto games = ItchLibrary::installedGames(configDir);
+    QVERIFY(!games.isError());
+    QCOMPARE(games.value().size(), 2);
+  }
+}
+
+void TestItchLibrary::emptyHomeHasNoConfigDir() {
+  QVERIFY(ItchLibrary::defaultConfigDir(QString()).isEmpty());
+}
 
 void TestItchLibrary::missingDatabaseIsAnError() {
   const auto result = ItchLibrary::installedGames(m_dir.filePath(QStringLiteral("nowhere")));
