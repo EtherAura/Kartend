@@ -14,10 +14,9 @@ on:
   # build, tests, layering, or test-mapping, so skip the full matrix +
   # ~52-min maintenance job for it. GitHub only skips the workflow when EVERY
   # changed file matches, so a mixed docs+code PR still runs.
-  # Kartend-gy0o4: `script-lint` and `build (Release, gcc)` are REQUIRED
-  # checks on main now — doc-only PRs get same-named instant-green checks
-  # from required-checks-noop.yml (keep its paths list in lockstep with the
-  # paths-ignore lists below).
+  # Every build job is required on main. The documentation workflow
+  # checks the full diff before reporting any exemption. Keep the names in
+  # .scripts/check-required-checks-consistency.py aligned with this matrix.
   push:
     branches: [ main, develop ]
     paths-ignore: [ '**.md', 'docs/**', 'LICENSE', '.gitignore' ]

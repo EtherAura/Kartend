@@ -55,6 +55,20 @@ Thank you for considering contributing to Kartend! This document outlines the pr
 > must get explicit maintainer approval before each `git commit` and
 > `git push`, and must not pass `--no-verify` / `--no-gpg-sign` unless asked.
 
+### Pull request checks
+
+Wait for every applicable check on the latest commit before merging into
+`main`. This includes the whole build matrix, coverage, lint and the
+changelog check. A rebase runs the checks again. A failure on `main`
+does not excuse the same failure on a pull request.
+
+The PR files job compares both event commits. Only changes confined to
+Markdown, `docs/`, `LICENSE` and `.gitignore` can use the documentation
+workflow for the build and coverage checks. A mixed change runs the real
+suite. When changing CI jobs, update `DOC_CHECKS` in
+`.scripts/check-required-checks-consistency.py` and the required checks
+on `main` together.
+
 ### Quarterly lint review
 
 The `.clang-tidy` file disables a number of `modernize-*` / `readability-*` /

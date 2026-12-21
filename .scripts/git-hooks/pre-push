@@ -19,7 +19,7 @@
 #                                     user-facing surfaces (readme,
 #                                     docs/user/, AppStream metadata)
 #   5. check-required-checks-       — build.yml/coverage.yml `paths-ignore`
-#      consistency.py                 and required-checks-noop.yml `paths`
+#      consistency.py                 and the PR check selector DOC_PATHS
 #                                     stay byte-identical (branch-protection)
 #   6. clang-format (if installed)  — .cpp/.h in the push range must match
 #                                     the pinned clang-format (mirrors
