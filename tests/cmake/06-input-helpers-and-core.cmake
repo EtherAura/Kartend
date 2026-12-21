@@ -261,7 +261,10 @@ if (TARGET kartend_core)
            COMMAND test_integration TestSearchManager testClearInFlightSearch)
   add_test(NAME SearchModeRescan
            COMMAND test_integration TestSearchManager testSearchModeRescan)
-  set_tests_properties(SearchClearOverlay SearchModeRescan PROPERTIES TIMEOUT 900)
+  add_test(NAME NavigationHomeSearch
+           COMMAND test_integration TestNavigationManager
+                   testHomeSearch testInvalidSearchContext)
+  set_tests_properties(SearchClearOverlay SearchModeRescan NavigationHomeSearch PROPERTIES TIMEOUT 900)
 endif()
 
 # MouseHelpers tests (pure helpers extracted)
