@@ -26,6 +26,9 @@ private slots:
   void testOnSubcollectionEnteredSkipsPushWhenNoCurrentCollection();
   void testOnMediaLibraryErrorRendersErrorWidget();
   void testOnItemsLoadedShowsAndHidesCollectionEmptyState();
+  void testUnsolicitedRangeBeforeRebuild();
+  void testRangeOwnership_data();
+  void testRangeOwnership();
 
   // Root/Home view routing (Kartend-ood0m): loadRootView's synchronous state
   // transition and goBackToCollections' three dispatch branches (root-view

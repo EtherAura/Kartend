@@ -253,6 +253,126 @@ void TestNavigationManager::testOnItemsLoadedShowsAndHidesCollectionEmptyState()
   QVERIFY(emptyState->isHidden());
 }
 
+void TestNavigationManager::testUnsolicitedRangeBeforeRebuild() {
+  KartendTest::MainWindowFixture fixture;
+  auto *win = fixture.window();
+  auto *app = win->getApplicationManager();
+  auto *scroll = app->getScrollManager();
+  auto *db = app->getDatabaseManager();
+  QVERIFY(scroll && db);
+
+  // Give the reply an in-bounds destination without pumping startup events
+  // or rebuilding the navigation view. Its generation is still zero.
+  CollectionContext context;
+  context.currentIndex = 0;
+  context.config = makeCollectionStub(QStringLiteral("A"));
+  context.filePaths = {QStringLiteral("first.mp4"), QStringLiteral("second.mp4")};
+  win->m_collections = {context.config};
+  win->m_currentCollectionIndex = context.currentIndex;
+  scroll->setupVirtualScrolling(2, context);
+  QCOMPARE(scroll->getFilePaths(), context.filePaths);
+  emit db->itemsRangeLoaded(1, {QStringLiteral("unsolicited.mp4")}, {}, {}, {}, {}, 0);
+  QCOMPARE(scroll->getFilePaths(), context.filePaths);
+}
+
+void TestNavigationManager::testRangeOwnership_data() {
+  QTest::addColumn<bool>("allCollections");
+  QTest::addColumn<QString>("foreignFilter");
+  QTest::newRow("collection-page") << false << QString();
+  QTest::newRow("empty-foreign-page") << false << QStringLiteral("Zircon");
+  QTest::newRow("cross-collection-page") << true << QString();
+}
+
+void TestNavigationManager::testRangeOwnership() {
+  QFETCH(bool, allCollections);
+  QFETCH(QString, foreignFilter);
+  QTemporaryDir first;
+  QTemporaryDir second;
+  QVERIFY(first.isValid() && second.isValid());
+  const QString jade = first.filePath(QStringLiteral("Jade.mp4"));
+  const QString orbit = first.filePath(QStringLiteral("Orbit.mp4"));
+  const QString pearl = second.filePath(QStringLiteral("Pearl.mp4"));
+  for (const auto &path : {jade, orbit, pearl}) {
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    QCOMPARE(file.write("clip"), 4);
+  }
+  KartendTest::MainWindowFixture fixture([&] {
+    seedSearchCollections({searchCollection(QStringLiteral("A"), first),
+                           searchCollection(QStringLiteral("B"), second)});
+  });
+  auto *win = fixture.window();
+  auto *app = win->getApplicationManager();
+  auto *db = qobject_cast<DatabaseManager *>(app->getDatabaseManager());
+  auto *nav = app->getNavigationManager();
+  auto *scroll = app->getScrollManager();
+  QVERIFY(db && nav && scroll);
+
+  // Let both scans finish. A search hosted by B can legitimately return A's Orbit.
+  const QStringList firstPaths{jade, orbit};
+  QTRY_COMPARE_WITH_TIMEOUT(scroll->getFilePaths(), firstPaths, 30000);
+  QVERIFY(nav->showCollectionItems(1));
+  QTRY_COMPARE_WITH_TIMEOUT(scroll->getFilePaths(), QStringList{pearl}, 30000);
+  if (allCollections) {
+    nav->filterItemsAllCollections(QStringLiteral("Orbit"));
+    QTRY_COMPARE_WITH_TIMEOUT(scroll->getFilePaths(), QStringList{orbit}, 10000);
+  }
+  QCOMPARE(win->m_currentCollectionIndex, 1);
+  const QStringList expected{allCollections ? orbit : pearl};
+  const QStringList marker{second.filePath(QStringLiteral("cached.mp4"))};
+  scroll->receiveItemsRange(0, marker, {}, {});
+  QCOMPARE(scroll->getFilePaths(), marker);
+
+  // MainWindow connected navigation first. Snapshot storage after each delivery
+  // so a transient overwrite by A cannot be hidden by B's later reply.
+  struct Reply {
+    int offset;
+    int host;
+    QStringList paths;
+    QHash<QString, int> owners;
+    QStringList stored;
+  };
+  QList<Reply> replies;
+  QObject observer;
+  connect(db, &DatabaseManager::itemsRangeLoaded, &observer,
+          [&](int offset, const QStringList &paths, const QHash<QString, QString> &,
+              const QHash<QString, QString> &, const QHash<QString, QString> &,
+              const QHash<QString, int> &owners, int host) {
+            replies.append(Reply{offset, host, paths, owners, scroll->getFilePaths()});
+          });
+  QSignalSpy requests(db, &DatabaseManager::requestFetchItemsRange);
+  QVERIFY(requests.isValid());
+  CollectionContext a;
+  a.currentIndex = 0;
+  a.config = win->m_collections.at(0);
+  db->fetchItemsRange(a, win->m_collections, 0, 1, foreignFilter);
+  nav->fetchItemsRange(0, 1);
+  QCOMPARE(requests.size(), 2);
+  QVERIFY(replies.isEmpty());
+  QTRY_COMPARE_WITH_TIMEOUT(replies.size(), 2, 10000);
+  QCOMPARE(requests.size(), 2);
+  QCOMPARE(replies.at(0).offset, 0);
+  QCOMPARE(replies.at(0).host, 0);
+  QCOMPARE(replies.at(0).paths, foreignFilter.isEmpty() ? QStringList{jade} : QStringList{});
+  QCOMPARE(replies.at(0).stored, marker);
+  QCOMPARE(replies.at(1).offset, 0);
+  QCOMPARE(replies.at(1).host, 1);
+  QCOMPARE(replies.at(1).paths, expected);
+  QCOMPARE(replies.at(1).owners.value(expected.first(), -1), allCollections ? 0 : 1);
+  QCOMPARE(replies.at(1).stored, expected);
+
+  // Repeat the same query outside navigation. A consumed request must not
+  // allow a second delivery to replace newer storage.
+  scroll->receiveItemsRange(0, marker, {}, {});
+  const auto b = requests.at(1).at(0).value<CollectionContext>();
+  db->fetchItemsRange(b, win->m_collections, 0, 1, requests.at(1).at(4).toString());
+  QTRY_COMPARE_WITH_TIMEOUT(replies.size(), 3, 10000);
+  QCOMPARE(replies.at(2).offset, 0);
+  QCOMPARE(replies.at(2).host, 1);
+  QCOMPARE(replies.at(2).paths, expected);
+  QCOMPARE(replies.at(2).stored, marker);
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Root/Home view routing
 // ─────────────────────────────────────────────────────────────────────────────

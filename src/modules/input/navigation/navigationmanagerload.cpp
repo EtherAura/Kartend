@@ -606,20 +606,22 @@ void NavigationManager::onItemsRangeLoaded(int offset, const QStringList &filePa
                                            const QHash<QString, QString> &fileNames,
                                            const QHash<QString, QString> &fileToArtworkDir,
                                            const QHash<QString, QString> &fileToMediaDir,
-                                           const QHash<QString, int> &fileToCollectionIndex) {
+                                           const QHash<QString, int> &fileToCollectionIndex,
+                                           int requestedCollectionIndex) {
   Q_UNUSED(fileToMediaDir)
   Q_UNUSED(fileToCollectionIndex)
-  const auto expectedGen = m_pendingRangeGenerations.value(offset, 0);
-  if (expectedGen != m_itemsViewGeneration) {
+  const auto pending = m_pendingRangeGenerations.find(offset);
+  if (pending == m_pendingRangeGenerations.end() || pending->generation != m_itemsViewGeneration ||
+      pending->requestedCollectionIndex != requestedCollectionIndex) {
     qCDebug(lcSearchDiag) << QString("onItemsRangeLoaded: DROPPED offset=%1 paths=%2 "
-                                     "expectedGen=%3 currentGen=%4")
+                                     "requestedCollectionIndex=%3 currentGen=%4")
                                  .arg(offset)
                                  .arg(filePaths.size())
-                                 .arg(expectedGen)
+                                 .arg(requestedCollectionIndex)
                                  .arg(m_itemsViewGeneration);
     return;
   }
-  m_pendingRangeGenerations.remove(offset);
+  m_pendingRangeGenerations.erase(pending);
   if (scrollMgr()) {
     qCDebug(lcSearchDiag) << QString("onItemsRangeLoaded: forward offset=%1 paths=%2")
                                  .arg(offset)
@@ -647,7 +649,7 @@ void NavigationManager::fetchItemsRange(int offset, int limit) {
     filter = m_searchBar->text().trimmed();
   }
 
-  m_pendingRangeGenerations.insert(offset, m_itemsViewGeneration);
+  m_pendingRangeGenerations[offset] = {m_itemsViewGeneration, context.currentIndex};
 
   qCDebug(lcSearchDiag) << QString("fetchItemsRange: offset=%1 limit=%2 filter='%3' gen=%4")
                                .arg(offset)
