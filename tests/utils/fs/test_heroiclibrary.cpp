@@ -34,6 +34,7 @@ private slots:
   void blankAndWrongTypeEditsAreIgnored();
   void malformedOverridesStoreHidesNothing();
   void unknownRunnersAreSkippedAndLogged();
+  void heroic3StoreCachesAreNotImported();
 
 private:
   QTemporaryDir m_dir;
@@ -537,6 +538,107 @@ void TestHeroicLibrary::unknownRunnersAreSkippedAndLogged() {
                  }));
   QCOMPARE(HeroicLibrary::launchUri(games.at(4)),
            QStringLiteral("heroic://launch?appName=Shared&runner=gog"));
+}
+
+// Heroic 3.0's real file layout, as the electronStores.ts files of Heroic
+// v3.0.0-beta.1 and v3.0.0-beta.3 write it: the Epic, GOG, Amazon and sideload
+// files keep their 2.22 names and keys, and each new store gets a cache file of
+// its own beside them — steam_library.json ("games", runner "steam") and
+// itchio_library.json ("library", runner "itchio") since beta.1,
+// humble_bundle_library.json ("games", runner "humble-bundle") since beta.3.
+// zoom_library.json ("games", runner "zoom") was already there in 2.22.
+// Kartend reads none of those four, so their games never come in through
+// Heroic, and Kartend's own Steam and itch.io imports stay the only path for
+// those stores (no duplicates).
+void TestHeroicLibrary::heroic3StoreCachesAreNotImported() {
+  struct NewStoreCache {
+    const char *relativePath;
+    const char *arrayKey;
+    const char *appName;
+    const char *title;
+    const char *runner;
+  };
+  const QList<NewStoreCache> newCaches = {
+      {"store_cache/steam_library.json", "games", "620", "Portal 2", "steam"},
+      {"store_cache/itchio_library.json", "library", "77", "An Itch Game", "itchio"},
+      {"store_cache/humble_bundle_library.json", "games", "humble-1", "A Humble Game",
+       "humble-bundle"},
+      {"store_cache/zoom_library.json", "games", "zoom-1", "A Zoom Game", "zoom"},
+  };
+  // Every entry is installed and carries the fields an importable game has,
+  // install_path included, so only the file it sits in keeps it out.
+  const auto installPath = [this](const char *appName) {
+    return m_dir.filePath(QStringLiteral("heroic3-games/") + QLatin1String(appName));
+  };
+  const auto cacheContent = [&installPath](const NewStoreCache &cache) -> QByteArray {
+    return QByteArrayLiteral("{\"") + cache.arrayKey + QByteArrayLiteral("\":[") +
+           game(cache.appName, cache.title, cache.runner, true, installPath(cache.appName)) +
+           QByteArrayLiteral("]}");
+  };
+
+  const QString configDir = newConfigDir();
+  writeFile(configDir + QStringLiteral("/store_cache/legendary_library.json"),
+            QByteArrayLiteral("{\"library\":[") +
+                game("Quail", "Kena", "legendary", true, installPath("Quail")) +
+                QByteArrayLiteral("]}"));
+  writeFile(configDir + QStringLiteral("/store_cache/gog_library.json"),
+            QByteArrayLiteral("{\"games\":[") +
+                game("1207658930", "Beneath a Steel Sky", "gog", true, installPath("1207658930")) +
+                QByteArrayLiteral("]}"));
+  for (const NewStoreCache &cache : newCaches) {
+    writeFile(configDir + QLatin1Char('/') + QLatin1String(cache.relativePath),
+              cacheContent(cache));
+  }
+
+  // Every message logged while the reader runs, at any severity and from any
+  // category, still handed on to QTest's own handler. The new runners are all
+  // unknown, so a reader that opened one of these files would log a skip line
+  // for it (or a warning) even though the game list stayed the same.
+  static QStringList logged;
+  static QtMessageHandler previousHandler = nullptr;
+  logged.clear();
+  previousHandler = qInstallMessageHandler(
+      [](QtMsgType type, const QMessageLogContext &context, const QString &message) {
+        logged.append(QLatin1String(context.category ? context.category : "default") +
+                      QStringLiteral(": ") + message);
+        if (previousHandler) {
+          previousHandler(type, context, message);
+        }
+      });
+  const QList<HeroicLibrary::Game> games = HeroicLibrary::installedGames(configDir);
+  qInstallMessageHandler(previousHandler);
+
+  // Exactly the Epic and the GOG game: no steam, itchio, humble-bundle or zoom
+  // entry.
+  QStringList rows;
+  for (const HeroicLibrary::Game &game : games) {
+    rows.append(game.appName + QLatin1Char('|') + game.runner + QLatin1Char('|') + game.title);
+  }
+  QCOMPARE(rows, (QStringList{
+                     QStringLiteral("1207658930|gog|Beneath a Steel Sky"),
+                     QStringLiteral("Quail|legendary|Kena"),
+                 }));
+  QVERIFY2(logged.isEmpty(),
+           qPrintable(QStringLiteral("Expected no log line from reading a Heroic 3.0 config dir "
+                                     "but got: %1")
+                          .arg(logged.join(QStringLiteral(" | ")))));
+
+  // Control: the same rows under the file name Kartend does read for their
+  // top-level key are seen, and skipped with a log line. So the silence above
+  // means the 3.0 files were never opened, not that their rows are unreadable.
+  for (const NewStoreCache &cache : newCaches) {
+    const QString controlDir = newConfigDir();
+    const QString readPath = qstrcmp(cache.arrayKey, "games") == 0
+                                 ? QStringLiteral("/store_cache/gog_library.json")
+                                 : QStringLiteral("/store_cache/legendary_library.json");
+    writeFile(controlDir + readPath, cacheContent(cache));
+    const QByteArray skipLine =
+        QStringLiteral("Skipping installed Heroic game \"%1\" with unsupported runner \"%2\"")
+            .arg(QLatin1String(cache.appName), QLatin1String(cache.runner))
+            .toUtf8();
+    QTest::ignoreMessage(QtInfoMsg, skipLine.constData());
+    QVERIFY(HeroicLibrary::installedGames(controlDir).isEmpty());
+  }
 }
 
 QTEST_MAIN(TestHeroicLibrary)
