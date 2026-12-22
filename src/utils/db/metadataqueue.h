@@ -17,12 +17,18 @@ namespace MetadataQueue {
 struct Entry {
   QString filePath;
   QString collectionUuid;
-  /// Display name (typically `items.name`). Used as the dialog header so
-  /// the user can identify the item without parsing the path.
+  /// Display name, supplied by the caller through InputRow::itemName. Used
+  /// as the dialog header so the user can identify the item without
+  /// parsing the path. The current caller (the "Review missing metadata"
+  /// wizard in LibraryToolsController) derives it from the file name with
+  /// QFileInfo(path).completeBaseName(); it is not read from `items.name`.
+  /// When the supplied name is empty (QString::isEmpty(); a whitespace-only
+  /// name is kept as given), build() stores filePath here instead.
   QString itemName;
-  /// Has artwork match on disk (i.e. items.artwork_path non-empty).
-  /// Computed by the caller and supplied here so the queue doesn't take
-  /// a separate dependency on the items table.
+  /// True when the item's `items.artwork_path` is non-blank: a value that
+  /// is empty after trimming whitespace counts as no artwork. Computed by
+  /// the caller and supplied here so the queue doesn't take a separate
+  /// dependency on the items table.
   bool hasArtworkOnDisk = false;
   /// Human-readable list of missing fields ("Title", "Description",
   /// "Genre", "Artwork"). Populated by build(); empty entries are
