@@ -190,6 +190,9 @@ void NavigationManager::safeReloadCollection(int collectionIndex) {
     return;
   }
 
+  // A search can arrive during the debounce, after the folder or sort has changed.
+  m_cachedExpandedContextIndex = -1;
+
   qCDebug(lcSearchDiag) << "safeReloadCollection requested idx=" << collectionIndex;
   qCWarning(lcScanFlow) << "safeReloadCollection requested idx=" << collectionIndex;
 

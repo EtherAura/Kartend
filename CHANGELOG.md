@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Search results now reflect the folder you're viewing and your latest sort order.
 - Collection rescans report a failure and preserve the existing library when scan staging
   cannot be cleared.
 - Cancelling a collection scan at the end of indexing preserves the existing library entries.

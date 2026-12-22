@@ -417,10 +417,11 @@ private:
   bool m_hasItemsQueryContext = false;
   CollectionContext m_itemsQueryContext;
 
-  // Cached expanded context for the current collection to avoid recomputing
-  // precomputed descendants, UUIDs, and directory maps on every search
-  // keystroke. Invalidated when collection changes.
+  // Keep the unexpanded input alongside the search context: its directory
+  // strings can contain variables that the expanded copy no longer has.
   int m_cachedExpandedContextIndex = -1;
+  CollectionConfig m_cachedExpandedSource;
+  bool m_cachedWithHierarchy = false;
   CollectionContext m_cachedExpandedContext;
 
   // Memoizes getHasSubAndItems() so route resolution doesn't re-stat media

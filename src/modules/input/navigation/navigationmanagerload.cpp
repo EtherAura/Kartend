@@ -41,6 +41,7 @@
 #include <QStackedWidget>
 #include <QtGlobal>
 #include <QTimer>
+#include <utility>
 
 Q_DECLARE_LOGGING_CATEGORY(lcNavigationManager)
 #define debugLog(msg)                                                                              \
@@ -236,16 +237,37 @@ auto NavigationManager::tryUseCachedCountForStartup(const CollectionContext &con
   return true;
 }
 
-// Returns cached expanded context if available for the same collection index,
-// otherwise builds and caches a new one. This avoids recomputing precomputed
-// descendants, UUIDs, and directory maps on every search keystroke.
+// Reuse the UUID and directory maps across keystrokes while their inputs are unchanged.
 CollectionContext NavigationManager::getOrBuildExpandedContext(int collectionIndex) {
-  // Return cached context if it matches the requested collection
-  if (m_cachedExpandedContextIndex == collectionIndex && m_cachedExpandedContext.isValid()) {
-    return m_cachedExpandedContext;
+  if (!m_collections || collectionIndex < 0 || collectionIndex >= m_collections->size()) {
+    return {};
+  }
+  const auto &source = m_collections->at(collectionIndex);
+  const bool hasHierarchy = m_hierarchyCache && m_hierarchyCache->isValid();
+  const auto &cached = m_cachedExpandedContext;
+  if (m_cachedExpandedContextIndex == collectionIndex && m_cachedExpandedSource == source) {
+    const bool sameView =
+        !m_generalSettings ||
+        (cached.sortMode == m_generalSettings->view.sortMode &&
+         cached.excludeSubfoldersFromSort == m_generalSettings->view.excludeSubfoldersFromSort &&
+         cached.collectionTypeFilter == m_generalSettings->view.collectionTypeFilter &&
+         cached.hideSubcollectionTiles == m_generalSettings->view.hideSubcollectionTiles);
+    // A rebuild replaces each nonempty descendant list, even when a child's
+    // index stayed the same but its directory (and hence UUID) changed.
+    const bool sameHierarchy =
+        m_cachedWithHierarchy == hasHierarchy &&
+        (!hasHierarchy ||
+         (cached.config.mediaDirectory == m_hierarchyCache->expandedMediaDir(collectionIndex) &&
+          cached.artworkDirectory == m_hierarchyCache->expandedArtworkDir(collectionIndex) &&
+          cached.precomputedDescendants.isSharedWith(
+              m_hierarchyCache->allDescendants(collectionIndex))));
+    if (sameView && sameHierarchy) {
+      return cached;
+    }
   }
 
-  // Build and cache new context
+  m_cachedExpandedSource = source;
+  m_cachedWithHierarchy = hasHierarchy;
   m_cachedExpandedContext = buildExpandedContextForIndex(collectionIndex);
   m_cachedExpandedContextIndex = collectionIndex;
   return m_cachedExpandedContext;
@@ -307,7 +329,8 @@ CollectionContext NavigationManager::buildExpandedContextForIndex(int collection
     }
 
     // Use cached UUIDs for all descendants - O(1) lookups
-    for (int descendantIndex : context.precomputedDescendants) {
+    // Const iteration preserves sharing with the hierarchy snapshot used above.
+    for (int descendantIndex : std::as_const(context.precomputedDescendants)) {
       QString uuid = m_hierarchyCache->collectionUuid(descendantIndex);
       if (!uuid.isEmpty()) {
         context.precomputedDescendantUuids << uuid;
