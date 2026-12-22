@@ -107,7 +107,7 @@ void ArtworkWizardDialog::renderCurrent() {
     m_progressLabel->setText(tr("Queue complete — no more items."));
     m_headerLabel->clear();
     m_pathLabel->clear();
-    m_candidateList->clear();
+    resetCandidateList();
     m_previewLabel->clear();
     m_emptyLabel->setVisible(false);
     m_pickButton->setEnabled(false);
@@ -119,11 +119,8 @@ void ArtworkWizardDialog::renderCurrent() {
   m_progressLabel->setText(tr("Assigning item %1 of %2").arg(m_cursor + 1).arg(m_entries.size()));
   m_headerLabel->setText(entry.itemName.toHtmlEscaped());
   m_pathLabel->setText(entry.filePath);
-  m_candidateList->clear();
-  // Invalidate any candidate-thumb decodes still in flight for the previous
-  // item: their rows were just deleted by clear(), so a late result must not
-  // touch them.
-  const int listGen = ++m_listGeneration;
+  resetCandidateList();
+  const int listGen = m_listGeneration;
 
   QList<ArtworkCandidates::Candidate> candidates;
   if (m_candidatesFor) {
@@ -165,6 +162,19 @@ void ArtworkWizardDialog::renderCurrent() {
   m_pickButton->setEnabled(m_candidateList->count() > 0);
   m_browseButton->setEnabled(true);
   m_skipButton->setEnabled(true);
+}
+
+void ArtworkWizardDialog::resetCandidateList() {
+  m_candidateList->clear();
+  // Invalidate every decode still in flight for the previous item. A late
+  // thumbnail result must not touch its row (clear() just deleted it), and a
+  // late preview result must not paint the previous item's image. Both bumps
+  // come after clear(), not before (Kartend-72gfz): clear() resets the
+  // selection while the old row is still current, so itemSelectionChanged
+  // re-enters onCandidateChanged and starts one more preview decode for that
+  // row. Bumping afterwards drops that decode too.
+  ++m_listGeneration;
+  ++m_previewGeneration;
 }
 
 void ArtworkWizardDialog::onCandidateChanged() {

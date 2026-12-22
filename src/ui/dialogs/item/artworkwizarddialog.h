@@ -52,6 +52,9 @@ private slots:
 private:
   void setupUi();
   void renderCurrent();
+  /// Clears the candidate list, then bumps both decode generations so no
+  /// thumbnail or preview decode started for the previous item lands.
+  void resetCandidateList();
   void advance();
 
   QLabel *m_progressLabel = nullptr;
