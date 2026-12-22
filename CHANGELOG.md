@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Collection rescans report a failure and preserve the existing library when scan staging
+  cannot be cleared.
 - Cancelling a collection scan at the end of indexing preserves the existing library entries.
 - Searching as a background scan finishes now shows the matching games
   instead of the first games in the collection.

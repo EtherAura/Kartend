@@ -33,8 +33,9 @@ public:
   /// connection is closed or the DDL fails.
   [[nodiscard]] bool ensure();
 
-  /// DELETE FROM scanned_items — empties the staging table for a fresh scan.
-  void clear();
+  /// Empty the staging table for a fresh scan. False if the connection is
+  /// closed or the DELETE fails.
+  [[nodiscard]] bool clear();
 
   /// INSERT OR REPLACE one batch of discovered files: absolute `path`
   /// (PK, shared with items.path), media-dir-relative `rel_path`, name,

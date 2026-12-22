@@ -44,19 +44,19 @@ bool ScannedItemsTable::ensure() {
   return true;
 }
 
-void ScannedItemsTable::clear() {
+bool ScannedItemsTable::clear() {
   if (!m_db.isOpen()) {
-    return;
+    return false;
   }
   QSqlQuery q(m_db);
   if (!q.exec("DELETE FROM scanned_items")) {
-    // A silent failure here lets insertBatch() upsert on top of stale rows —
-    // the rescan then commits duplicates / orphans / a partial merge.
     ErrorUtils::logError(ErrorContext::warning(ErrorCode::DatabaseQueryFailed,
                                                "Failed to clear scanned_items staging table",
                                                "ScannedItemsTable::clear")
                              .withDetails(q.lastError().text()));
+    return false;
   }
+  return true;
 }
 
 bool ScannedItemsTable::insertBatch(const QStringList &paths,
