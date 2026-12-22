@@ -3,6 +3,7 @@
 #include "applicationcontext.h"
 #include "applicationmanager.h"
 #include "detailpagemanager.h"
+#include "detailpageoverlay.h"
 #include "idetailpageoverlay.h"
 #include "idetailspanemanager.h"
 #include "itemdetaildata.h"
@@ -13,14 +14,16 @@
 #include "mocks/mockdatabasemanager.h"
 #include "mocks/mockedmainwindowfixture.h"
 
+#include <QGridLayout>
+#include <QLabel>
 #include <QTest>
 
 namespace {
 
 /// Records the calls DetailPageManager makes through the IDetailPageOverlay
 /// role so tests can assert on forwarder behaviour without instantiating
-/// the concrete DetailPageOverlay widget (which needs the full chrome
-/// graph). Mirrors the contract documented in IDetailPageOverlay.
+/// the concrete DetailPageOverlay widget (only the "Size" row test shows the
+/// real one). Mirrors the contract documented in IDetailPageOverlay.
 class StubDetailPageOverlay : public IDetailPageOverlay {
 public:
   void showWith(const Payload &payload) override {
@@ -73,6 +76,33 @@ public:
   int lastToken = -1;
   QString lastFilePath;
 };
+
+/// The label of a real overlay that reads exactly @p text, or nullptr.
+const QLabel *findLabel(const DetailPageOverlay &overlay, const QString &text) {
+  const auto labels = overlay.findChildren<QLabel *>();
+  for (const QLabel *label : labels) {
+    if (label->text() == text) {
+      return label;
+    }
+  }
+  return nullptr;
+}
+
+/// The value label beside @p rowLabel in the metadata grid, or nullptr.
+const QLabel *valueLabelBeside(const QLabel *rowLabel) {
+  const auto *grid = qobject_cast<QGridLayout *>(rowLabel->parentWidget()->layout());
+  const int index = grid ? grid->indexOf(rowLabel) : -1;
+  if (index < 0) {
+    return nullptr;
+  }
+  int row = 0;
+  int column = 0;
+  int rowSpan = 0;
+  int columnSpan = 0;
+  grid->getItemPosition(index, &row, &column, &rowSpan, &columnSpan);
+  const QLayoutItem *item = grid->itemAtPosition(row, column + 1);
+  return item ? qobject_cast<QLabel *>(item->widget()) : nullptr;
+}
 
 } // namespace
 
@@ -331,4 +361,29 @@ void TestDetailPageManager::testLateResultAfterHideDoesNotReshowOverlay() {
   late.metadata.title = QStringLiteral("Track-details");
   db.emitDetailLoaded(late, dismissedToken);
   QCOMPARE(overlay.showCount, 1); // unchanged: no re-show after dismissal
+}
+
+void TestDetailPageManager::testRealOverlayShowsSizeRowOnlyForKnownFileSize() {
+  IDetailPageOverlay::Payload payload;
+  payload.filePath = QStringLiteral("/games/sonic.bin");
+  payload.itemName = QStringLiteral("Sonic");
+  payload.fileSize = 1536;
+
+  DetailPageOverlay known;
+  known.showWith(payload);
+  const QLabel *sizeLabel = findLabel(known, QStringLiteral("Size:"));
+  QVERIFY(sizeLabel != nullptr);
+  const QLabel *sizeValue = valueLabelBeside(sizeLabel);
+  QVERIFY(sizeValue != nullptr);
+  // The literal text, not a call to the formatter, so a wrong format fails here.
+  QCOMPARE(sizeValue->text(), QStringLiteral("1.50 KB"));
+
+  // A negative size means "unknown" and gets no row. This needs a fresh overlay:
+  // a reused one drops its old labels with deleteLater(), so they could still
+  // be found here.
+  payload.fileSize = -1;
+  DetailPageOverlay unknown;
+  unknown.showWith(payload);
+  QVERIFY(findLabel(unknown, QStringLiteral("File:")) != nullptr); // the grid was built
+  QVERIFY(findLabel(unknown, QStringLiteral("Size:")) == nullptr);
 }

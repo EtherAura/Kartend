@@ -15,6 +15,9 @@
  * DatabaseManager, asserting the cheap-first show, the request dispatch, the
  * post-result update, and that a stale result (token mismatch) is dropped. The
  * actual off-thread DB/filesystem work is covered by the live UI.
+ *
+ * One test shows a real DetailPageOverlay instead of the stub and checks the
+ * "Size" row it renders for a known and for an unknown file size.
  */
 
 #ifndef KARTEND_TESTS_TEST_DETAILPAGEMANAGER_H
@@ -38,6 +41,8 @@ private slots:
   void testItemDetailLoadedPopulatesOverlay();
   void testStaleItemDetailResultIsIgnored();
   void testLateResultAfterHideDoesNotReshowOverlay();
+
+  void testRealOverlayShowsSizeRowOnlyForKnownFileSize();
 
   void testFixtureExposesDetailPageManagerViaApplicationManager();
 };

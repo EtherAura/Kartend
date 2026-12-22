@@ -29,7 +29,6 @@
 #include "extensionutils.h"
 #include "imagedecodeutils.h"
 #include "itemmetadata.h"
-#include "stringutils.h"
 #include "videothumbnailextractor.h"
 
 namespace {
@@ -479,13 +478,13 @@ void DetailPageOverlay::rebuildMetadataGrid(const Payload &payload) {
   }
 }
 
+// Kartend-vbu6y: formatRuntime/formatTags were hand-copied duplicates of the shared
+// DetailsFormat helpers (formatTags even said "Mirrors DetailsPane::formatTags").
+// All three delegate so the size/runtime/tags formatting lives in exactly one place.
 QString DetailPageOverlay::formatFileSize(qint64 bytes) {
-  return StringUtils::formatFileSize(bytes);
+  return DetailsFormat::formatFileSize(bytes);
 }
 
-// Kartend-vbu6y: both of these were hand-copied duplicates of the shared
-// DetailsFormat helpers (formatTags even said "Mirrors DetailsPane::formatTags").
-// Delegate so the runtime/tags formatting lives in exactly one place.
 QString DetailPageOverlay::formatRuntime(int seconds) {
   return DetailsFormat::formatRuntime(seconds);
 }
