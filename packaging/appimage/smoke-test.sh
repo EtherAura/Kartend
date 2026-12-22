@@ -17,7 +17,8 @@
 #   2. On this system, every library and Qt plugin inside the AppImage finds
 #      all of its dependencies. That is what tells whether the X11, Wayland,
 #      SQLite, TLS and FFmpeg plugins can load here, without a display.
-#   3. The start used the AppImage's own Qt plugins: the offscreen platform
+#   3. The unpacked AppRun becomes usr/bin/kartend with process name kartend.
+#      The start used the AppImage's own Qt plugins: the offscreen platform
 #      and the SQLite driver were loaded from inside it, nothing was loaded
 #      from a Qt on this system, and a QT_PLUGIN_PATH pointing elsewhere is
 #      ignored.
@@ -306,7 +307,7 @@ if ((CHECK_EXTRACT_CACHE_GIVEN)); then
   exit 1
 fi
 
-for tool in ldd find timeout grep; do
+for tool in ldd find timeout grep python3; do
   command -v "$tool" >/dev/null 2>&1 || die "'$tool' is not installed"
 done
 
@@ -417,12 +418,13 @@ fi
 # QT_PLUGIN_PATH is set to a directory outside the AppImage on purpose: a
 # session that sets it (some desktops do) must not pull in foreign plugins.
 mkdir -p "$WORK/foreign-plugins/platforms"
+unpacked_env=("${app_env[@]}" QT_DEBUG_PLUGINS=1 "QT_PLUGIN_PATH=$WORK/foreign-plugins"
+  "KARTEND_SMOKE_TEST_EXIT_MS=$RUN_MS")
 run_unpacked() {
   local log=$1
   shift
   local status=0
-  "${app_env[@]}" QT_DEBUG_PLUGINS=1 "QT_PLUGIN_PATH=$WORK/foreign-plugins" \
-    "KARTEND_SMOKE_TEST_EXIT_MS=$RUN_MS" "$@" timeout 180 "$ROOT/AppRun" >"$log" 2>&1 || status=$?
+  "${unpacked_env[@]}" "$@" timeout 180 "$ROOT/AppRun" >"$log" 2>&1 || status=$?
   return "$status"
 }
 
@@ -468,7 +470,10 @@ check_plugins() {
   fi
 }
 
-if run_unpacked "$WORK/offscreen.log" QT_QPA_PLATFORM=offscreen; then
+# The owner starts AppRun directly so the PID it checks belongs to the main
+# process. It enforces the same 180 s timeout and forwards the plugin log.
+if "${unpacked_env[@]}" python3 -I "$HERE/offscreen-owner.py" "$ROOT" >"$WORK/offscreen.log" 2>&1; then
+  pass "the unpacked AppRun ran usr/bin/kartend with process name kartend and exited cleanly"
   check_plugins "$WORK/offscreen.log" "headless start (offscreen)" libqoffscreen.so libqsqlite.so
 else
   show_log "$WORK/offscreen.log"

@@ -141,8 +141,8 @@ for soname in "${KARTEND_APPIMAGE_HOST_LIBRARIES[@]}"; do
 done
 # What smoke-test.sh itself calls, and (on request) the display servers. The
 # Mesa drivers give Xvfb and Weston a software renderer.
-apt_extra=()
-dnf_extra=(findutils gawk grep sed coreutils)
+apt_extra=(python3)
+dnf_extra=(findutils gawk grep sed coreutils python3)
 if ((WANT_X11)); then
   apt_extra+=(xvfb xauth libgl1-mesa-dri)
   dnf_extra+=(xorg-x11-server-Xvfb xorg-x11-xauth mesa-dri-drivers)

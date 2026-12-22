@@ -22,13 +22,17 @@ the kernel ran, so the rewritten AppRun also sets argument zero to kartend
 it), the --help tests copy it into a second AppDir under a directory named
 like the AppImage runtime's mount point (.mount_...), run AppRun --help with
 a private HOME and XDG directories on the offscreen platform, and check the
-first line of its stdout. Of the caller's environment only PATH and the
-sanitizer options (ASAN_OPTIONS, LSAN_OPTIONS) reach it, so a sanitized
-kartend runs with the leak checking and suppressions the caller chose.
+first line of its stdout. Both --help and the real offscreen start inherit
+only PATH and the sanitizer options (ASAN_OPTIONS, LSAN_OPTIONS, TSAN_OPTIONS)
+so Kartend runs with the caller's checks and suppressions.
 
 The same tests start AppRun with and without QT_QPA_PLATFORMTHEME: the hook
 passes a caller's theme on unchanged (an empty one too) and, only when the
 variable is not set at all, asks for the bundled xdgdesktopportal theme.
+
+The unpacked smoke test's offscreen-owner.py runs both a real Qt start
+and short-lived fixtures. The fixtures also exercise smoke-test.sh with
+a stand-in that copies the temporary AppDir on --appimage-extract.
 
 TestAppImageQtPluginStaging runs the Qt plugin steps of build-appimage.sh
 (qt-plugins.sh, sourced as the builder sources it) on a fixture plugin tree:
@@ -48,6 +52,7 @@ import os
 import pathlib
 import platform
 import re
+import runpy
 import select
 import shutil
 import signal
@@ -63,6 +68,8 @@ import unittest.mock
 REPO = pathlib.Path(__file__).resolve().parent.parent.parent
 APPIMAGE_DIR = REPO / "packaging" / "appimage"
 HANDOFF = APPIMAGE_DIR / "apprun-handoff.py"
+OWNER = APPIMAGE_DIR / "offscreen-owner.py"
+SMOKE = APPIMAGE_DIR / "smoke-test.sh"
 BUILDER = APPIMAGE_DIR / "build-appimage.sh"
 
 HOOK_NAME = "kartend-own-qt.sh"
@@ -71,14 +78,13 @@ OLD_EXEC = 'exec "$this_dir"/AppRun.wrapped "$@"'
 NEW_EXEC = 'exec -a kartend "$this_dir/usr/bin/kartend" "$@"'
 # The line the first handoff wrote: the right file, but the mount path as argument zero.
 PATH_EXEC = 'exec "$this_dir/usr/bin/kartend" "$@"'
-# The built kartend, for the --help tests; set by the AppImageLauncherProcess registration.
+# The built kartend for --help and the offscreen start, set by AppImageLauncherProcess.
 KARTEND_EXECUTABLE = os.environ.get("KARTEND_EXECUTABLE", "")
 # Like the AppImage runtime's mount point, /tmp/.mount_<name><random>.
 MOUNT_DIR = ".mount_KartenQ1w2E3"
-# Passed to the --help runs as the caller set them (CI sets both, LSAN_OPTIONS
-# naming tests/suppressions/lsan.txt); without them a sanitized kartend would
-# still check for leaks but ignore the project's suppressions (Kartend-c621y).
-SANITIZER_VARIABLES = ("ASAN_OPTIONS", "LSAN_OPTIONS")
+# Preserve the caller's values verbatim. CI sets the failure policy here and
+# points LSAN_OPTIONS and TSAN_OPTIONS at the project's suppression files.
+SANITIZER_VARIABLES = ("ASAN_OPTIONS", "LSAN_OPTIONS", "TSAN_OPTIONS")
 
 # What linuxdeploy writes as AppRun when the AppDir has apprun-hooks.
 GENERATED_APPRUN = f"""#! /usr/bin/env bash
@@ -98,6 +104,9 @@ source "$this_dir"/apprun-hooks/"{HOOK_NAME}"
 # Arguments a user could pass; none may be split, globbed or expanded.
 ARGUMENTS = ["--help", "two words", "*", "$HOME", "", "; touch injected", "--"]
 DEADLINE = 10.0
+# A sanitized main-window start and shutdown can take much longer than the
+# fixtures. Allow extra time for group cleanup and log forwarding in the parent.
+REAL_QT_TIMEOUT = 60
 # Set for the launched process; the hook must leave it alone.
 MARKER = "KARTEND_TEST_UNRELATED"
 # The caller's choice of Qt platform theme; the hook must pass it on, and set
@@ -113,6 +122,13 @@ PORTAL_THEME = "platformthemes/libqxdgdesktopportal.so"
 
 # What the fixture ELF writes to its stdout once it runs in userspace.
 READY = b"kartend-fixture-ready\n"
+
+# The offscreen fixture runs a copy of bash as usr/bin/kartend. Its script
+# emits the same complete line as Qt, then stays alive for the /proc reads.
+LOAD_OFFSCREEN = r"""printf 'qt.core.library: "%s/usr/plugins/platforms/libqoffscreen.so" loaded library\n' \
+  "$(dirname "$0")" >&2
+"""
+FINISH = "sleep 0.3\nexit 0\n"
 
 
 def tiny_elf() -> bytes:
@@ -316,7 +332,7 @@ class TestAppImageLauncherProcess(unittest.TestCase):
         return appdir
 
     def help_environment(self) -> dict:
-        """The --help runs' environment: private HOME/XDG paths, offscreen, the caller's PATH and sanitizer options."""
+        """Isolate both real Kartend launches, preserving PATH and the caller's sanitizer options."""
         private = pathlib.Path(self._tmp.name) / "home"
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(private), "LANG": "C.UTF-8"}
         for key, sub in (("XDG_CONFIG_HOME", "config"), ("XDG_DATA_HOME", "data"),
@@ -340,7 +356,7 @@ class TestAppImageLauncherProcess(unittest.TestCase):
         )
         stdout = result.stdout.decode(errors="replace")
         self.assertEqual(result.returncode, 0, f"--help exited {result.returncode}; "
-                         f"stderr: {result.stderr.decode(errors='replace')[-2000:]}")
+                         f"stderr: {result.stderr.decode(errors='replace')}")
         self.assertTrue(stdout, "--help wrote nothing to stdout")
         line = stdout.splitlines()[0]
         print(f"\n  --help first line: {line.replace(self._tmp.name, '<tmp>')}", file=sys.stderr)
@@ -364,10 +380,12 @@ class TestAppImageLauncherProcess(unittest.TestCase):
         # the caller's theme never does, so the hook still asks for the portal theme.
         cases = {
             "unset": {},
-            "empty": {"ASAN_OPTIONS": "", "LSAN_OPTIONS": ""},
+            "empty": {"ASAN_OPTIONS": "", "LSAN_OPTIONS": "", "TSAN_OPTIONS": ""},
             "ci": {"ASAN_OPTIONS": "detect_leaks=1:halt_on_error=1",
-                   "LSAN_OPTIONS": "suppressions=/a dir/tests/suppressions/lsan.txt"},
+                   "LSAN_OPTIONS": "suppressions=/a dir/tests/suppressions/lsan.txt",
+                   "TSAN_OPTIONS": "halt_on_error=1:second_deadlock_stack=1:suppressions=/a dir/tsan.txt"},
             "only lsan, odd value": {"LSAN_OPTIONS": "suppressions=tests/suppressions/lsan.txt\nverbosity=1"},
+            "only tsan, odd value": {"TSAN_OPTIONS": "suppressions=tests/suppressions/tsan.txt\nverbosity=1"},
         }
         for name, caller in cases.items():
             with self.subTest(case=name), unittest.mock.patch.dict(os.environ, {THEME_VARIABLE: "gtk3"}):
@@ -401,6 +419,275 @@ class TestAppImageLauncherProcess(unittest.TestCase):
         self.assertIn(NEW_EXEC, apprun.read_text(encoding="utf-8").split("\n"))
         fixed = self.help_first_line(appdir)
         self.assertIsNone(self.usage_problem(fixed), fixed)
+
+    @staticmethod
+    def owner_command(appdir: pathlib.Path, timeout: float = 3) -> list[str]:
+        return [sys.executable, "-I", str(OWNER), str(appdir), "--timeout", str(timeout)]
+
+    def test_owner_uses_real_qt_plugin_message_with_caller_logging_settings(self) -> None:
+        appdir = self.help_appdir()
+        result = subprocess.run(
+            [sys.executable, "-I", str(HANDOFF), str(appdir)],
+            capture_output=True, text=True, check=False, timeout=DEADLINE,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        env = self.help_environment()
+        env.update(QT_MESSAGE_PATTERN="%{message}", QT_LOGGING_RULES="*.debug=false",
+                   KARTEND_SMOKE_TEST_EXIT_MS="500")
+        result = subprocess.run(
+            self.owner_command(appdir, REAL_QT_TIMEOUT), env=env, cwd=self._tmp.name,
+            capture_output=True, text=True, errors="replace", check=False, timeout=REAL_QT_TIMEOUT + DEADLINE,
+        )
+        # The first sanitizer warning and its stacks can be far from the end.
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertIn('libqoffscreen.so" loaded library', result.stdout)
+        self.assertNotIn("/caller/system-qt/plugins", result.stdout)
+
+    def owner_fixture(self, script: str, target: str = "usr/bin/kartend", delay: bool = False) -> None:
+        shutil.copyfile("/bin/bash", self.executable)
+        (self.appdir / "fixture.sh").write_text(script, encoding="utf-8")
+        launch = f'exec -a kartend "$this_dir/{target}" "$this_dir/fixture.sh"'
+        if delay:
+            launch = "sleep 0.2\n" + launch
+        self.write_apprun(GENERATED_APPRUN.replace(OLD_EXEC, launch))
+
+    def run_owner(self, timeout: float = 3, **kwargs) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            self.owner_command(self.appdir, timeout), cwd=self._tmp.name, env=self.help_environment(),
+            capture_output=True, text=True, check=False, timeout=DEADLINE, **kwargs,
+        )
+
+    def test_owner_and_apprun_hook_preserve_tsan_options(self) -> None:
+        self.owner_fixture(LOAD_OFFSCREEN + 'printf "options=<%s>\\n" "${TSAN_OPTIONS-unset}"\n' + FINISH)
+        options = "halt_on_error=1:second_deadlock_stack=1:suppressions=/a dir/tsan.txt"
+        for value in (None, "", options, options + "\nverbosity=1"):
+            with self.subTest(value=value), unittest.mock.patch.dict(os.environ):
+                if value is None:
+                    os.environ.pop("TSAN_OPTIONS", None)
+                else:
+                    os.environ["TSAN_OPTIONS"] = value
+                result = self.run_owner()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                expected = "unset" if value is None else value
+                self.assertIn(f"options=<{expected}>\n", result.stdout)
+
+    def test_owner_accepts_only_exact_comm_and_executable_after_readiness(self) -> None:
+        wrong_names = ("kartend-other", "kartend\nother", "kartend\n")
+        for name in wrong_names:
+            os.symlink("usr/bin/kartend", self.appdir / name)
+        (self.appdir / "other").mkdir()
+        shutil.copy2("/bin/bash", self.appdir / "other/kartend")
+        cases = [("usr/bin/kartend", None), ("AppRun.wrapped", "comm"), ("other/kartend", "exe")]
+        cases.extend((name, "comm") for name in wrong_names)
+        for target, problem in cases:
+            with self.subTest(target=target):
+                self.owner_fixture(LOAD_OFFSCREEN + FINISH, target, delay=True)
+                result = self.run_owner()
+                self.assertIn('libqoffscreen.so" loaded library', result.stdout)
+                if problem is None:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn(f"main process {problem}", result.stderr)
+
+    def test_owner_distinguishes_early_exit_partial_readiness_and_timeout(self) -> None:
+        before = "exited before offscreen readiness"
+        cases = {
+            "empty": ("exit 0", 1, before),
+            "partial": (LOAD_OFFSCREEN.replace(r"\n", "") + FINISH, 1, before),
+            "other plugin": (LOAD_OFFSCREEN.replace(".so", ".so.extra") + FINISH, 1, before),
+            "no readiness": ("sleep 60", 124, "timed out"),
+            "closed log": ("exec >/dev/null 2>&1\nsleep 60", 124, "timed out"),
+            "stuck after readiness": (LOAD_OFFSCREEN + "sleep 60", 124, "timed out"),
+            "failed after readiness": (LOAD_OFFSCREEN + "sleep 0.3\nexit 66", 1, "status 66"),
+        }
+        for name, (script, status, reason) in cases.items():
+            with self.subTest(case=name):
+                self.owner_fixture(script)
+                result = self.run_owner(timeout=1)
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertIn(reason, result.stderr)
+
+    def test_owner_resets_inherited_sigchld_ignore(self) -> None:
+        self.owner_fixture(LOAD_OFFSCREEN + FINISH)
+        result = self.run_owner(preexec_fn=lambda: signal.signal(signal.SIGCHLD, signal.SIG_IGN))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_owner_retains_exited_leader_through_both_group_signals(self) -> None:
+        stop_group = runpy.run_path(str(OWNER))["stop_group"]
+        calls = []
+
+        def check_waitable(pid, sig):
+            self.assertEqual(pid, child.pid)
+            info = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT | os.WNOHANG)
+            self.assertEqual(info.si_pid, pid)
+            calls.append(sig)
+
+        with subprocess.Popen(["/bin/true"], start_new_session=True) as child:
+            os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
+            with unittest.mock.patch.object(os, "killpg", check_waitable):
+                stop_group(child)
+            self.assertEqual(calls, [signal.SIGTERM, signal.SIGKILL])
+            self.assertEqual(child.returncode, 0)
+            with unittest.mock.patch.object(os, "killpg") as send:
+                with self.assertRaises(ChildProcessError):
+                    stop_group(child)
+                send.assert_not_called()
+
+    def check_non_exec_group(self, mode: str, status: int) -> str:
+        # Adopt the orphaned fixture so we can verify its death and reap it
+        # ourselves, even in a container whose PID 1 does not reap orphans.
+        import ctypes
+        import fcntl
+
+        prctl = ctypes.CDLL(None).prctl
+        get_subreaper, set_subreaper = 37, 36
+        old = ctypes.c_int()
+        self.assertEqual(prctl(get_subreaper, ctypes.byref(old), 0, 0, 0), 0)
+        self.assertEqual(prctl(set_subreaper, 1, 0, 0, 0), 0)
+        self.addCleanup(prctl, set_subreaper, old.value, 0, 0, 0)
+        # The parent never execs. Its child ignores TERM and keeps the log
+        # pipe open, including when the parent exits immediately.
+        self.write_apprun(f"""#!/usr/bin/env python3
+import fcntl, os, signal
+reader, writer = os.pipe()
+if os.fork() == 0:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    lock = open({mode!r}, "x")
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    print(os.getpid(), file=lock, flush=True)
+    print("locked", flush=True)
+    if {mode!r} == "name":
+        print('qt.core.library: "/plugins/platforms/libqoffscreen.so" loaded library', flush=True)
+    os.write(writer, b"x")
+else:
+    os.read(reader, 1)
+    if {mode!r} == "exit":
+        raise SystemExit(0)
+while True:
+    signal.pause()
+""")
+        with subprocess.Popen(
+            self.owner_command(self.appdir, 1 if mode == "timeout" else 5), cwd=self._tmp.name,
+            env=self.help_environment(), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        ) as owner:
+            if mode == "interrupt":
+                self.assertTrue(select.select([owner.stdout], [], [], DEADLINE)[0])
+                self.assertEqual(owner.stdout.readline(), "locked\n")
+                owner.terminate()
+            _, stderr = owner.communicate(timeout=DEADLINE)
+        with (pathlib.Path(self._tmp.name) / mode).open() as lock:
+            pid = int(lock.read())
+            until = time.monotonic() + 2
+            while True:
+                waited, result = os.waitpid(pid, os.WNOHANG)
+                if waited:
+                    break
+                if time.monotonic() >= until:
+                    os.kill(pid, signal.SIGKILL)
+                    os.waitpid(pid, 0)
+                    self.fail("owner left the child running")
+                time.sleep(0.01)
+            self.assertEqual(os.waitstatus_to_exitcode(result), -signal.SIGKILL)
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.assertEqual(owner.returncode, status, stderr)
+        return stderr
+
+    def test_owner_cleans_non_exec_groups_on_name_failure_timeout_or_leader_exit(self) -> None:
+        self.assertIn("main process comm", self.check_non_exec_group("name", 1))
+        self.assertIn("timed out", self.check_non_exec_group("timeout", 124))
+        self.assertIn("exited before", self.check_non_exec_group("exit", 1))
+
+    def test_owner_cleans_group_on_sigterm(self) -> None:
+        self.check_non_exec_group("interrupt", 143)
+
+    def test_owner_refuses_invalid_launch_inputs(self) -> None:
+        file_link = self.appdir / "file-link"
+        file_link.symlink_to(self.executable)
+        dir_link = self.appdir / "dir-link"
+        dir_link.symlink_to(self.appdir)
+        cases = [[], [""], [str(self.executable)], [str(file_link)], [str(dir_link)],
+                 [str(self.appdir / "missing")], [str(self.appdir), "--timeout"]]
+        cases += [[str(self.appdir), "--timeout", value]
+                  for value in ("", "0", "-1", "nan", "inf", "1\n2")]
+        for args in cases:
+            with self.subTest(args=args):
+                result = subprocess.run(
+                    [sys.executable, "-I", str(OWNER), *args], cwd=self._tmp.name,
+                    capture_output=True, text=True, check=False, timeout=DEADLINE,
+                )
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(result.stdout, "")
+        for path in (self.apprun, self.executable):
+            with self.subTest(path=path):
+                saved = path.with_suffix(".saved")
+                path.rename(saved)
+                for damage in ("missing", "link", "directory", "not executable"):
+                    with self.subTest(damage=damage):
+                        if damage == "link":
+                            path.symlink_to(saved)
+                        elif damage == "directory":
+                            path.mkdir()
+                        elif damage == "not executable":
+                            path.touch(mode=0o644)
+                        result = self.run_owner()
+                        self.assertEqual(result.returncode, 1, result.stderr)
+                        self.assertIn("expected an executable regular file", result.stderr)
+                        if path.is_dir():
+                            path.rmdir()
+                        else:
+                            path.unlink(missing_ok=True)
+                saved.rename(path)
+
+    def test_smoke_with_category_free_caller_pattern_checks_plugins_and_hook(self) -> None:
+        image = pathlib.Path(self._tmp.name) / "fixture.AppImage"
+        image.write_text("""#!/bin/bash
+case "$1" in
+  --version) echo 'kartend 1.2.3' ;;
+  --appimage-extract) cp -a "$(dirname "$0")/AppDir" squashfs-root ;;
+  "") exit 0 ;;
+  *) exit 1 ;;
+esac
+""", encoding="utf-8")
+        image.chmod(0o755)
+        env = self.help_environment()
+        env.update(QT_MESSAGE_PATTERN="%{message}", QT_LOGGING_RULES="*.debug=false",
+                   TMPDIR=self._tmp.name, APPIMAGE_EXTRACT_AND_RUN="1")
+        sqlite = LOAD_OFFSCREEN.replace("platforms/libqoffscreen", "sqldrivers/libqsqlite")
+        for case, reason in (("ok", None), ("foreign", "Qt searched the QT_PLUGIN_PATH"),
+                             ("missing", "libqsqlite.so was not loaded"), ("wrapped", "main process comm"),
+                             ("early", "exited before offscreen readiness"), ("failed", "status 66")):
+            with self.subTest(case=case):
+                script = """[[ ! -v QT_PLUGIN_PATH && $QT_QPA_PLATFORM == offscreen ]] || exit 2
+[[ $QT_DEBUG_PLUGINS == 1 && $QT_MESSAGE_PATTERN == '%{category}: %{message}' ]] || exit 3
+""" + LOAD_OFFSCREEN
+                if case != "missing":
+                    script += sqlite
+                if case == "foreign":
+                    script += 'echo "$(dirname "$(dirname "$0")")/foreign-plugins"\n'
+                script += FINISH if case != "failed" else "sleep 0.3\nexit 66\n"
+                if case == "early":
+                    script = "exit 0\n"
+                self.owner_fixture(script, "AppRun.wrapped" if case == "wrapped" else "usr/bin/kartend")
+                # Check that the smoke script really injects the foreign path
+                # before the builder's hook removes it.
+                self.write_apprun(self.apprun.read_text().replace(
+                    'source "$this_dir"', '[[ $QT_PLUGIN_PATH == */foreign-plugins ]] || exit 4\nsource "$this_dir"'))
+                result = subprocess.run(
+                    ["bash", str(SMOKE), str(image)], env=env, cwd=self._tmp.name,
+                    capture_output=True, text=True, check=False, timeout=DEADLINE,
+                )
+                if reason is None:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("process name kartend", result.stderr)
+                    self.assertIn("platforms/libqoffscreen.so", result.stderr)
+                    self.assertIn("sqldrivers/libqsqlite.so", result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn(reason, result.stderr)
+                    self.assertNotIn("passed:", result.stderr)
+                    if case in ("wrapped", "early", "failed"):
+                        self.assertNotIn("process name kartend", result.stderr)
 
     def test_rewrite_changes_only_the_exec_line_and_keeps_the_mode(self) -> None:
         self.write_apprun(GENERATED_APPRUN, mode=0o750)
