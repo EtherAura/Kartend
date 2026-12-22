@@ -50,7 +50,7 @@ Q_DECLARE_LOGGING_CATEGORY(lcNavigationManager)
     }                                                                                              \
   } while (0)
 
-auto NavigationManager::loadCollectionData(int collectionIndex) -> void {
+auto NavigationManager::loadCollectionData(int collectionIndex, CountPurpose purpose) -> void {
   Q_UNUSED(collectionIndex)
   if (!databaseMgr() || !m_collections || !m_currentCollectionIndex) {
     return;
@@ -91,16 +91,9 @@ auto NavigationManager::loadCollectionData(int collectionIndex) -> void {
       // background count query runs for verification. If counts differ,
       // onItemCountLoaded will update the view.
       if (tryUseCachedCountForStartup(context)) {
-        // Still request actual count in background for verification/update
-        m_backgroundCountRefreshInProgress = true;
-        m_backgroundCountRefreshCollectionIndex = context.currentIndex;
-        requestItemCountForContext(context, QString());
-        return;
+        purpose = CountPurpose::BackgroundRefresh;
       }
-
-      // Standard path: wait for count query before rendering
-      // Items are fetched on-demand via fetchItemsRange as user scrolls
-      requestItemCountForContext(context, QString());
+      requestItemCountForContext(context, QString(), purpose);
     } else {
       // Folder tiles render without a new count, so retire the previous
       // collection's request and replace its range query context here.
@@ -336,6 +329,7 @@ void NavigationManager::invalidatePendingItemCount() {
   // search-results view. Bump the token so the in-flight result is dropped,
   // and clear the filter so nothing can re-derive search state from it.
   ++m_itemCountRequestToken;
+  m_backgroundCountRefreshToken.reset();
   m_itemsQueryFilter.clear();
   // Restoring Home tiles doesn't load another count to dismiss "No matches".
   if (m_inRootView && m_itemsQueryContext.queryIncludeAllCollections && m_loadingLabel) {
@@ -345,7 +339,7 @@ void NavigationManager::invalidatePendingItemCount() {
 }
 
 void NavigationManager::requestItemCountForContext(const CollectionContext &context,
-                                                   const QString &filter) {
+                                                   const QString &filter, CountPurpose purpose) {
   if (!databaseMgr() || !m_collections) {
     return;
   }
@@ -369,6 +363,9 @@ void NavigationManager::requestItemCountForContext(const CollectionContext &cont
              .arg(m_itemsQueryContext.queryIncludeAllCollections);
 
   ++m_itemCountRequestToken;
+  m_backgroundCountRefreshToken = purpose == CountPurpose::BackgroundRefresh
+                                      ? std::optional{m_itemCountRequestToken}
+                                      : std::nullopt;
   qCDebug(lcScanFlow) << "requestItemCountForContext: newToken=" << m_itemCountRequestToken
                       << "collIdx=" << context.currentIndex << "filter='" << filter << "'";
   databaseMgr()->fetchItemCount(m_itemsQueryContext, (*m_collections), m_itemsQueryFilter,
@@ -560,9 +557,7 @@ void NavigationManager::onBackgroundCollectionScanCompleted(const QString &colle
                         << "match=" << (curUuid == collectionUuid);
     if (curUuid == collectionUuid) {
       qCDebug(lcScanFlow) << "UUID MATCH - calling loadCollectionData for idx=" << idx;
-      m_backgroundCountRefreshInProgress = true;
-      m_backgroundCountRefreshCollectionIndex = idx;
-      loadCollectionData(idx);
+      loadCollectionData(idx, CountPurpose::BackgroundRefresh);
       return;
     }
   } else {
@@ -598,9 +593,7 @@ void NavigationManager::onBackgroundCollectionScanCompleted(const QString &colle
       }
       if (subUuid == collectionUuid) {
         qCDebug(lcScanFlow) << "DESCENDANT MATCH - calling loadCollectionData";
-        m_backgroundCountRefreshInProgress = true;
-        m_backgroundCountRefreshCollectionIndex = idx;
-        loadCollectionData(idx);
+        loadCollectionData(idx, CountPurpose::BackgroundRefresh);
         return;
       }
     }
