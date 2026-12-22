@@ -465,14 +465,19 @@ bool ScanService::scanAndSaveItemsToDatabase(int collectionIndex,
   if (!m_scannedItems.ensure()) {
     return false;
   }
-  m_scannedItems.clear();
+  if (!m_scannedItems.clear()) {
+    emit errorOccurred(ErrorContext::error(ErrorCode::DatabaseQueryFailed,
+                                           "Failed to reset collection scan staging table",
+                                           "ScanService::scanAndSaveItemsToDatabase"));
+    return false;
+  }
 
   struct ScannedItemsTempTableCleanup {
     ScanService *self = nullptr;
     bool enabled = false;
     ~ScannedItemsTempTableCleanup() {
       if (enabled && self) {
-        self->m_scannedItems.clear();
+        (void)self->m_scannedItems.clear();
       }
     }
   } scannedItemsCleanup{this, true};
@@ -691,14 +696,19 @@ void ScanService::saveItemsToDatabase(int collectionIndex, const QStringList &fi
     return;
   }
 
-  m_scannedItems.clear();
+  if (!m_scannedItems.clear()) {
+    emit errorOccurred(ErrorContext::error(ErrorCode::DatabaseQueryFailed,
+                                           "Failed to reset collection scan staging table",
+                                           "ScanService::saveItemsToDatabase"));
+    return;
+  }
 
   struct ScannedItemsTempTableCleanup {
     ScanService *self = nullptr;
     bool enabled = false;
     ~ScannedItemsTempTableCleanup() {
       if (enabled && self) {
-        self->m_scannedItems.clear();
+        (void)self->m_scannedItems.clear();
       }
     }
   } scannedItemsCleanup{this, true};

@@ -210,6 +210,8 @@ private slots:
   void cancelAtIndexingProgress_rollsBackApply();
   void rescan_afterConcurrentCommit_preservesBothWrites();
   void persistentWriterLock_reportsPrepareFailureOnce();
+  void failedStagingReset_doesNotApplyStaleRows_data();
+  void failedStagingReset_doesNotApplyStaleRows();
   void genuineScanFailure_poisonsUuidForSession();
   void emptiedDirectoryRescan_prunesAllAndStampsMetadata();
   void missingDirectoryScan_reportsNotCompleted();
@@ -803,6 +805,104 @@ void TestScanServicePersist::persistentWriterLock_reportsPrepareFailureOnce() {
   QCOMPARE(err.source, QStringLiteral("ScanService::prepareCollectionForItemsInsert"));
   QVERIFY2(err.details.contains(QStringLiteral("locked")), qPrintable(err.details));
   QCOMPARE(itemCount(fx.db()), 0);
+}
+
+void TestScanServicePersist::failedStagingReset_doesNotApplyStaleRows_data() {
+  QTest::addColumn<bool>("streaming");
+  QTest::newRow("streaming") << true;
+  QTest::newRow("in-memory") << false;
+}
+
+void TestScanServicePersist::failedStagingReset_doesNotApplyStaleRows() {
+  QFETCH(bool, streaming);
+  PersistFixture fx;
+  QVERIFY(fx.opened());
+  QTemporaryDir media;
+  QVERIFY(media.isValid());
+  const QDir dir(media.path());
+  const QString previousPath = dir.filePath(QStringLiteral("previous.bin"));
+  const QString freshPath = dir.filePath(QStringLiteral("fresh.bin"));
+  const QString stalePath = dir.filePath(QStringLiteral("stale.bin"));
+  const CollectionConfig cfg = makeConfig(media.path());
+  QVERIFY(writeFile(previousPath, "previous"));
+  QVERIFY(fx.service()->ensureCollectionScanned(0, cfg));
+  QCOMPARE(itemCount(fx.db()), 1);
+
+  // Leave the staging row behind across the failed save and the retry.
+  const QString previousTime = QStringLiteral("2000-01-01T00:00:00Z");
+  const QString previousSignature = QStringLiteral("previous-scan");
+  QSqlQuery q(fx.db());
+  QVERIFY(q.prepare(QStringLiteral("UPDATE collections SET last_scanned = ?, dir_signature = ?")));
+  q.addBindValue(previousTime);
+  q.addBindValue(previousSignature);
+  QVERIFY(q.exec());
+  QCOMPARE(q.numRowsAffected(), 1);
+  QVERIFY(q.prepare(QStringLiteral("INSERT INTO temp.scanned_items "
+                                   "(path, rel_path, name, last_modified, file_size) "
+                                   "VALUES (?, 'stale.bin', 'stale', ?, 5)")));
+  q.addBindValue(stalePath);
+  q.addBindValue(previousTime);
+  QVERIFY(q.exec());
+  QVERIFY(q.exec(
+      QStringLiteral("CREATE TEMP TRIGGER fail_staging_reset BEFORE DELETE ON temp.scanned_items "
+                     "BEGIN SELECT RAISE(ABORT, 'injected staging reset failure'); END")));
+  QVERIFY(QFile::remove(previousPath));
+  QVERIFY(writeFile(freshPath, "fresh"));
+
+  QSignalSpy errors(fx.service(), &ScanService::errorOccurred);
+  if (streaming) {
+    QSignalSpy summaries(fx.service(), &ScanService::collectionScanSummary);
+    QVERIFY(!fx.service()->ensureCollectionScanned(0, cfg));
+    QCOMPARE(summaries.count(), 1);
+    QCOMPARE(summaries.first().at(1).toInt(), 0);
+    QCOMPARE(summaries.first().at(2).toInt(), 0);
+    QVERIFY(!summaries.first().at(3).toBool());
+  } else {
+    QCOMPARE(scanAndSave(fx.service(), cfg), QStringList{QStringLiteral("fresh.bin")});
+  }
+  QCOMPARE(errors.count(), 1);
+  const auto error = errors.first().first().value<ErrorUtils::ErrorContext>();
+  QCOMPARE(error.code, ErrorUtils::ErrorCode::DatabaseQueryFailed);
+  QVERIFY2(error.message.contains(QStringLiteral("scan staging table")), qPrintable(error.message));
+
+  QVERIFY(q.exec(QStringLiteral("SELECT path FROM temp.scanned_items")));
+  QVERIFY(q.next());
+  QCOMPARE(q.value(0).toString(), stalePath);
+  QVERIFY(!q.next());
+  QVERIFY(q.exec(QStringLiteral("SELECT path FROM items")));
+  QVERIFY(q.next());
+  QCOMPARE(q.value(0).toString(), previousPath);
+  QVERIFY(!q.next());
+  QVERIFY(q.exec(QStringLiteral("SELECT last_scanned, dir_signature FROM collections")));
+  QVERIFY(q.next());
+  QCOMPARE(q.value(0).toString(), previousTime);
+  QCOMPARE(q.value(1).toString(), previousSignature);
+  q.finish();
+  QVERIFY(q.exec(QStringLiteral("DROP TRIGGER temp.fail_staging_reset")));
+
+  // A genuine streaming failure suppresses retries for the collection on
+  // that service. Keep the connection (and its TEMP row) for the retry.
+  PreparedStatementCache retryCache;
+  retryCache.setDatabase(fx.db());
+  int retryTxnDepth = 0;
+  ScanService retry(fx.db(), retryCache, retryTxnDepth);
+  QSignalSpy retryErrors(&retry, &ScanService::errorOccurred);
+  if (streaming) {
+    QVERIFY(retry.ensureCollectionScanned(0, cfg));
+  } else {
+    QCOMPARE(scanAndSave(&retry, cfg), QStringList{QStringLiteral("fresh.bin")});
+  }
+  QCOMPARE(retryErrors.count(), 0);
+  QVERIFY(q.exec(QStringLiteral("SELECT path FROM items")));
+  QVERIFY(q.next());
+  QCOMPARE(q.value(0).toString(), freshPath);
+  QVERIFY(!q.next());
+  QVERIFY(q.exec(QStringLiteral("SELECT last_scanned, dir_signature FROM collections")));
+  QVERIFY(q.next());
+  QVERIFY(!q.value(0).toString().isEmpty());
+  QVERIFY(q.value(0).toString() != previousTime);
+  QVERIFY(!q.value(1).toString().isEmpty());
+  QVERIFY(q.value(1).toString() != previousSignature);
 }
 
 void TestScanServicePersist::genuineScanFailure_poisonsUuidForSession() {
