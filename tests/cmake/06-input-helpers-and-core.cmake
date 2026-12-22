@@ -257,6 +257,21 @@ kartend_add_test(NAME SearchHelpers
 
 # Exercise the live search bar and database worker in the shared MainWindow fixture.
 if (TARGET kartend_core)
+  kartend_add_test(NAME NavigationSearchContextReload
+    SOURCES modules/navigation/test_navigationsearchcontextreload.cpp
+            integration/mainwindowfixture.cpp
+    LINK ${KARTEND_AREA_LIBS} Qt6::Widgets Qt6::Sql
+  )
+  target_include_directories(test_navigationsearchcontextreload PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/integration
+    ${CMAKE_BINARY_DIR}/kartend_chrome_autogen/include
+    ${CMAKE_BINARY_DIR}/kartend_core_autogen/include
+    ${CMAKE_BINARY_DIR}/kartend_ui_autogen/include
+  )
+  set_tests_properties(NavigationSearchContextReload PROPERTIES
+    ENVIRONMENT "QT_QPA_PLATFORM=offscreen"
+    TIMEOUT 900
+  )
   add_test(NAME SearchClearOverlay
            COMMAND test_integration TestSearchManager testClearInFlightSearch)
   add_test(NAME SearchModeRescan
