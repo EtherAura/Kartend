@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Cancelling a collection scan at the end of indexing preserves the existing library entries.
 - The artwork assignment wizard no longer shows the previous item's preview
   image, or crashes, when you pick or skip an item before its images finish
   loading.

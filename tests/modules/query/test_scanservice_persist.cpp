@@ -206,6 +206,8 @@ private slots:
   void deleteThenRescan_prunesMissingFile();
   void cancelledSave_leavesCommittedStateIntact();
   void cancelledScan_doesNotPoisonRescan();
+  void cancelAtIndexingProgress_rollsBackApply_data();
+  void cancelAtIndexingProgress_rollsBackApply();
   void rescan_afterConcurrentCommit_preservesBothWrites();
   void persistentWriterLock_reportsPrepareFailureOnce();
   void genuineScanFailure_poisonsUuidForSession();
@@ -654,6 +656,90 @@ void TestScanServicePersist::cancelledScan_doesNotPoisonRescan() {
   QCOMPARE(itemCount(fx.db()), 2);
   QCOMPARE(itemBaseNames(fx.db()),
            (QSet<QString>{QStringLiteral("a.bin"), QStringLiteral("b.bin")}));
+}
+
+void TestScanServicePersist::cancelAtIndexingProgress_rollsBackApply_data() {
+  QTest::addColumn<int>("stagedCount");
+  QTest::newRow("empty-stage") << 0;
+  QTest::newRow("nonempty-stage") << 1;
+}
+
+void TestScanServicePersist::cancelAtIndexingProgress_rollsBackApply() {
+  QFETCH(int, stagedCount);
+  PersistFixture fx;
+  QVERIFY(fx.opened());
+
+  QTemporaryDir media;
+  QVERIFY(media.isValid());
+  const QDir dir(media.path());
+  const QString a = QStringLiteral("a.bin");
+  const QString b = QStringLiteral("b.bin");
+  const QString c = QStringLiteral("c.bin");
+  QVERIFY(writeFile(dir.filePath(a), "a"));
+  QVERIFY(writeFile(dir.filePath(b), "b"));
+
+  const CollectionConfig cfg = makeConfig(media.path());
+  auto *svc = fx.service();
+  QVERIFY(svc->ensureCollectionScanned(0, cfg));
+  QCOMPARE(itemBaseNames(fx.db()), (QSet<QString>{a, b}));
+
+  // Make both stamp values distinguishable from a rescan without waiting for
+  // the clock or filesystem timestamp to tick.
+  const QString previousTime = QStringLiteral("2000-01-01T00:00:00Z");
+  const QString previousSignature = QStringLiteral("previous-scan");
+  {
+    QSqlQuery stamp(fx.db());
+    QVERIFY(stamp.prepare(
+        QStringLiteral("UPDATE collections SET last_scanned = ?, dir_signature = ?")));
+    stamp.addBindValue(previousTime);
+    stamp.addBindValue(previousSignature);
+    QVERIFY(stamp.exec());
+    QCOMPARE(stamp.numRowsAffected(), 1);
+  }
+
+  QVERIFY(QFile::remove(dir.filePath(a)));
+  QVERIFY(QFile::remove(dir.filePath(b)));
+  if (stagedCount > 0) {
+    QVERIFY(writeFile(dir.filePath(c), "c"));
+  }
+
+  QSignalSpy summaries(svc, &ScanService::collectionScanSummary);
+  bool cancellationRequested = false;
+  // The direct slot runs on the test thread inside the scan's progress
+  // emission, so the flag is set before apply can proceed to pruning.
+  const auto cancelOnIndexing = connect(
+      svc, &ScanService::scanItemsProgress, this,
+      [&](int applied, int total) {
+        if (applied == stagedCount && total == stagedCount) {
+          svc->requestCancelScan();
+          cancellationRequested = true;
+        }
+      },
+      Qt::DirectConnection);
+  const bool success = svc->ensureCollectionScanned(0, cfg);
+  disconnect(cancelOnIndexing);
+  QVERIFY(cancellationRequested);
+  QCOMPARE(summaries.count(), 1);
+  QCOMPARE(summaries.first().at(1).toInt(), stagedCount);
+  QVERIFY(!summaries.first().at(3).toBool());
+  QCOMPARE(summaries.first().at(2).toInt(), 0);
+  QVERIFY(!success);
+  QCOMPARE(itemCount(fx.db()), 2);
+  QCOMPARE(itemBaseNames(fx.db()), (QSet<QString>{a, b}));
+  {
+    QSqlQuery stamp(fx.db());
+    QVERIFY(stamp.exec(QStringLiteral("SELECT last_scanned, dir_signature FROM collections")));
+    QVERIFY(stamp.next());
+    QCOMPARE(stamp.value(0).toString(), previousTime);
+    QCOMPARE(stamp.value(1).toString(), previousSignature);
+  }
+
+  QVERIFY(svc->ensureCollectionScanned(0, cfg));
+  QCOMPARE(summaries.count(), 2);
+  QVERIFY(summaries.last().at(3).toBool());
+  QCOMPARE(summaries.last().at(2).toInt(), stagedCount);
+  QCOMPARE(itemCount(fx.db()), stagedCount);
+  QCOMPARE(itemBaseNames(fx.db()), (stagedCount == 0 ? QSet<QString>{} : QSet<QString>{c}));
 }
 
 void TestScanServicePersist::rescan_afterConcurrentCommit_preservesBothWrites() {

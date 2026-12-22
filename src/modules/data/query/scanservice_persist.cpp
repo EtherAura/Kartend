@@ -371,6 +371,11 @@ bool ScanService::applyStagedScanResultsAttempt(
     maybeEmitScanProgress(clampedTotal, clampedTotal, true);
   }
 
+  // The last progress notification (the only one for an empty stage) can cancel the scan.
+  if (isScanCancelled()) {
+    return false;
+  }
+
   // Delete items no longer on disk. When the staged set is empty this is the
   // txn's first write, so it can hit BUSY_SNAPSHOT too — classify via the
   // error details it exposes.
