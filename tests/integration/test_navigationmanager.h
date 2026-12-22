@@ -29,6 +29,8 @@ private slots:
   void testUnsolicitedRangeBeforeRebuild();
   void testRangeOwnership_data();
   void testRangeOwnership();
+  void testBackgroundCountSuperseded_data();
+  void testBackgroundCountSuperseded();
   void testFolderOnlyStaleCount_data();
   void testFolderOnlyStaleCount();
 

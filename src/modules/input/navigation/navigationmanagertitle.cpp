@@ -182,6 +182,12 @@ void NavigationManager::onItemCountLoaded(int count, int requestToken) {
   }
 
   const int idx = (*m_currentCollectionIndex);
+  // Consume the refresh only after rejecting stale replies. A newer scan
+  // may already be verifying the same collection under a different token.
+  const bool backgroundRefresh =
+      m_backgroundCountRefreshToken == requestToken && m_itemsQueryContext.currentIndex == idx;
+  m_backgroundCountRefreshToken.reset();
+
   // Only Home's all-collections query can supply media without a host.
   const bool homeSearch = idx == -1 && m_hasItemsQueryContext &&
                           m_itemsQueryContext.currentIndex == -1 &&
@@ -206,15 +212,11 @@ void NavigationManager::onItemCountLoaded(int count, int requestToken) {
                                .arg(m_itemsViewGeneration)
                                .arg(requestToken);
 
-  qCWarning(lcScanFlow) << "onItemCountLoaded: count=" << count
-                        << "bgRefresh=" << m_backgroundCountRefreshInProgress
-                        << "bgIdx=" << m_backgroundCountRefreshCollectionIndex << "curIdx=" << idx;
+  qCWarning(lcScanFlow) << "onItemCountLoaded: count=" << count << "bgRefresh=" << backgroundRefresh
+                        << "curIdx=" << idx;
 
   bool selectLastAfterShrink = false;
-  if (m_backgroundCountRefreshInProgress && m_backgroundCountRefreshCollectionIndex == idx &&
-      scrollMgr()) {
-    m_backgroundCountRefreshInProgress = false;
-    m_backgroundCountRefreshCollectionIndex = -1;
+  if (backgroundRefresh && scrollMgr()) {
     const int currentViewItems = scrollMgr()->getTotalItems();
     qCWarning(lcScanFlow) << "bgRefresh path: currentViewItems=" << currentViewItems
                           << "count=" << count;

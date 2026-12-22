@@ -373,6 +373,97 @@ void TestNavigationManager::testRangeOwnership() {
   QCOMPARE(replies.at(2).stored, marker);
 }
 
+void TestNavigationManager::testBackgroundCountSuperseded_data() {
+  QTest::addColumn<bool>("backgroundShrink");
+  QTest::newRow("search-last-file") << false;
+  QTest::newRow("newer-background-shrink") << true;
+}
+
+void TestNavigationManager::testBackgroundCountSuperseded() {
+  QFETCH(bool, backgroundShrink);
+  QTemporaryDir media;
+  QVERIFY(media.isValid());
+  const QStringList paths{media.filePath(QStringLiteral("Jade.mp4")),
+                          media.filePath(QStringLiteral("Orbit.mp4")),
+                          media.filePath(QStringLiteral("Pearl.mp4"))};
+  for (const auto &path : paths) {
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    QCOMPARE(file.write("clip"), 4);
+  }
+  const auto collection = searchCollection(QStringLiteral("Clips"), media);
+  KartendTest::MainWindowFixture fixture([&] { seedSearchCollections({collection}); });
+  auto *win = fixture.window();
+  auto *app = win->getApplicationManager();
+  auto *db = qobject_cast<DatabaseManager *>(app->getDatabaseManager());
+  auto *nav = app->getNavigationManager();
+  auto *scroll = app->getScrollManager();
+  QVERIFY(db && nav && scroll);
+  QTRY_COMPARE_WITH_TIMEOUT(scroll->getFilePaths(), paths, 30000);
+  QCOMPARE(win->m_currentCollectionIndex, 0);
+
+  const QString uuid =
+      CollectionUtils::computeCollectionUuid(collection.name, collection.mediaDirectory);
+  if (backgroundShrink) {
+    // Model a scan that pruned the last row. Leave the directory signature
+    // unchanged so requesting the count doesn't start another scan.
+    KartendTest::InspectorDb inspector(db->databaseFilePath(), QStringLiteral("count-shrink"));
+    QVERIFY(inspector.isOpen());
+    QSqlQuery query(inspector.db());
+    QVERIFY(query.exec(QStringLiteral("PRAGMA busy_timeout=5000")));
+    QVERIFY(
+        query.prepare(QStringLiteral("DELETE FROM items WHERE collection_uuid = ? AND path = ?")));
+    query.addBindValue(uuid);
+    query.addBindValue(paths.last());
+    QVERIFY(query.exec());
+    QCOMPARE(query.numRowsAffected(), 1);
+  }
+
+  QSignalSpy requests(db, &DatabaseManager::requestFetchItemCount);
+  QSignalSpy replies(db, &DatabaseManager::itemCountLoadedWithToken);
+  QSignalSpy ranges(db, &DatabaseManager::requestFetchItemsRange);
+  QSignalSpy rebuilds(scroll, &ScrollManager::virtualScrollSetupComplete);
+  QVERIFY(requests.isValid() && replies.isValid() && ranges.isValid() && rebuilds.isValid());
+  nav->onBackgroundCollectionScanCompleted(uuid);
+  QCOMPARE(requests.size(), 1);
+  QCOMPARE(requests.first().at(0).value<CollectionContext>().currentIndex, 0);
+  QVERIFY(requests.first().at(2).toString().isEmpty());
+  const int staleToken = requests.first().at(3).toInt();
+
+  // Dispatch both requests in one GUI turn, before either worker reply can land.
+  const QString filter = backgroundShrink ? QString() : QStringLiteral("Pearl");
+  if (backgroundShrink) {
+    nav->onBackgroundCollectionScanCompleted(uuid);
+  } else {
+    nav->filterItems(filter);
+  }
+  QCOMPARE(requests.size(), 2);
+  QCOMPARE(requests.last().at(0).value<CollectionContext>().currentIndex, 0);
+  QCOMPARE(requests.last().at(2).toString(), filter);
+  const int freshToken = requests.last().at(3).toInt();
+  QVERIFY(freshToken != staleToken);
+  QVERIFY(replies.isEmpty());
+
+  QTRY_COMPARE_WITH_TIMEOUT(replies.size(), 2, 10000);
+  QCOMPARE(replies.first().at(1).toInt(), staleToken);
+  QCOMPARE(replies.first().at(0).toInt(), backgroundShrink ? 2 : 3);
+  QCOMPARE(replies.last().at(1).toInt(), freshToken);
+  QCOMPARE(replies.last().at(0).toInt(), backgroundShrink ? 2 : 1);
+  if (backgroundShrink) {
+    // The stale reply must not consume the newer refresh's in-place resize.
+    QCOMPARE(scroll->getTotalItems(), 2);
+    QCOMPARE(scroll->getFilePaths(), paths.mid(0, 2));
+    QVERIFY(rebuilds.isEmpty());
+    QVERIFY(ranges.isEmpty());
+  } else {
+    QCOMPARE(scroll->getTotalItems(), 1);
+    QTRY_COMPARE_WITH_TIMEOUT(scroll->getFilePaths(), QStringList{paths.last()}, 10000);
+    QVERIFY(std::ranges::any_of(ranges, [&](const auto &request) {
+      return request.at(2).toInt() == 0 && request.at(4).toString() == filter;
+    }));
+  }
+}
+
 void TestNavigationManager::testFolderOnlyStaleCount_data() {
   QTest::addColumn<QString>("filter");
   QTest::addColumn<int>("expectedCount");

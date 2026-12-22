@@ -10,6 +10,7 @@
 #include "setuputils.h"
 #include <functional>
 #include <memory>
+#include <optional>
 #include <QHash>
 #include <QList>
 #include <QObject>
@@ -295,6 +296,8 @@ private:
   // Monotonic token for count requests; used to ignore stale itemCount
   // responses.
   int m_itemCountRequestToken = 0;
+  // Only this request may resize the existing view and keep its loaded paths.
+  std::optional<int> m_backgroundCountRefreshToken;
   QWidget *m_itemsPage = nullptr;
   QWidget *m_itemsTopBar = nullptr;
   QStackedWidget *m_stackedWidget = nullptr;
@@ -353,7 +356,9 @@ private:
   [[nodiscard]] auto validateCollectionIndex(int collectionIndex) const -> bool;
   [[nodiscard]] auto handleSharedItemsNavigation(int collectionIndex) -> bool;
   auto prepareNonSharedNavigation(int collectionIndex) -> void;
-  auto loadCollectionData(int collectionIndex) -> void;
+  enum class CountPurpose { Foreground, BackgroundRefresh };
+  auto loadCollectionData(int collectionIndex, CountPurpose purpose = CountPurpose::Foreground)
+      -> void;
 
   // Attempts fast startup using cached counts to render immediately.
   // Returns true if cached count was used for immediate rendering.
@@ -361,7 +366,8 @@ private:
 
   [[nodiscard]] CollectionContext buildExpandedContextForIndex(int collectionIndex) const;
   [[nodiscard]] CollectionContext getOrBuildExpandedContext(int collectionIndex);
-  void requestItemCountForContext(const CollectionContext &context, const QString &filter);
+  void requestItemCountForContext(const CollectionContext &context, const QString &filter,
+                                  CountPurpose purpose = CountPurpose::Foreground);
 
   void persistCurrentSelection();
   void prepareForNonSharedNavigationHelper();
@@ -375,9 +381,6 @@ private:
   int m_startupSelectionRestoreIndex = -1; // See startupSelectionRestoreIndexForTesting
   QMetaObject::Connection m_cacheInvalidatedConnection; // One-shot connection for cache
                                                         // invalidation
-
-  bool m_backgroundCountRefreshInProgress = false;
-  int m_backgroundCountRefreshCollectionIndex = -1;
 
   // Set while the synthetic "Home" view (all root collections as tiles) is
   // active. While true, *m_currentCollectionIndex is -1 and Back is a no-op.
