@@ -21,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The artwork assignment wizard no longer shows the previous item's preview
+  image, or crashes, when you pick or skip an item before its images finish
+  loading.
 - itch.io import now finds Flatpak games when a folder, a link to a folder or a broken
   link occupies the native installation's database path.
 - Playlist export now asks before replacing an existing file when Kartend
