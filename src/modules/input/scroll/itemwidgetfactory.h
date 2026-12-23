@@ -155,6 +155,7 @@ public:
 
   // Total item count for adaptive chunk sizing
   void setTotalItemCount(int count) { m_totalItemCount = count; }
+  [[nodiscard]] int computeChunkSize() const;
 
   // Cached artwork paths for instant startup (bypasses artwork directory
   // lookup)
@@ -231,6 +232,7 @@ public:
 
   /**
    * @brief Record that the chunk at @p startIndex came back with zero rows.
+   * @param hasActivePlaceholder Retry immediately if a widget is waiting for this chunk.
    *
    * A legitimately-empty chunk previously stayed pending forever, so prefetch /
    * createMediaWidget never re-requested it and its slots showed "Loading..."
@@ -238,9 +240,17 @@ public:
    * transient count/filter over-report resolves quickly — then stop (leave it
    * pending) so a persistently-empty chunk can't spin a tight request loop.
    */
-  void onEmptyRangeResponse(int startIndex) {
-    if (++m_emptyRangeAttempts[startIndex] < kMaxEmptyRangeAttempts) {
-      m_pendingRangeRequests.remove(startIndex); // permit one more re-request
+  void onEmptyRangeResponse(int startIndex, bool hasActivePlaceholder = false) {
+    if (!m_pendingRangeRequests.contains(startIndex) ||
+        ++m_emptyRangeAttempts[startIndex] >= kMaxEmptyRangeAttempts) {
+      return;
+    }
+    if (hasActivePlaceholder) {
+      // Keep the chunk pending across the retry. A direct reply can clear it
+      // before emit returns, so don't touch the marker afterwards.
+      emit requestItemsRange(startIndex, computeChunkSize());
+    } else {
+      m_pendingRangeRequests.remove(startIndex); // request when it comes into view
     }
   }
 
@@ -366,7 +376,6 @@ private:
   int m_collectionColumnWidth = 150;                      // Collection column width for list mode
   int m_artworkColumnWidth = 32;                          // Artwork column width for list mode
 
-  [[nodiscard]] int computeChunkSize() const;
   void prefetchAdjacentChunks(int currentMediaIndex, int chunkSize);
 };
 

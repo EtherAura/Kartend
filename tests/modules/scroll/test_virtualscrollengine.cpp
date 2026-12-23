@@ -26,11 +26,13 @@
 #include "../../support/machomesandbox.h"
 #include "../../support/testsandbox.h"
 #include "applicationcontext.h"
+#include "artworkutils.h"
 #include "databasemanager.h"
 #include "gridlayoutcalculator.h"
 #include "itemwidget.h"
 #include "presearchstatemanager.h"
 #include "scrollmanager.h"
+#include "uiconstants/database.h"
 #include "virtualscrollmath.h"
 
 using VirtualScrollMath::IndexBand;
@@ -49,6 +51,11 @@ private slots:
   void restorePreSearchState_indexesOnlyRestoredWidgets();
   void scroll_unmapsEvictedWidgets();
   void scroll_reusedWidgetHasNewIndex();
+  void emptyRange_retriesStationaryPlaceholders();
+  void emptyRange_stopsAfterThreeRepliesUntilFreshView();
+  void emptyRange_defersOffscreenChunkUntilNeeded();
+  void emptyRange_handlesDirectRepliesToPartialChunk();
+  void emptyRange_usesFilteredUnifiedMediaIndex();
   void restorePreSearchState_distantViewportHasPathsBeforeNextReply();
   void restorePreSearchState_usesFilteredUnifiedMediaIndex();
   void restorePreSearchState_respectsNewDataAndSmallerStore();
@@ -96,22 +103,25 @@ void TestVirtualScrollEngine::initTestCase() {
 }
 
 namespace {
+constexpr int chunkSize = UIConstants::Database::RANGE_CHUNK_SIZE_DEFAULT;
+
 struct ScrollHarness {
-  explicit ScrollHarness(DatabaseManager *db) {
+  explicit ScrollHarness(DatabaseManager *db, QList<CollectionConfig> *collections = nullptr) {
     area.resize(800, 600);
     area.setWidget(new QWidget);
     ctx.ui.itemScrollArea = &area;
     ctx.ui.gridContainer = area.widget();
+    ctx.collection.collections = collections;
     ctx.managers.seedDatabaseRoles(db);
     ctx.managers.seedScrollRoles(&scroll);
     scroll.setupReferences(ScrollManagerSetup{.ctx = &ctx});
   }
 
-  void setupLargeGrid(int initialIndex) {
+  void setupLargeGrid(int initialIndex, int total = 1000) {
     CollectionContext view;
     view.config.gridLayout.gridWidth = 2;
     scroll.setInitialScrollIndex(initialIndex);
-    scroll.setupVirtualScrolling(1000, view);
+    scroll.setupVirtualScrolling(total, view);
   }
 
   QScrollArea area;
@@ -227,6 +237,185 @@ void TestVirtualScrollEngine::scroll_reusedWidgetHasNewIndex() {
   const int newIndex = scroll.getActiveWidgets().key(tile.data(), -1);
   QVERIFY(newIndex > 0);
   QCOMPARE(scroll.indexForWidget(tile), newIndex);
+}
+
+void TestVirtualScrollEngine::emptyRange_retriesStationaryPlaceholders() {
+  QTemporaryDir media;
+  QVERIFY(media.isValid());
+  ScrollHarness h(m_db.get());
+  auto &scroll = h.scroll;
+  QSignalSpy requests(&scroll, &ScrollManager::requestItemsRange);
+  h.setupLargeGrid(0, chunkSize);
+  // Let the scrollbar settle the viewport size before the reply. Growing the
+  // band would create a new widget and accidentally trigger a request.
+  scroll.updateVirtualView();
+  const auto &active = scroll.getActiveWidgets();
+  const auto slotsBefore = active.keys();
+  QVERIFY(slotsBefore.size() > 1 && slotsBefore.size() < chunkSize);
+  for (int index : slotsBefore) {
+    QVERIFY(active.value(index));
+    QVERIFY(active.value(index)->getFilePath().isEmpty());
+  }
+  const QVariantList expected{0, chunkSize};
+  QCOMPARE(requests.size(), 1);
+  QCOMPARE(requests.at(0), expected);
+
+  scroll.receiveItemsRange(0, {}, {}, {});
+  QCOMPARE(requests.size(), 2);
+  QCOMPARE(requests.at(1), expected);
+  for (int i = 0; i < 5; ++i) {
+    scroll.updateVirtualView();
+  }
+  QCOMPARE(requests.size(), 2);
+
+  QStringList paths;
+  QHash<QString, QString> names;
+  for (int i = 0; i < chunkSize; ++i) {
+    const QString path = media.filePath(QStringLiteral("game%1.rom").arg(i));
+    paths.append(path);
+    names[path] = QStringLiteral("Game\n%1").arg(i);
+  }
+  scroll.receiveItemsRange(0, paths, names, {});
+  QCOMPARE(requests.size(), 2);
+  for (int index : slotsBefore) {
+    QVERIFY(active.value(index));
+    QCOMPARE(active.value(index)->getFilePath(), paths.at(index));
+    QCOMPARE(active.value(index)->getItemName(), names.value(paths.at(index)));
+  }
+}
+
+void TestVirtualScrollEngine::emptyRange_stopsAfterThreeRepliesUntilFreshView() {
+  ScrollHarness h(m_db.get());
+  auto &scroll = h.scroll;
+  QSignalSpy requests(&scroll, &ScrollManager::requestItemsRange);
+  for (int view = 0; view < 2; ++view) {
+    requests.clear();
+    h.setupLargeGrid(0, chunkSize);
+    scroll.updateVirtualView();
+    for (int attempt = 1; attempt <= 3; ++attempt) {
+      QCOMPARE(requests.size(), attempt);
+      QCOMPARE(requests.at(attempt - 1), QVariantList({0, chunkSize}));
+      scroll.receiveItemsRange(0, {}, {}, {});
+    }
+    QCOMPARE(requests.size(), 3);
+    for (int i = 0; i < 5; ++i) {
+      scroll.updateVirtualView();
+    }
+    QCOMPARE(requests.size(), 3);
+  }
+}
+
+void TestVirtualScrollEngine::emptyRange_defersOffscreenChunkUntilNeeded() {
+  ScrollHarness h(m_db.get());
+  auto &scroll = h.scroll;
+  QSignalSpy requests(&scroll, &ScrollManager::requestItemsRange);
+  h.setupLargeGrid(0, 2 * chunkSize);
+  QCOMPARE(requests.size(), 2);
+  QCOMPARE(requests.at(0), QVariantList({0, chunkSize}));
+  QCOMPARE(requests.at(1), QVariantList({chunkSize, chunkSize}));
+  scroll.receiveItemsRange(chunkSize, {}, {}, {});
+  scroll.updateVirtualView();
+  QCOMPARE(requests.size(), 2);
+
+  // Retrying the visible chunk must leave its neighbour deferred. When that
+  // neighbour comes into view, its prefetch must see the retry in flight.
+  scroll.receiveItemsRange(0, {}, {}, {});
+  QCOMPARE(requests.size(), 3);
+  QCOMPARE(requests.at(2), QVariantList({0, chunkSize}));
+  auto *bar = h.area.verticalScrollBar();
+  bar->setValue(bar->maximum());
+  scroll.updateVirtualView();
+  QCOMPARE(requests.size(), 4);
+  QCOMPARE(requests.at(3), QVariantList({chunkSize, chunkSize}));
+  scroll.receiveItemsRange(chunkSize, {}, {}, {});
+  QCOMPARE(requests.size(), 5);
+  QCOMPARE(requests.at(4), QVariantList({chunkSize, chunkSize}));
+}
+
+void TestVirtualScrollEngine::emptyRange_handlesDirectRepliesToPartialChunk() {
+  QTemporaryDir media;
+  QVERIFY(media.isValid());
+  const QString first = media.filePath(QStringLiteral("game.rom"));
+  const QString second = media.filePath(QStringLiteral("game.rom.backup"));
+  CollectionContext view;
+  view.excludeSubfoldersFromSort = true;
+  view.filePaths = {first, QString()};
+  ScrollHarness h(m_db.get());
+  auto &scroll = h.scroll;
+  QSignalSpy requests(&scroll, &ScrollManager::requestItemsRange);
+  scroll.setupVirtualScrolling(2, view);
+  const auto &active = scroll.getActiveWidgets();
+  QVERIFY(active.value(0) && active.value(1));
+  QCOMPARE(active.value(0)->getFilePath(), first);
+  QVERIFY(active.value(1)->getFilePath().isEmpty());
+  QCOMPARE(requests.size(), 1);
+
+  // One more empty reply, then replace both widgets inside the retry signal.
+  connect(
+      &scroll, &ScrollManager::requestItemsRange, &scroll,
+      [&](int offset, int) {
+        if (requests.size() == 2) {
+          scroll.receiveItemsRange(offset, {}, {}, {});
+        } else {
+          scroll.receiveItemsRange(
+              offset, {first, second},
+              {{first, QStringLiteral("First")}, {second, QStringLiteral("Second")}}, {});
+        }
+      },
+      Qt::DirectConnection);
+  scroll.receiveItemsRange(0, {}, {}, {});
+  QCOMPARE(requests.size(), 3);
+  for (const auto &request : requests) {
+    QCOMPARE(request, QVariantList({0, chunkSize}));
+  }
+  QVERIFY(active.value(0) && active.value(1));
+  QCOMPARE(active.value(0)->getFilePath(), first);
+  QCOMPARE(active.value(1)->getFilePath(), second);
+  QCOMPARE(active.value(1)->getItemName(), QStringLiteral("Second"));
+}
+
+void TestVirtualScrollEngine::emptyRange_usesFilteredUnifiedMediaIndex() {
+  QTemporaryDir media;
+  QVERIFY(media.isValid());
+  QVERIFY(QDir(media.path()).mkdir(QStringLiteral("Folder")));
+  ArtworkUtils::DirectoryCache::instance().prewarmDirectories(
+      ArtworkUtils::artworkLookupDirectories(media.path()));
+  QList<CollectionConfig> collections(2);
+  collections[1].name = QStringLiteral("Child");
+  CollectionContext view;
+  view.currentIndex = 0;
+  view.hasSubcollectionOverride = true;
+  view.subcollectionOverride = {1};
+  view.config.mediaDirectory = media.path();
+  view.config.folderBrowsing.includeContentSubfolders = true;
+  view.config.folderBrowsing.showAllSubfolderItems = false;
+  view.config.hideMissingArtwork = true;
+  view.config.artworkDirectory = media.path();
+  view.config.showAllSubcollectionItems = true;
+  view.excludeSubfoldersFromSort = false;
+  view.sortMode = SortMode::NameDescending;
+  constexpr int totalMedia = UIConstants::Database::RANGE_CHUNK_LARGE_THRESHOLD + 1;
+  constexpr int largeChunk = UIConstants::Database::RANGE_CHUNK_SIZE_LARGE;
+  for (int i = 0; i < totalMedia; ++i) {
+    view.filePaths.append(media.filePath(QStringLiteral("Game%1.rom").arg(i)));
+  }
+  // The artwork filter keeps the two folders and the one unknown row.
+  // That row sorts last, but belongs at the end of the second large chunk.
+  view.filePaths[2 * largeChunk - 1].clear();
+  ScrollHarness h(m_db.get(), &collections);
+  auto &scroll = h.scroll;
+  QSignalSpy requests(&scroll, &ScrollManager::requestItemsRange);
+  scroll.setupVirtualScrolling(totalMedia + 2, view);
+  QCOMPARE(scroll.getSubcollectionCount(), 1);
+  QCOMPARE(scroll.getVirtualFolderCount(), 1);
+  QCOMPARE(scroll.getTotalItems(), 3);
+  QCOMPARE(scroll.getFilteredIndex(2), totalMedia + 1);
+  QVERIFY(scroll.getActiveWidgets().value(2));
+  QCOMPARE(requests.size(), 1);
+  QCOMPARE(requests.at(0), QVariantList({largeChunk, largeChunk}));
+  scroll.receiveItemsRange(largeChunk, {}, {}, {});
+  QCOMPARE(requests.size(), 2);
+  QCOMPARE(requests.at(1), QVariantList({largeChunk, largeChunk}));
 }
 
 void TestVirtualScrollEngine::restorePreSearchState_distantViewportHasPathsBeforeNextReply() {
