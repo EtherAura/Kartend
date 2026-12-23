@@ -142,9 +142,10 @@ void ScrollManager::cleanupActiveWidgets() {
 }
 
 void ScrollManager::savePreSearchState() {
-  if (m_preSearchStateManager && m_dataManager) {
-    m_preSearchStateManager->saveState(m_activeWidgets, *m_dataManager,
-                                       [this](int index) { return getFilteredIndex(index); });
+  if (m_preSearchStateManager && m_dataManager &&
+      m_preSearchStateManager->saveState(m_activeWidgets, *m_dataManager,
+                                         [this](int index) { return getFilteredIndex(index); })) {
+    rebuildWidgetIndex();
   }
 }
 
@@ -156,10 +157,15 @@ void ScrollManager::restorePreSearchState() {
   // Create position callback for widget repositioning
   auto getPositionFunc = [this](int index) -> QPoint { return getItemPosition(index); };
 
+  // Drop search-result lookups before the cache deletes those widgets.
+  m_widgetToIndex.clear();
   m_preSearchStateManager->restoreState(m_activeWidgets, *m_dataManager, m_virtualContainer,
                                         m_widgetPool.get(),
                                         m_ctx ? m_ctx->artworkManager() : nullptr, getPositionFunc,
                                         m_metrics.itemWidth, m_metrics.itemHeight);
+  // Restoring the scrollbar can materialize a temporary band before the
+  // saved widgets take its place. Only the final active set should resolve.
+  rebuildWidgetIndex();
 }
 
 auto ScrollManager::hasPreSearchState() const -> bool {

@@ -14,6 +14,7 @@
 
 #include <QDir>
 #include <QFileInfo>
+#include <QPointer>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSignalSpy>
@@ -43,6 +44,11 @@ public:
 
 private slots:
   void initTestCase();
+  void savePreSearchState_unmapsSavedWidgets();
+  void savePreSearchState_rejectedSaveKeepsCurrentMappings();
+  void restorePreSearchState_indexesOnlyRestoredWidgets();
+  void scroll_unmapsEvictedWidgets();
+  void scroll_reusedWidgetHasNewIndex();
   void restorePreSearchState_distantViewportHasPathsBeforeNextReply();
   void restorePreSearchState_usesFilteredUnifiedMediaIndex();
   void restorePreSearchState_respectsNewDataAndSmallerStore();
@@ -101,11 +107,127 @@ struct ScrollHarness {
     scroll.setupReferences(ScrollManagerSetup{.ctx = &ctx});
   }
 
+  void setupLargeGrid(int initialIndex) {
+    CollectionContext view;
+    view.config.gridLayout.gridWidth = 2;
+    scroll.setInitialScrollIndex(initialIndex);
+    scroll.setupVirtualScrolling(1000, view);
+  }
+
   QScrollArea area;
   ApplicationContext ctx;
   ScrollManager scroll;
 };
 } // namespace
+
+void TestVirtualScrollEngine::savePreSearchState_unmapsSavedWidgets() {
+  ScrollHarness h(m_db.get());
+  auto &scroll = h.scroll;
+  scroll.setupVirtualScrolling(3, {});
+  const auto saved = scroll.getActiveWidgets();
+  QCOMPARE(saved.size(), 3);
+  for (auto it = saved.cbegin(); it != saved.cend(); ++it) {
+    QCOMPARE(scroll.indexForWidget(it.value()), it.key());
+  }
+
+  scroll.savePreSearchState();
+  QVERIFY(scroll.hasPreSearchState());
+  QVERIFY(scroll.getActiveWidgets().isEmpty());
+  for (auto *widget : saved) {
+    QCOMPARE(scroll.indexForWidget(widget), -1);
+  }
+}
+
+void TestVirtualScrollEngine::savePreSearchState_rejectedSaveKeepsCurrentMappings() {
+  ScrollHarness h(m_db.get());
+  auto &scroll = h.scroll;
+  scroll.setupVirtualScrolling(3, {});
+  scroll.savePreSearchState();
+  QVERIFY(scroll.hasPreSearchState());
+  scroll.setupVirtualScrolling(2, {});
+  const auto results = scroll.getActiveWidgets();
+  QCOMPARE(results.size(), 2);
+
+  scroll.savePreSearchState();
+  QCOMPARE(scroll.getActiveWidgets(), results);
+  for (auto it = results.cbegin(); it != results.cend(); ++it) {
+    QCOMPARE(scroll.indexForWidget(it.value()), it.key());
+  }
+}
+
+void TestVirtualScrollEngine::restorePreSearchState_indexesOnlyRestoredWidgets() {
+  ScrollHarness h(m_db.get());
+  auto &scroll = h.scroll;
+  constexpr int visual = 500;
+  h.setupLargeGrid(visual);
+  const auto saved = scroll.getActiveWidgets();
+  QVERIFY(saved.value(visual));
+  scroll.savePreSearchState();
+  QVERIFY(scroll.hasPreSearchState());
+  scroll.setupVirtualScrolling(1, {}); // search result
+  h.setupLargeGrid(0);                 // collection rebuilt at the top
+  QPointer<ItemWidget> top = scroll.getActiveWidgets().value(0);
+  QVERIFY(top);
+
+  // The scrollbar can materialize a temporary band before the cache installs
+  // the saved widgets at the very same indices.
+  QPointer<ItemWidget> temporary;
+  const auto connection =
+      connect(h.area.verticalScrollBar(), &QScrollBar::valueChanged, &scroll, [&] {
+        scroll.updateVirtualView();
+        temporary = scroll.getActiveWidgets().value(visual);
+      });
+  scroll.restorePreSearchState();
+  disconnect(connection);
+  QVERIFY(top.isNull());
+  QVERIFY(temporary);
+  QVERIFY(temporary != saved.value(visual));
+  QCOMPARE(scroll.getActiveWidgets(), saved);
+  for (auto it = saved.cbegin(); it != saved.cend(); ++it) {
+    QCOMPARE(scroll.indexForWidget(it.value()), it.key());
+  }
+  QCOMPARE(scroll.indexForWidget(temporary), -1);
+}
+
+void TestVirtualScrollEngine::scroll_unmapsEvictedWidgets() {
+  ScrollHarness h(m_db.get());
+  h.setupLargeGrid(0);
+  auto &scroll = h.scroll;
+  const auto top = scroll.getActiveWidgets();
+  QVERIFY(top.value(0));
+  auto *bar = h.area.verticalScrollBar();
+  bar->setValue(bar->maximum() / 2);
+  scroll.updateVirtualView();
+  const auto &active = scroll.getActiveWidgets();
+  QVERIFY(!active.isEmpty());
+  for (auto it = top.cbegin(); it != top.cend(); ++it) {
+    QVERIFY(!active.contains(it.key()));
+    QCOMPARE(active.key(it.value(), -1), -1);
+    QCOMPARE(scroll.indexForWidget(it.value()), -1);
+  }
+}
+
+void TestVirtualScrollEngine::scroll_reusedWidgetHasNewIndex() {
+  ScrollHarness h(m_db.get());
+  h.setupLargeGrid(0);
+  auto &scroll = h.scroll;
+  QPointer<ItemWidget> tile = scroll.getActiveWidgets().value(0);
+  QVERIFY(tile);
+  QCOMPARE(scroll.indexForWidget(tile), 0);
+  auto *bar = h.area.verticalScrollBar();
+  bar->setValue(bar->maximum() / 3);
+  scroll.updateVirtualView();
+  QCOMPARE(scroll.getActiveWidgets().key(tile.data(), -1), -1);
+
+  // The first jump fills the new band before releasing the old one. A second
+  // disjoint band can now acquire those widgets from the pool.
+  bar->setValue(2 * bar->maximum() / 3);
+  scroll.updateVirtualView();
+  QVERIFY(tile);
+  const int newIndex = scroll.getActiveWidgets().key(tile.data(), -1);
+  QVERIFY(newIndex > 0);
+  QCOMPARE(scroll.indexForWidget(tile), newIndex);
+}
 
 void TestVirtualScrollEngine::restorePreSearchState_distantViewportHasPathsBeforeNextReply() {
   QTemporaryDir media;

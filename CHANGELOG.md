@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Right-click menus and middle-click previews keep working on game tiles
+  after you clear a search.
 - After clearing a search deep in a collection, you can select a game and press
   Enter to open it right away.
 - Search results now reflect the folder you're viewing and your latest sort order.
