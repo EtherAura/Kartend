@@ -1,13 +1,17 @@
 #ifndef PRESEARCHSTATEMANAGER_H
 #define PRESEARCHSTATEMANAGER_H
 
+#include <functional>
 #include <QHash>
+#include <QList>
 #include <QObject>
 #include <QPointer>
 #include <QScrollArea>
+#include <QString>
 class QScrollBar;
 class QWidget;
 class ItemWidget;
+class ScrollDataStore;
 class WidgetPoolManager;
 class IArtworkManager;
 
@@ -15,7 +19,7 @@ class IArtworkManager;
  * @brief Manages pre-search widget state for fast search result restoration.
  *
  * When a user begins a search, this manager saves the current widget state
- * (positions, scroll position, loaded artwork) so that exiting search can
+ * (loaded media rows, scroll position, artwork) so that exiting search can
  * instantly restore the view without reloading artwork from disk.
  */
 class PreSearchStateCache : public QObject {
@@ -53,10 +57,13 @@ public:
    * gridContainer so they survive virtual container cleanup.
    *
    * @param activeWidgets Current active widget map (will be cleared)
+   * @param store Media backing the current view
+   * @param getFilteredIndex Maps visual indices to actual indices in this view
    * @return true if state was saved, false if already had saved state or no
    * widgets
    */
-  bool saveState(QHash<int, ItemWidget *> &activeWidgets);
+  bool saveState(QHash<int, ItemWidget *> &activeWidgets, const ScrollDataStore &store,
+                 const std::function<int(int)> &getFilteredIndex);
 
   /**
    * @brief Restore saved widget state after search exit.
@@ -65,6 +72,7 @@ public:
    *
    * @param activeWidgets Current search result widgets (will be cleared and
    * replaced)
+   * @param store Original collection's store, possibly rebuilt with placeholders
    * @param virtualContainer Container to reparent widgets to
    * @param widgetPool Widget pool to clear (prevents double-delete)
    * @param artworkManager Artwork manager to clear references
@@ -73,8 +81,9 @@ public:
    * @param itemHeight Widget height
    * @return true if state was restored
    */
-  bool restoreState(QHash<int, ItemWidget *> &activeWidgets, QWidget *virtualContainer,
-                    WidgetPoolManager *widgetPool, IArtworkManager *artworkManager,
+  bool restoreState(QHash<int, ItemWidget *> &activeWidgets, ScrollDataStore &store,
+                    QWidget *virtualContainer, WidgetPoolManager *widgetPool,
+                    IArtworkManager *artworkManager,
                     const std::function<QPoint(int)> &getPositionFunc, int itemWidth,
                     int itemHeight);
 
@@ -87,7 +96,13 @@ private:
   QPointer<QScrollArea> m_scrollArea;
   QWidget *m_gridContainer = nullptr;
 
+  struct SavedMediaRow {
+    int mediaIndex;
+    QString rawPath;
+    QString name;
+  };
   QHash<int, ItemWidget *> m_savedWidgets;
+  QList<SavedMediaRow> m_savedMediaRows;
   int m_savedScrollPosition = 0;
 };
 

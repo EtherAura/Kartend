@@ -1,4 +1,4 @@
-// Unit tests for VirtualScrollEngine's visible-range math (Kartend-tacgk).
+// VirtualScrollEngine's visible-range math and pre-search viewport restoration.
 //
 // virtualscrollengine.cpp drives every large-collection scroll but had zero
 // tests — its visible-range math, recycle decisions, and edge clamping were
@@ -9,11 +9,27 @@
 // tested GridLayoutCalculator::getVisibleRowRange; the cases the issue called
 // out (item taller than the viewport, fractional scroll offsets) are exercised
 // against it here too.
+#include <memory>
 #include <utility>
 
+#include <QDir>
+#include <QFileInfo>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QSignalSpy>
+#include <QSqlDatabase>
+#include <QStandardPaths>
+#include <QTemporaryDir>
 #include <QTest>
 
+#include "../../support/machomesandbox.h"
+#include "../../support/testsandbox.h"
+#include "applicationcontext.h"
+#include "databasemanager.h"
 #include "gridlayoutcalculator.h"
+#include "itemwidget.h"
+#include "presearchstatemanager.h"
+#include "scrollmanager.h"
 #include "virtualscrollmath.h"
 
 using VirtualScrollMath::IndexBand;
@@ -21,7 +37,19 @@ using VirtualScrollMath::neededIndexBand;
 
 class TestVirtualScrollEngine : public QObject {
   Q_OBJECT
+public:
+  // Foundation must see the temporary home before QApplication starts.
+  static void initMain() { KartendTest::installMacHomeSandbox(); }
+
 private slots:
+  void initTestCase();
+  void restorePreSearchState_distantViewportHasPathsBeforeNextReply();
+  void restorePreSearchState_usesFilteredUnifiedMediaIndex();
+  void restorePreSearchState_respectsNewDataAndSmallerStore();
+  void clearFilter_keepsLoadedRowsAndWidgets();
+  void preSearchState_nextSaveForgetsOldRows_data();
+  void preSearchState_nextSaveForgetsOldRows();
+
   // neededIndexBand — band/overscan/clamp arithmetic.
   void neededIndexBand_zeroItems_isEmpty();
   void neededIndexBand_zeroColumns_isEmpty();
@@ -34,7 +62,273 @@ private slots:
   // getVisibleRowRange — scroll-offset -> visible-row mapping.
   void getVisibleRowRange_fractionalOffset_floorsToRow();
   void getVisibleRowRange_itemTallerThanViewport_showsOneRow();
+
+private:
+#ifndef Q_OS_MACOS
+  QTemporaryDir m_home;
+#endif
+  std::unique_ptr<DatabaseManager> m_db;
 };
+
+void TestVirtualScrollEngine::initTestCase() {
+#ifndef Q_OS_MACOS
+  QVERIFY(m_home.isValid());
+  QVERIFY(qputenv("HOME", m_home.path().toUtf8()));
+#endif
+  KartendTest::initSandboxedTestCase(QStringLiteral("kartend-test-virtualscrollengine"));
+  const QString dataDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+#ifndef Q_OS_WIN
+  QVERIFY(dataDir.startsWith(QDir::homePath() + '/'));
+#endif
+  QVERIFY(dataDir.contains(QStringLiteral("qttest")));
+  m_db = std::make_unique<DatabaseManager>(nullptr);
+  const auto db = QSqlDatabase::database(m_db->connectionName(), /*open=*/false);
+  QVERIFY(db.isOpen());
+  QVERIFY(db.tables().contains(QStringLiteral("items")));
+  QVERIFY(QFileInfo(db.databaseName()).isFile());
+  QCOMPARE(QFileInfo(db.databaseName()).absolutePath(), dataDir);
+}
+
+namespace {
+struct ScrollHarness {
+  explicit ScrollHarness(DatabaseManager *db) {
+    area.resize(800, 600);
+    area.setWidget(new QWidget);
+    ctx.ui.itemScrollArea = &area;
+    ctx.ui.gridContainer = area.widget();
+    ctx.managers.seedDatabaseRoles(db);
+    ctx.managers.seedScrollRoles(&scroll);
+    scroll.setupReferences(ScrollManagerSetup{.ctx = &ctx});
+  }
+
+  QScrollArea area;
+  ApplicationContext ctx;
+  ScrollManager scroll;
+};
+} // namespace
+
+void TestVirtualScrollEngine::restorePreSearchState_distantViewportHasPathsBeforeNextReply() {
+  QTemporaryDir media;
+  QVERIFY(media.isValid());
+  QVERIFY(QDir(media.path()).mkdir(QStringLiteral("Folder")));
+  CollectionContext view;
+  view.config.gridLayout.gridWidth = 2; // fits before and after the scrollbar appears
+  view.config.mediaDirectory = media.path();
+  view.config.folderBrowsing.includeContentSubfolders = true;
+  view.config.folderBrowsing.showAllSubfolderItems = false;
+  view.excludeSubfoldersFromSort = true;
+  constexpr int total = 2001;
+  constexpr int first = 1500;
+  constexpr int visual = first + 1; // one virtual folder before the media
+  const QString absolute = media.filePath(QStringLiteral("game.rom"));
+  const QString relative = QStringLiteral("game.rom.backup");
+  const QHash<QString, QString> names{{absolute, QStringLiteral("Custom\nTitle")},
+                                      {relative, QStringLiteral("game.rom")}};
+  ScrollHarness h(m_db.get());
+  auto &scroll = h.scroll;
+  scroll.setInitialScrollIndex(visual);
+  scroll.setupVirtualScrolling(total, view);
+  QCOMPARE(scroll.getVirtualFolderCount(), 1);
+  scroll.receiveItemsRange(first, {absolute, relative}, names, {});
+  const auto saved = scroll.getActiveWidgets();
+  QVERIFY(saved.value(visual));
+  QVERIFY(saved.value(visual + 1));
+  QVERIFY(saved.value(visual + 2)); // still a placeholder
+  QVERIFY(scroll.getFilePaths().at(first + 2).isEmpty());
+  QCOMPARE(saved.value(visual)->getFilePath(), absolute);
+  QCOMPARE(saved.value(visual)->getItemName(), names.value(absolute));
+  QCOMPARE(saved.value(visual + 1)->getFilePath(), media.filePath(relative));
+  QCOMPARE(saved.value(visual + 1)->getItemName(), names.value(relative));
+  const int position = h.area.verticalScrollBar()->value();
+  QVERIFY(position > 0);
+  scroll.savePreSearchState();
+  QVERIFY(scroll.hasPreSearchState());
+  QVERIFY(scroll.getActiveWidgets().isEmpty());
+
+  CollectionContext search = view;
+  search.suppressVirtualFolders = true;
+  const QString result = media.filePath(QStringLiteral("result.rom"));
+  const QString resultName = QStringLiteral("Search only");
+  scroll.setupVirtualScrolling(1, search);
+  scroll.receiveItemsRange(0, {result}, {{result, resultName}}, {});
+  QCOMPARE(scroll.filePathForVisualIndex(0), result);
+  QCOMPARE(scroll.getFileNames().value(result), resultName);
+  QVERIFY(scroll.getActiveWidgets().value(0));
+  scroll.savePreSearchState(); // refused, even though there are new active widgets
+  QVERIFY(scroll.getActiveWidgets().value(0));
+
+  // As in CurrentCollection search, rebuild from the count at the top. No
+  // range deliveries are connected, so the next lookup must use saved data.
+  QSignalSpy requests(&scroll, &ScrollManager::requestItemsRange);
+  scroll.setInitialScrollIndex(0);
+  scroll.setupVirtualScrolling(total, view);
+  QVERIFY(!requests.isEmpty());
+  for (const auto &request : requests) {
+    QVERIFY(request.at(0).toInt() + request.at(1).toInt() <= first);
+  }
+  QVERIFY(scroll.getFilePaths().at(first).isEmpty());
+  QVERIFY(scroll.getFileNames().isEmpty());
+  QString pathAtScroll;
+  const auto connection = connect(h.area.verticalScrollBar(), &QScrollBar::valueChanged, &scroll,
+                                  [&] { pathAtScroll = scroll.filePathForVisualIndex(visual); });
+  scroll.restorePreSearchState();
+  disconnect(connection);
+  QVERIFY(!scroll.hasPreSearchState());
+  QCOMPARE(h.area.verticalScrollBar()->value(), position);
+  QCOMPARE(scroll.getActiveWidgets(), saved);
+  QCOMPARE(scroll.getFilePaths().at(first), absolute);
+  QCOMPARE(scroll.getFilePaths().at(first + 1), relative);
+  QCOMPARE(pathAtScroll, absolute);
+  QCOMPARE(scroll.getFileNames(), names);
+  QCOMPARE(saved.value(visual)->getItemName(), scroll.getFileNames().value(absolute));
+  QCOMPARE(saved.value(visual + 1)->getItemName(), scroll.getFileNames().value(relative));
+  QCOMPARE(scroll.filePathForVisualIndex(visual), saved.value(visual)->getFilePath());
+  QCOMPARE(scroll.filePathForVisualIndex(visual + 1), saved.value(visual + 1)->getFilePath());
+  QVERIFY(scroll.getFilePaths().at(first + 2).isEmpty());
+  QVERIFY(scroll.filePathForVisualIndex(visual + 2).isEmpty());
+  QVERIFY(!scroll.getFilePaths().contains(result));
+  QVERIFY(!scroll.getFileNames().values().contains(resultName));
+
+  // Normal range delivery can replace a restored row and fill the hole.
+  const QString updated = media.filePath(QStringLiteral("updated.rom"));
+  const QString late = media.filePath(QStringLiteral("late.rom"));
+  scroll.receiveItemsRange(first + 1, {updated, late},
+                           {{updated, QStringLiteral("Updated")}, {late, QStringLiteral("Late")}},
+                           {});
+  QCOMPARE(scroll.getFileNames().value(updated), QStringLiteral("Updated"));
+  QCOMPARE(scroll.filePathForVisualIndex(visual + 1), updated);
+  QVERIFY(scroll.getActiveWidgets().value(visual + 1));
+  QCOMPARE(scroll.getActiveWidgets().value(visual + 1)->getItemName(), QStringLiteral("Updated"));
+  QCOMPARE(scroll.filePathForVisualIndex(visual + 2), late);
+  QVERIFY(scroll.getActiveWidgets().value(visual + 2));
+  QCOMPARE(scroll.getActiveWidgets().value(visual + 2)->getItemName(), QStringLiteral("Late"));
+}
+
+void TestVirtualScrollEngine::restorePreSearchState_usesFilteredUnifiedMediaIndex() {
+  QTemporaryDir media;
+  QVERIFY(media.isValid());
+  CollectionContext view;
+  view.config.mediaDirectory = media.path();
+  view.excludeSubfoldersFromSort = false;
+  view.sortMode = SortMode::NameAscending;
+  const QString match = media.filePath(QStringLiteral("game.rom"));
+  view.filePaths = {media.filePath(QStringLiteral("Zulu.rom")),
+                    media.filePath(QStringLiteral("Alpha.rom")), match};
+  view.fileNames[match] = QStringLiteral("Middle");
+  ScrollHarness h(m_db.get());
+  auto &scroll = h.scroll;
+  scroll.setupVirtualScrolling(3, view);
+  scroll.applyFilter(QStringLiteral("Middle"));
+  QCOMPARE(scroll.getTotalItems(), 1);
+  QCOMPARE(scroll.getFilteredIndex(0), 1); // visual 0 -> sorted 1 -> media 2
+  QCOMPARE(scroll.filePathForVisualIndex(0), match);
+  QVERIFY(scroll.getActiveWidgets().value(0));
+  scroll.savePreSearchState();
+
+  // The rebuilt placeholder store has neither the filter nor the permutation.
+  scroll.setupVirtualScrolling(3, {});
+  scroll.restorePreSearchState();
+  QCOMPARE(scroll.getFilePaths(), QStringList({QString(), QString(), match}));
+  QCOMPARE(scroll.getFileNames(), view.fileNames);
+  QCOMPARE(scroll.filePathForVisualIndex(2), match);
+}
+
+void TestVirtualScrollEngine::restorePreSearchState_respectsNewDataAndSmallerStore() {
+  QTemporaryDir media;
+  QVERIFY(media.isValid());
+  const QString old = media.filePath(QStringLiteral("old.rom"));
+  const QString renamed = media.filePath(QStringLiteral("renamed.rom"));
+  const QString unnamed = media.filePath(QStringLiteral("unnamed.rom"));
+  const QString blank = media.filePath(QStringLiteral("blank.rom"));
+  const QString trimmed = media.filePath(QStringLiteral("trimmed.rom"));
+  const QString fresh = media.filePath(QStringLiteral("fresh.rom"));
+  CollectionContext view;
+  view.excludeSubfoldersFromSort = true;
+  view.filePaths = {old, renamed, unnamed, blank, trimmed};
+  view.fileNames = {{old, QStringLiteral("Old")},
+                    {renamed, QStringLiteral("Original")},
+                    {blank, QString()},
+                    {trimmed, QStringLiteral("Removed")}};
+  ScrollHarness h(m_db.get());
+  auto &scroll = h.scroll;
+  scroll.setupVirtualScrolling(5, view);
+  QCOMPARE(scroll.getActiveWidgets().size(), 5);
+  scroll.savePreSearchState();
+  scroll.setupVirtualScrolling(4, {});
+  scroll.receiveItemsRange(0, {fresh, renamed},
+                           {{fresh, QStringLiteral("New")}, {renamed, QStringLiteral("Edited")}},
+                           {});
+  scroll.restorePreSearchState();
+  QCOMPARE(scroll.getFilePaths(), QStringList({fresh, renamed, unnamed, blank}));
+  QCOMPARE(scroll.getFileNames().value(fresh), QStringLiteral("New"));
+  QCOMPARE(scroll.getFileNames().value(renamed), QStringLiteral("Edited"));
+  QCOMPARE(scroll.getFileNames().value(unnamed), QStringLiteral("unnamed"));
+  QVERIFY(scroll.getFileNames().contains(blank));
+  QVERIFY(scroll.getFileNames().value(blank).isEmpty());
+  QVERIFY(!scroll.getFileNames().contains(old));
+  QVERIFY(!scroll.getFileNames().contains(trimmed));
+}
+
+void TestVirtualScrollEngine::clearFilter_keepsLoadedRowsAndWidgets() {
+  QTemporaryDir media;
+  QVERIFY(media.isValid());
+  CollectionContext view;
+  view.config.mediaDirectory = media.path();
+  view.filePaths = {media.filePath(QStringLiteral("Alpha.rom")),
+                    media.filePath(QStringLiteral("Beta.rom"))};
+  view.fileNames = {{view.filePaths.at(0), QStringLiteral("Alpha")},
+                    {view.filePaths.at(1), QStringLiteral("Beta")}};
+  ScrollHarness h(m_db.get());
+  auto &scroll = h.scroll;
+  scroll.setupVirtualScrolling(2, view);
+  const auto saved = scroll.getActiveWidgets();
+  QCOMPARE(saved.size(), 2);
+  scroll.savePreSearchState();
+  scroll.applyFilter(QStringLiteral("Beta"));
+  QCOMPARE(scroll.filePathForVisualIndex(0), view.filePaths.at(1));
+  scroll.clearFilter();
+  QVERIFY(!scroll.hasPreSearchState());
+  QCOMPARE(scroll.getActiveWidgets(), saved);
+  QCOMPARE(scroll.getFilePaths(), view.filePaths);
+  QCOMPARE(scroll.getFileNames(), view.fileNames);
+  QCOMPARE(scroll.filePathForVisualIndex(0), view.filePaths.at(0));
+}
+
+void TestVirtualScrollEngine::preSearchState_nextSaveForgetsOldRows_data() {
+  QTest::addColumn<bool>("discard");
+  QTest::newRow("after restore") << false;
+  QTest::newRow("after discard") << true;
+}
+
+void TestVirtualScrollEngine::preSearchState_nextSaveForgetsOldRows() {
+  QFETCH(bool, discard);
+  QTemporaryDir media;
+  QVERIFY(media.isValid());
+  ScrollHarness h(m_db.get());
+  auto &scroll = h.scroll;
+  const QString path = media.filePath(QStringLiteral("old.rom"));
+  scroll.setupVirtualScrolling(1, {});
+  scroll.receiveItemsRange(0, {path}, {{path, QStringLiteral("Old")}}, {});
+  QVERIFY(scroll.getActiveWidgets().value(0));
+  scroll.savePreSearchState();
+  QVERIFY(scroll.hasPreSearchState());
+  if (discard) {
+    auto *cache = scroll.findChild<PreSearchStateCache *>();
+    QVERIFY(cache);
+    cache->discardSavedState();
+  } else {
+    scroll.restorePreSearchState();
+  }
+  QVERIFY(!scroll.hasPreSearchState());
+
+  scroll.setupVirtualScrolling(1, {});
+  scroll.savePreSearchState(); // only a placeholder this time
+  QVERIFY(scroll.hasPreSearchState());
+  scroll.setupVirtualScrolling(1, {});
+  scroll.restorePreSearchState();
+  QVERIFY(scroll.getFilePaths().at(0).isEmpty());
+  QVERIFY(scroll.getFileNames().isEmpty());
+}
 
 void TestVirtualScrollEngine::neededIndexBand_zeroItems_isEmpty() {
   const IndexBand band = neededIndexBand(/*firstVisibleRow=*/0, /*lastVisibleRow=*/5,
