@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Right-clicking a Home search result no longer crashes Kartend. **Look up online**
+  now shows sites for that item's collection.
 - Folders now show only their own items when you use Random sort or browse
   very large collections.
 - Searching for a word inside a folder now shows matching items in that folder and its subfolders.

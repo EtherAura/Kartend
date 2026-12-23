@@ -637,6 +637,10 @@ if (TARGET kartend_core)
            COMMAND test_integration TestCollectionTreePanel
                    rightStickTree_cooldownCommitsOnlyTheRestingRow)
   set_tests_properties(InteractionTreeCooldown PROPERTIES TIMEOUT 900)
+
+  add_test(NAME InteractionHomeResultMenu
+           COMMAND test_integration TestInteractionManager testHomeResultMenu)
+  set_tests_properties(InteractionHomeResultMenu PROPERTIES TIMEOUT 900)
 endif()
 
 # Window fitting and touch input exercise real scroll areas on a virtual screen.
