@@ -36,7 +36,9 @@ struct Candidate {
 ///
 /// `candidateFiles` is a list of absolute paths the caller harvested
 /// from the artwork directory; the function takes care of basename
-/// extraction so callers can pass paths verbatim from QDir::entryList.
+/// extraction and hands each path back unchanged in Candidate::path.
+/// QDir::entryList returns bare file names, so callers must first make
+/// those absolute (QDir::absoluteFilePath).
 [[nodiscard]] QList<Candidate> rank(const QString &itemBaseName, const QStringList &candidateFiles,
                                     int maxResults = 12);
 
