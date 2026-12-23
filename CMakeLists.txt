@@ -307,9 +307,16 @@ set(KARTEND_TRANSLATION_BUILD_DIR "${CMAKE_CURRENT_BINARY_DIR}/translations")
 
 # Re-extract source strings via:
 #   cmake --build <build> --target update_translations
-# Each per-area OBJECT lib owns its own sources, so SOURCE_TARGETS must
-# enumerate every area lib (not just the INTERFACE aggregator, which has no
-# sources of its own) for lupdate to scan all tr() calls.
+# Each per-area OBJECT lib owns its own sources, so the call below hands
+# lupdate the files of every area lib plus the executable.
+#
+# Kartend-izis0: they go in as SOURCES / INCLUDE_DIRECTORIES after the target,
+# the signature every Qt we build against has. SOURCE_TARGETS is newer than
+# Qt 6.4, which drops the unknown keyword with its list, scans main.cpp alone
+# and marks the rest of the catalogue obsolete. Qt makes these paths absolute
+# at configure time, which breaks a generator expression, so the lists are
+# resolved here. Keeping only src/ leaves out generated files (moc, the
+# Windows .rc) and the Qt headers; .ui files stay in, they carry strings.
 #
 # Kartend-rp0hk: kartend_en.ts IS compiled and shipped, reversing Kartend-7oct.
 # That decision excluded it because "an all-English-source, no-translations .qm
@@ -324,12 +331,38 @@ set(KARTEND_TRANSLATION_BUILD_DIR "${CMAKE_CURRENT_BINARY_DIR}/translations")
 file(GLOB KARTEND_TS_FILES CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/translations/kartend_*.ts")
 
+set(KARTEND_LUPDATE_SOURCES "")
+set(KARTEND_LUPDATE_INCLUDE_DIRECTORIES "")
+foreach(_kartend_target IN LISTS KARTEND_AREA_LIBS ITEMS kartend)
+  get_property(_kartend_target_dir TARGET ${_kartend_target} PROPERTY SOURCE_DIR)
+  foreach(_kartend_property SOURCES INCLUDE_DIRECTORIES)
+    get_property(_kartend_paths TARGET ${_kartend_target} PROPERTY ${_kartend_property})
+    foreach(_kartend_path IN LISTS _kartend_paths)
+      if(_kartend_path MATCHES "\\$<")
+        message(FATAL_ERROR
+          "${_kartend_target} has a generator expression in ${_kartend_property}: "
+          "${_kartend_path}\nupdate_translations needs plain paths, or lupdate "
+          "misses the strings in those files.")
+      endif()
+      cmake_path(ABSOLUTE_PATH _kartend_path
+        BASE_DIRECTORY "${_kartend_target_dir}" NORMALIZE)
+      cmake_path(IS_PREFIX SRC_DIR "${_kartend_path}" NORMALIZE _kartend_in_src)
+      if(_kartend_in_src)
+        list(APPEND KARTEND_LUPDATE_${_kartend_property} "${_kartend_path}")
+      endif()
+    endforeach()
+  endforeach()
+endforeach()
+list(REMOVE_DUPLICATES KARTEND_LUPDATE_SOURCES)
+list(REMOVE_DUPLICATES KARTEND_LUPDATE_INCLUDE_DIRECTORIES)
+
 qt_add_lupdate(kartend
-  SOURCE_TARGETS
-    ${KARTEND_AREA_LIBS}
-    kartend
   TS_FILES
     ${KARTEND_TS_FILES}
+  SOURCES
+    ${KARTEND_LUPDATE_SOURCES}
+  INCLUDE_DIRECTORIES
+    ${KARTEND_LUPDATE_INCLUDE_DIRECTORIES}
 )
 
 if(KARTEND_TS_FILES)
