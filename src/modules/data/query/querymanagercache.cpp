@@ -1,7 +1,7 @@
 // Sorted-items + queryUuids temp-table cache cluster extracted from querymanager.cpp:
 //   - ensureQueryUuidsTempTable, clearQueryUuidsTempTable, populateQueryUuidsTempTable
 //   - buildUuidFilterClause, computeUuidListHash, ensureQueryUuidsPopulated
-//   - ensureSortedItemsCacheTable, clearSortedItemsCache, computeSortCacheHash
+//   - ensureSortedItemsCacheTable, clearSortedItemsCache, SortCacheRequest::hash
 //   - scheduleDeferredCacheBuild, performDeferredCacheBuild, populateSortedItemsCache
 // Members of QueryManager; access existing class state.
 #include "querymanager.h"
@@ -142,8 +142,6 @@ QString QueryManager::buildUuidFilterClause(const QStringList &uuids, bool &useT
   // Too many UUIDs - use temp table. Use EXISTS which is often faster than IN
   // for subqueries
   useTempTable = true;
-  // For items table: collection_uuid; for items_fts: collection_uuid
-  // The caller must use this in an EXISTS clause context
   return QStringLiteral("(SELECT 1 FROM query_uuids WHERE query_uuids.uuid = collection_uuid)");
 }
 
@@ -192,12 +190,11 @@ bool QueryManager::ensureQueryUuidsPopulated(const QStringList &uuids) {
 // ============================================================================
 // Sorted Items Cache - precomputed sort order for O(1) range lookups
 // ============================================================================
-// For large collections (>10k items), ORDER BY + OFFSET is extremely slow for
-// high offsets. Instead, we precompute the sorted order once into a temp table
-// with sequential position numbers, then use position-based range queries.
+// Precomputing positions avoids expensive ORDER BY + OFFSET queries on large
+// collections and keeps one shuffle across all pages of a Random sort.
 
 bool QueryManager::ensureSortedItemsCacheTable() {
-  // position is the 0-based index in sorted order, used for instant BETWEEN queries.
+  // position is the zero-based index in the current folder and sort order.
   return ensureTempTable("CREATE TEMP TABLE IF NOT EXISTS sorted_items_cache ("
                          "position INTEGER PRIMARY KEY, "
                          "path TEXT NOT NULL, "
@@ -212,39 +209,21 @@ void QueryManager::clearSortedItemsCache() {
   clearTempTable("sorted_items_cache");
 }
 
-QByteArray QueryManager::computeSortCacheHash(const QStringList &uuids, const QString &filter,
-                                              SortMode sortMode) {
-  // Pure generation-token hash — see querycachehash.h (Kartend-z8i0c).
-  // NB (Kartend-5jgg1): this hash keys ONLY on (uuids, filter, sortMode) — it
-  // does NOT fold in an items-content / items-generation token, so a rescan
-  // that mutates a collection's item set leaves the hash matching. Post-scan
-  // freshness is therefore the invalidation hook's job, NOT the hash's: a
-  // background rescan (on the scan worker) routes scan completion to this
-  // worker's invalidateQueryCaches() in DatabaseManager (Kartend-6r4g2).
-  return QueryCacheHash::sortCacheHash(uuids, filter, sortMode);
+QByteArray QueryManager::SortCacheRequest::hash() const {
+  // A rescan can change the items without changing the query. DatabaseManager
+  // routes scan completion to invalidateQueryCaches() for that case.
+  return QueryCacheHash::sortCacheHash(uuids, filter, sortMode, folder.subfolder, folder.rootOnly);
 }
 
-void QueryManager::scheduleDeferredCacheBuild(const QStringList &uuids, const QString &filter,
-                                              SortMode sortMode) {
-  // Schedule cache build to run after current event processing completes.
-  // This allows the slow-path query to return immediately while the cache
-  // builds in the background. Subsequent queries will use the cache once ready.
-  // Always record the latest parameters first: a rescheduled build must
-  // materialize the caller's current filter/sort, not the one captured when
-  // the pending flag was first set (rapid typing re-enters here per keystroke).
-  m_pendingCacheUuids = uuids;
-  m_pendingCacheFilter = filter;
-  m_pendingCacheSortMode = sortMode;
-
-  if (m_sortCacheBuildPending) {
-    return; // Already scheduled; the queued build picks up the params above
-  }
-
-  m_sortCacheBuildPending = true;
+void QueryManager::scheduleDeferredCacheBuild(const SortCacheRequest &request) {
+  // One queued invocation picks up the latest folder, filter and sort together.
+  const bool alreadyPending = m_pendingCacheBuild.has_value();
+  m_pendingCacheBuild = request;
+  if (alreadyPending) return;
 
   if (qEnvironmentVariableIsSet("KARTEND_RANGE_DIAG")) {
-    qCDebug(lcSearchDiag) << "[RangeDiag] Deferred cache build scheduled for" << uuids.size()
-                          << "uuids";
+    qCDebug(lcSearchDiag) << "[RangeDiag] Deferred cache build scheduled for"
+                          << request.uuids.size() << "uuids";
   }
 
   // Use queued invocation so this runs after the current function returns
@@ -252,7 +231,7 @@ void QueryManager::scheduleDeferredCacheBuild(const QStringList &uuids, const QS
 }
 
 void QueryManager::performDeferredCacheBuild() {
-  if (!m_sortCacheBuildPending) {
+  if (!m_pendingCacheBuild) {
     return;
   }
 
@@ -260,98 +239,44 @@ void QueryManager::performDeferredCacheBuild() {
     qCDebug(lcSearchDiag) << "[RangeDiag] Starting deferred cache build...";
   }
 
-  (void)populateSortedItemsCache(m_pendingCacheUuids, m_pendingCacheFilter, m_pendingCacheSortMode);
-
-  m_sortCacheBuildPending = false;
-  m_pendingCacheUuids.clear();
-  m_pendingCacheFilter.clear();
+  (void)populateSortedItemsCache(*m_pendingCacheBuild);
+  m_pendingCacheBuild.reset();
 }
 
-QString QueryManager::buildSortedSelectSql(const QStringList &uuids, bool useTempTable,
-                                           bool needsItemsTable, bool needsCollectionJoin,
-                                           bool useFts, bool isRandomSort, const QString &freeText,
-                                           const QString &tokenClausesSql, SortMode sortMode) {
-  QString sql;
-  QString filterClause;
-  if (!freeText.isEmpty() && !useFts) {
-    filterClause =
-        QString::fromLatin1((needsCollectionJoin || needsItemsTable) ? " AND i.name LIKE ?"
-                                                                     : " AND name LIKE ?") +
-        KartendDb::kLikeEscape; // Kartend-joird: bound needle is escaped
-  }
-
-  // (collection_uuid, path) is the item identity — emit one row per item so
-  // same-named files across subcollections produce distinct cache entries.
+QString QueryManager::buildSortedSelectSql(const SortCacheRequest &request, bool useTempTable,
+                                           bool joined, bool useFts, const QString &freeText,
+                                           const QString &tokenClausesSql) {
+  // Keep one row per (collection_uuid, path). FTS supplies matching IDs,
+  // while the outer items row supplies rel_path and all token columns.
+  const QString prefix = joined ? QStringLiteral("i.") : QString();
+  QString sql = joined
+                    ? QStringLiteral("SELECT i.path, i.collection_uuid FROM items i "
+                                     "LEFT JOIN collections c ON i.collection_uuid = c.uuid WHERE ")
+                    : QStringLiteral("SELECT path, collection_uuid FROM items WHERE ");
   if (useFts) {
-    // FTS-backed select: filter rowids via items_fts MATCH then resolve to
-    // items rows for collection joining. Mirrors fetchItemsRange's FTS branch
-    // so cache size matches count.
-    if (needsCollectionJoin || needsItemsTable) {
-      if (useTempTable) {
-        sql = "SELECT i.path, i.collection_uuid FROM items i "
-              "LEFT JOIN collections c ON i.collection_uuid = c.uuid "
-              "WHERE i.id IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?) AND EXISTS "
-              "(SELECT 1 FROM query_uuids WHERE query_uuids.uuid = i.collection_uuid)";
-      } else {
-        sql = "SELECT i.path, i.collection_uuid FROM items i "
-              "LEFT JOIN collections c ON i.collection_uuid = c.uuid "
-              "WHERE i.id IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?) "
-              "AND i.collection_uuid IN " +
-              buildUuidInClause(uuids.size());
-      }
-    } else {
-      if (useTempTable) {
-        sql = "SELECT path, collection_uuid FROM items_fts "
-              "WHERE items_fts MATCH ? AND EXISTS "
-              "(SELECT 1 FROM query_uuids WHERE query_uuids.uuid = collection_uuid)";
-      } else {
-        sql = "SELECT path, collection_uuid FROM items_fts "
-              "WHERE items_fts MATCH ? AND collection_uuid IN " +
-              buildUuidInClause(uuids.size());
-      }
-    }
-  } else if (needsCollectionJoin || needsItemsTable) {
-    // Join with collections to get collection name for sorting.
-    if (useTempTable) {
-      sql = "SELECT i.path, i.collection_uuid FROM items i "
-            "LEFT JOIN collections c ON i.collection_uuid = c.uuid "
-            "WHERE EXISTS (SELECT 1 FROM query_uuids WHERE query_uuids.uuid = "
-            "i.collection_uuid)" +
-            filterClause;
-    } else {
-      sql = "SELECT i.path, i.collection_uuid FROM items i "
-            "LEFT JOIN collections c ON i.collection_uuid = c.uuid "
-            "WHERE i.collection_uuid IN " +
-            buildUuidInClause(uuids.size()) + filterClause;
-    }
-  } else {
-    if (useTempTable) {
-      sql = "SELECT path, collection_uuid FROM items "
-            "WHERE EXISTS (SELECT 1 FROM query_uuids WHERE query_uuids.uuid = "
-            "collection_uuid)" +
-            filterClause;
-    } else {
-      sql = "SELECT path, collection_uuid FROM items "
-            "WHERE collection_uuid IN " +
-            buildUuidInClause(uuids.size()) + filterClause;
-    }
+    sql +=
+        prefix + QStringLiteral("id IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?) AND ");
   }
-
-  // Append parsed token clauses (played / tag / missing:artwork / favorite)
-  // before the ORDER BY so the cached result set matches what
-  // fetchItemCount/fetchItemsRange would produce for the same input.
+  if (useTempTable) {
+    sql += QStringLiteral("EXISTS (SELECT 1 FROM query_uuids WHERE query_uuids.uuid = ") + prefix +
+           QStringLiteral("collection_uuid)");
+  } else {
+    sql += prefix + QStringLiteral("collection_uuid IN ") + buildUuidInClause(request.uuids.size());
+  }
+  sql += request.folder.clause(joined);
+  if (!freeText.isEmpty() && !useFts) {
+    sql +=
+        QStringLiteral(" AND ") + prefix + QStringLiteral("name LIKE ?") + KartendDb::kLikeEscape;
+  }
   sql += tokenClausesSql;
 
-  // Apply sort order based on sortMode. No GROUP BY anymore, so reference
-  // the per-row columns directly instead of MIN/MAX aggregates.
-  //
   // Name sorts order by the `name` column, not `path`: items.path is absolute,
   // so a path sort groups items by their owning (sub)collection's directory.
   // When a shell collection aggregates several subcollections that surfaces as
   // a collection-then-name order instead of a flat name order. Ordering by
   // `name` also matches the slow-path QueryHelpers::orderByForSortMode.
-  if (!isRandomSort) {
-    switch (sortMode) {
+  if (request.sortMode != SortMode::Random) {
+    switch (request.sortMode) {
     case SortMode::NameDescending:
       sql += " ORDER BY name COLLATE NOCASE DESC";
       break;
@@ -368,10 +293,10 @@ QString QueryManager::buildSortedSelectSql(const QStringList &uuids, bool useTem
       sql += " ORDER BY i.file_size ASC, i.path COLLATE NOCASE";
       break;
     case SortMode::CollectionAscending:
-      sql += " ORDER BY c.name COLLATE NOCASE, path COLLATE NOCASE";
+      sql += " ORDER BY c.name COLLATE NOCASE, i.path COLLATE NOCASE";
       break;
     case SortMode::CollectionDescending:
-      sql += " ORDER BY c.name COLLATE NOCASE DESC, path COLLATE NOCASE";
+      sql += " ORDER BY c.name COLLATE NOCASE DESC, i.path COLLATE NOCASE";
       break;
     default:
       sql += " ORDER BY name COLLATE NOCASE";
@@ -461,18 +386,18 @@ bool QueryManager::insertSortedRows(QSqlQuery &selectQuery, bool isRandomSort,
   return true;
 }
 
-bool QueryManager::populateSortedItemsCache(const QStringList &uuids, const QString &filter,
-                                            SortMode sortMode) {
+bool QueryManager::populateSortedItemsCache(const SortCacheRequest &request) {
   // Kartend-kfnv7: a build queued behind teardown (e.g. the deferred
   // re-run from performDeferredCacheBuild) must not start at all.
   if (teardownRequested()) {
     return false;
   }
+  const auto &[uuids, filter, sortMode, folder] = request;
   if (!m_db.isOpen() || uuids.isEmpty()) {
     return false;
   }
 
-  const QByteArray newHash = computeSortCacheHash(uuids, filter, sortMode);
+  const QByteArray newHash = request.hash();
 
   // Skip if cache is valid and hash matches
   if (m_sortedItemsCacheValid && newHash == m_sortedItemsCacheHash) {
@@ -517,17 +442,11 @@ bool QueryManager::populateSortedItemsCache(const QStringList &uuids, const QStr
     }
   }
 
-  // Build the sorted result set once and insert with position numbers
-  // This is the expensive operation, but we only do it once per collection load
-  const QString trimmedFilter = filter.trimmed();
-  // Parse out structured tokens so the cache builder applies the same
-  // filter shape as fetchItemCount + fetchItemsRange. Cache invalidation
-  // continues to key on raw `trimmedFilter` (computeSortCacheHash) so a
-  // change in token expression rebuilds the cache.
-  const SearchQueryParser::SearchQuery parsedQuery = SearchQueryParser::parse(trimmedFilter);
+  // The cache key contains the complete trimmed filter, including structured tokens.
+  const SearchQueryParser::SearchQuery parsedQuery = SearchQueryParser::parse(filter);
   const QString freeText = parsedQuery.freeText.trimmed();
 
-  bool useTempTable = uuids.size() > MAX_UUIDS_FOR_IN_CLAUSE;
+  const bool useTempTable = uuids.size() > MAX_UUIDS_FOR_IN_CLAUSE;
   // A repopulation of query_uuids below runs INSIDE this build's outer
   // transaction, so its rows are only durable once that transaction commits.
   // If any later step fails, the guard's rollback restores the previous uuid
@@ -546,13 +465,11 @@ bool QueryManager::populateSortedItemsCache(const QStringList &uuids, const QStr
     if (!uuidMemoSettled) m_cachedQueryUuidsHash.clear();
   });
 
-  // Some sort modes need columns that are only available on the items table.
-  const bool needsItemsTable =
-      (sortMode == SortMode::DateAscending || sortMode == SortMode::DateDescending ||
-       sortMode == SortMode::SizeAscending || sortMode == SortMode::SizeDescending);
-  // For collection sorting, we need to join with collections table.
-  const bool needsCollectionJoin =
-      (sortMode == SortMode::CollectionAscending || sortMode == SortMode::CollectionDescending);
+  // Date, size and collection sorts use the joined SELECT and its i/c aliases.
+  const bool joined = sortMode == SortMode::DateAscending || sortMode == SortMode::DateDescending ||
+                      sortMode == SortMode::SizeAscending || sortMode == SortMode::SizeDescending ||
+                      sortMode == SortMode::CollectionAscending ||
+                      sortMode == SortMode::CollectionDescending;
 
   // When filtering, use FTS to match the semantics of fetchItemCount and the
   // slow-path fetchItemsRange. Mixing FTS-prefix counting with LIKE-substring
@@ -564,16 +481,12 @@ bool QueryManager::populateSortedItemsCache(const QStringList &uuids, const QStr
   const bool useFts = !ftsQuery.isEmpty();
 
   // Qualify token columns with the outer item source in each SELECT.
-  const QString tokenItemsAlias = (needsCollectionJoin || needsItemsTable) ? QStringLiteral("i")
-                                  : useFts ? QStringLiteral("items_fts")
-                                           : QStringLiteral("items");
-  const QueryHelpers::SearchTokenClauses tokenClauses =
-      QueryHelpers::buildSearchTokenClauses(parsedQuery, tokenItemsAlias);
+  const QueryHelpers::SearchTokenClauses tokenClauses = QueryHelpers::buildSearchTokenClauses(
+      parsedQuery, joined ? QStringLiteral("i") : QStringLiteral("items"));
 
   const bool isRandomSort = (sortMode == SortMode::Random);
   const QString sql =
-      buildSortedSelectSql(uuids, useTempTable, needsItemsTable, needsCollectionJoin, useFts,
-                           isRandomSort, freeText, tokenClauses.sql, sortMode);
+      buildSortedSelectSql(request, useTempTable, joined, useFts, freeText, tokenClauses.sql);
 
   QSqlQuery selectQuery(m_db);
   selectQuery.prepare(sql);
@@ -587,6 +500,9 @@ bool QueryManager::populateSortedItemsCache(const QStringList &uuids, const QStr
     for (const QString &uuid : uuids) {
       selectQuery.bindValue(bindPos++, uuid);
     }
+  }
+  if (!folder.subfolder.isEmpty()) {
+    selectQuery.bindValue(bindPos++, folder.likePattern());
   }
   if (!freeText.isEmpty() && !useFts) {
     selectQuery.bindValue(bindPos++, "%" + KartendDb::escapeLike(freeText) + "%");
