@@ -29,6 +29,7 @@
 #include "test_filtermanager.h"
 #include "test_interactionmanager.h"
 #include "test_kartmanager.h"
+#include "test_launchericon_sidebar.h"
 #include "test_launchflow.h"
 #include "test_librarytoolscontroller.h"
 #include "test_mainwindow_smoke.h"
@@ -173,6 +174,11 @@ const Suite kSuites[] = {
     {"TestCollectionTreePanel",
      [](int c, char **v) {
        TestCollectionTreePanel t;
+       return QTest::qExec(&t, c, v);
+     }},
+    {"TestLauncherIconSidebar",
+     [](int c, char **v) {
+       TestLauncherIconSidebar t;
        return QTest::qExec(&t, c, v);
      }},
     {"TestEventManagerDetailsPane",

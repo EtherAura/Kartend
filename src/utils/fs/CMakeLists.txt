@@ -10,6 +10,7 @@ target_sources(kartend_utils PRIVATE
   heroiclibrary.cpp
   itchlibrary.cpp
   kartlink.cpp
+  launchericon.cpp
   launcherprobe.cpp
   lutrislibrary.cpp
   multidisc.cpp
@@ -31,6 +32,7 @@ target_sources(kartend_utils PRIVATE
   heroiclibrary.h
   itchlibrary.h
   kartlink.h
+  launchericon.h
   launcherprobe.h
   lutrislibrary.h
   multidisc.h

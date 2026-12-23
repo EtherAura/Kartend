@@ -200,6 +200,13 @@ kartend_add_test(NAME DesktopEntry
   LINK kartend_utils
 )
 
+# The installed launcher's icon per import source (Kartend-lthng). Links
+# kartend_data for the source-id constants the helper's table must match.
+kartend_add_test(NAME LauncherIcon
+  SOURCES utils/fs/test_launchericon.cpp
+  LINK kartend_data kartend_api kartend_utils
+)
+
 kartend_add_test(NAME XdgGamesLibrary
   SOURCES utils/fs/test_xdggameslibrary.cpp
   LINK kartend_utils
