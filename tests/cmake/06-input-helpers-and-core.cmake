@@ -584,6 +584,17 @@ if (Python3_Interpreter_FOUND)
   )
 endif()
 
+# Windows bundled Qt version check (Kartend-wfhwd): the stdlib-only script that
+# reads the file version out of the staged Qt6Core.dll and fails below the Qt
+# versions reported to fix CVE-2026-16762, exercised against temporary
+# DLL-shaped fixtures, plus the Windows staging step's call to it.
+if (Python3_Interpreter_FOUND)
+  add_test(NAME WindowsBundledQtCheck
+    COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/../.scripts/tests/test_check_bundled_qt.py
+  )
+endif()
+
 # KARTEND_LTO switch (Kartend-un6vh): configures the project twice into
 # temporary dirs (configure only) and checks that KARTEND_LTO=OFF leaves -flto
 # out of compile_commands.json while the default keeps it, plus build.sh's
