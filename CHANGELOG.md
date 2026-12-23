@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- If you close Kartend while a collection is still loading, it now reopens
+  with the correct item selected.
 - If games in a collection get stuck on “Loading...”, Kartend now tries
   again without waiting for you to scroll.
 - Right-click menus and middle-click previews keep working on game tiles

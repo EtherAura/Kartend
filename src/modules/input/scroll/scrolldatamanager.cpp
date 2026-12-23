@@ -436,7 +436,8 @@ QList<int> ScrollDataStore::receiveItemsRange(int offset, const QStringList &pat
 
   for (int i = 0; i < paths.size(); ++i) {
     int index = offset + i;
-    if (index < m_filePaths.size()) {
+    // A cache gap consumes an offset but must not overwrite a row already loaded.
+    if (index < m_filePaths.size() && !paths[i].isEmpty()) {
       m_filePaths[index] = paths[i];
       m_fileNames[paths[i]] = names.value(paths[i]);
 
