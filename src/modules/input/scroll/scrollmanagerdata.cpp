@@ -221,16 +221,32 @@ void ScrollManager::receiveItemsRange(int offset, const QStringList &filePaths,
     }
   }
 
-  // Clear the fulfilled chunk from pending requests. An empty (zero-row)
-  // response goes through onEmptyRangeResponse instead, which permits a bounded
-  // number of re-requests then stops — keeping a legitimately-empty chunk from
-  // either looping tightly or staying stuck on "Loading..." forever
-  // (Kartend-ejsf).
   if (m_widgetFactory) {
     if (!filePaths.isEmpty()) {
       m_widgetFactory->clearPendingRangeRequest(offset);
     } else {
-      m_widgetFactory->onEmptyRangeResponse(offset);
+      // An empty reply won't replace existing placeholders, so widget creation
+      // won't request their chunk again. Its first row may already be loaded.
+      const int chunkSize = m_widgetFactory->computeChunkSize();
+      bool hasActivePlaceholder = false;
+      for (auto it = m_activeWidgets.cbegin(); it != m_activeWidgets.cend(); ++it) {
+        if (!it.value() || !it.value()->getFilePath().isEmpty()) {
+          continue;
+        }
+        const int actualIndex = getFilteredIndex(it.key());
+        if (m_dataManager->isSubcollectionIndex(actualIndex) ||
+            m_dataManager->isVirtualFolderIndex(actualIndex)) {
+          continue;
+        }
+        const int mediaIndex = m_dataManager->mediaIndexFromActual(actualIndex);
+        if (mediaIndex >= offset && mediaIndex - offset < chunkSize &&
+            m_dataManager->rawFilePath(mediaIndex).isEmpty()) {
+          hasActivePlaceholder = true;
+          break;
+        }
+      }
+      // A synchronous reply can replace widgets, so finish iterating first.
+      m_widgetFactory->onEmptyRangeResponse(offset, hasActivePlaceholder);
     }
   }
 
