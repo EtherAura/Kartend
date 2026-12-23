@@ -27,7 +27,9 @@ private slots:
   void refusesShapesItDoesNotUnderstand();
   void listsProgramsAcrossBottles();
   void keepsSameNamedBottlesApart();
+  void reportsAmbiguousBottleNames();
 #ifndef Q_OS_WIN
+  void countsLinkedBottlesOnceForAmbiguity();
   void readsEachBottleDirectoryOnce();
 #endif
   void discoversDefaultDataDir_data();
@@ -388,7 +390,71 @@ void TestBottlesLibrary::keepsSameNamedBottlesApart() {
   QVERIFY(parsed.programs.first().bottleDirectory.isEmpty());
 }
 
+void TestBottlesLibrary::reportsAmbiguousBottleNames() {
+  const auto config = [](const QByteArray &name) -> QByteArray {
+    return QByteArrayLiteral("External_Programs:\n"
+                             "    id-1:\n"
+                             "        name: Game\n"
+                             "Name: ") +
+           name + '\n';
+  };
+  const QString gaming = QStringLiteral("Gaming");
+
+  // Nothing to look in, or nothing there.
+  QVERIFY(!BottlesLibrary::isBottleNameAmbiguous(QString(), gaming));
+  const QString dataDir = newDataDir();
+  QVERIFY(!BottlesLibrary::isBottleNameAmbiguous(dataDir, gaming));
+  QVERIFY(QDir().mkpath(dataDir + QStringLiteral("/bottles")));
+  QVERIFY(!BottlesLibrary::isBottleNameAmbiguous(dataDir, gaming));
+
+  // A unique name, beside a longer one that contains it, a folder that only
+  // looks like it, and entries that are no readable bottle at all.
+  stageBottle(dataDir, QStringLiteral("Gaming"), config("Gaming"));
+  stageBottle(dataDir, QStringLiteral("Gaming-2"), config("Gaming Extra"));
+  stageBottle(dataDir, QStringLiteral("Tabbed"), "Name: Gaming\nExternal_Programs:\n\tid-1:\n");
+  stageBottle(dataDir, QStringLiteral("Unnamed"), "External_Programs: {}\n");
+  stageBottle(dataDir, QStringLiteral("Unnamed-2"), "External_Programs: {}\n");
+  writeFile(dataDir + QStringLiteral("/bottles/File"), "Name: Gaming\n");
+  QVERIFY(QDir().mkpath(dataDir + QStringLiteral("/bottles/No config")));
+  QVERIFY(QDir().mkpath(dataDir + QStringLiteral("/bottles/Folder config/bottle.yml")));
+  QVERIFY(!BottlesLibrary::isBottleNameAmbiguous(dataDir, gaming));
+  QVERIFY(!BottlesLibrary::isBottleNameAmbiguous(dataDir, QStringLiteral("Gaming Extra")));
+  QVERIFY(!BottlesLibrary::isBottleNameAmbiguous(dataDir, QStringLiteral("Unknown")));
+  QVERIFY(!BottlesLibrary::isBottleNameAmbiguous(dataDir, QString()));
+
+  // Two directories sharing a name, however the dumper quoted it.
+  stageBottle(dataDir, QStringLiteral("Gaming-3"), config("'Gaming'"));
+  QVERIFY(BottlesLibrary::isBottleNameAmbiguous(dataDir, gaming));
+  QVERIFY(!BottlesLibrary::isBottleNameAmbiguous(dataDir, QStringLiteral("Gaming Extra")));
+
+  // A bottle without programs is left out of bottles(), yet still has the name.
+  const QString bareDir = newDataDir();
+  stageBottle(bareDir, QStringLiteral("Gaming"), config("Gaming"));
+  stageBottle(bareDir, QStringLiteral("Gaming-2"), "External_Programs: {}\nName: Gaming\n");
+  QCOMPARE(BottlesLibrary::bottles(bareDir).size(), 1);
+  QVERIFY(BottlesLibrary::isBottleNameAmbiguous(bareDir, gaming));
+}
+
 #ifndef Q_OS_WIN
+void TestBottlesLibrary::countsLinkedBottlesOnceForAmbiguity() {
+  const QByteArray yaml = QByteArrayLiteral("External_Programs: {}\nName: Gaming\n");
+  const QString gaming = QStringLiteral("Gaming");
+  const QString dataDir = stageBottle(newDataDir(), QStringLiteral("Gaming"), yaml);
+  const QDir root(dataDir + QStringLiteral("/bottles"));
+  QVERIFY(QFile::link(root.filePath(gaming), root.filePath(QStringLiteral("A\nalias"))));
+  QVERIFY(QFile::link(root.filePath(gaming), root.filePath(QStringLiteral("Z alias"))));
+  QVERIFY(QFile::link(root.filePath(QStringLiteral("Missing")),
+                      root.filePath(QStringLiteral("Dangling alias"))));
+  QVERIFY(!BottlesLibrary::isBottleNameAmbiguous(dataDir, gaming));
+
+  // A bottle moved to another disk and linked back is a second directory.
+  const QString elsewhere = newDataDir();
+  writeFile(elsewhere + QStringLiteral("/bottle.yml"), yaml);
+  QVERIFY(
+      QFile::link(QFileInfo(elsewhere).absoluteFilePath(), root.filePath(QStringLiteral("Moved"))));
+  QVERIFY(BottlesLibrary::isBottleNameAmbiguous(dataDir, gaming));
+}
+
 void TestBottlesLibrary::readsEachBottleDirectoryOnce() {
   QVERIFY(m_dir.isValid());
   const QString firstDir = QStringLiteral("Z bottle with spaces");

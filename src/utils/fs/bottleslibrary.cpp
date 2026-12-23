@@ -155,6 +155,31 @@ QString unquotedKey(const QString &key) {
   return key;
 }
 
+/// Canonical directories under `<dataDir>/bottles/`, in entry-name order. One
+/// reached under several names (symlinks) is listed once.
+QStringList bottleDirectories(const QString &dataDir) {
+  QStringList directories;
+  if (dataDir.isEmpty()) {
+    return directories;
+  }
+  const QDir root(dataDir + QStringLiteral("/bottles"));
+  const QStringList names = root.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+  QSet<QString> seenDirectories;
+  for (const QString &name : names) {
+    const QString directory = QFileInfo(root.filePath(name)).canonicalFilePath();
+    if (directory.isEmpty() || seenDirectories.contains(directory)) {
+      continue;
+    }
+    seenDirectories.insert(directory);
+    directories.append(directory);
+  }
+  return directories;
+}
+
+Bottle readBottle(const QString &directory) {
+  return parseConfig(directory + QStringLiteral("/bottle.yml"));
+}
+
 } // namespace
 
 auto parseConfig(const QString &configPath) -> Bottle {
@@ -319,19 +344,9 @@ auto defaultDataDir() -> QString {
 
 auto bottles(const QString &dataDir) -> QList<Bottle> {
   QList<Bottle> found;
-  if (dataDir.isEmpty()) {
-    return found;
-  }
-  const QDir root(dataDir + QStringLiteral("/bottles"));
-  const QStringList names = root.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
-  QSet<QString> seenDirectories;
-  for (const QString &name : names) {
-    const QString directory = QFileInfo(root.filePath(name)).canonicalFilePath();
-    if (directory.isEmpty() || seenDirectories.contains(directory)) {
-      continue;
-    }
-    seenDirectories.insert(directory);
-    Bottle bottle = parseConfig(directory + QStringLiteral("/bottle.yml"));
+  const QStringList directories = bottleDirectories(dataDir);
+  for (const QString &directory : directories) {
+    Bottle bottle = readBottle(directory);
     if (bottle.name.isEmpty() || bottle.programs.isEmpty()) {
       continue;
     }
@@ -359,6 +374,24 @@ auto installedPrograms(const QString &dataDir) -> QList<Program> {
     return a.bottleDirectory < b.bottleDirectory;
   });
   return programs;
+}
+
+auto isBottleNameAmbiguous(const QString &dataDir, const QString &bottleName) -> bool {
+  if (bottleName.isEmpty()) {
+    return false; // also what parseConfig() reports for a config it cannot read
+  }
+  bool found = false;
+  const QStringList directories = bottleDirectories(dataDir);
+  for (const QString &directory : directories) {
+    if (readBottle(directory).name != bottleName) {
+      continue;
+    }
+    if (found) {
+      return true;
+    }
+    found = true;
+  }
+  return false;
 }
 
 auto stubLaunchArguments(const Program &program) -> QStringList {

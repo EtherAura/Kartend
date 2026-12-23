@@ -5,8 +5,10 @@
 // isArchiveFile) so the dry-run keeps judging exactly what a real launch
 // would execute.
 #include "launchcommandbuilder.h"
+#include "bottleslibrary.h"
 #include "collection/launcherconfig.h"
 #include "kartlink.h"
+#include "launcherimportservice.h"
 #include "launchmanager.h"
 #include "pathutils.h"
 
@@ -60,6 +62,7 @@ auto buildLaunchCommand(const LauncherConfig &launcher, const QString &collectio
   // target transparently, and keeps the preview honest about what executes.
   QString mediaArgument = filePath;
   QStringList stubArguments;
+  QString bottleName; // set only for a managed Bottles stub that names a bottle
   if (KartLink::isKartLinkPath(filePath)) {
     auto link = KartLink::read(filePath);
     if (link.isError()) {
@@ -84,6 +87,12 @@ auto buildLaunchCommand(const LauncherConfig &launcher, const QString &collectio
     // validated and dash-guarded below — it just contributes no flags.
     if (KartLink::isManagedStubPath(filePath)) {
       stubArguments = link.value().args;
+      if (link.value().source == QLatin1String(LauncherImportService::kSourceBottles)) {
+        const qsizetype option = stubArguments.indexOf(QStringLiteral("-b"));
+        if (option >= 0) {
+          bottleName = stubArguments.value(option + 1);
+        }
+      }
     }
   }
 
@@ -120,6 +129,20 @@ auto buildLaunchCommand(const LauncherConfig &launcher, const QString &collectio
                                "LaunchCommandBuilder::buildLaunchCommand")
         .withDetails(
             QString("File path '%1' would be parsed as a launcher option").arg(mediaArgument));
+  }
+
+  // Kartend-smnfq: Bottles lets several bottles share a display name, and
+  // `-b <name>` then names none of them, so the wrong game could start. Judged
+  // here rather than at import because a second bottle can appear at any time.
+  if (!bottleName.isEmpty() &&
+      BottlesLibrary::isBottleNameAmbiguous(BottlesLibrary::defaultDataDir(), bottleName)) {
+    return ErrorContext::error(ErrorCode::InvalidArgument,
+                               QObject::tr("More than one bottle is named \"%1\", so the wrong "
+                                           "game could start. Give one of the bottles a different "
+                                           "name in Bottles, then import from Bottles again.")
+                                   .arg(bottleName),
+                               "LaunchCommandBuilder::buildLaunchCommand")
+        .withDetails(QString("Shortcut '%1'").arg(filePath));
   }
 
   LaunchCommand cmd;

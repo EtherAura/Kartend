@@ -56,7 +56,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Bottles import ignores folders and broken links used as icons while still finding the games.
 - Bottles import keeps games from two bottles with the same name apart. Each
   game's title now names its bottle's folder, so both stay in the collection
-  after every import. Both still launch with the same bottle name for now.
+  after every import. While two bottles share a name, their games don't start,
+  since the wrong one could open; a message asks you to rename one of the
+  bottles and import again.
 - Bottles import lists games only once when a bottle folder also has a symbolic link.
 - Launcher imports skip artwork and preview videos when a game's shortcut cannot be saved.
 - Releasing the previous direction key no longer stops movement while you hold the new one.

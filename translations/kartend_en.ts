@@ -8844,12 +8844,17 @@ The app will still load, but please fix these — collections that share an iden
         <translation>Hashing ROM…</translation>
     </message>
     <message>
-        <location filename="../src/modules/input/launch/launchcommandbuilder.cpp" line="+47"/>
+        <location filename="../src/modules/input/launch/launchcommandbuilder.cpp" line="+49"/>
         <source>No launcher is set for &quot;%1&quot; — choose one in Settings › Collections › Launcher.</source>
         <translation>No launcher is set for &quot;%1&quot; — choose one in Settings › Collections › Launcher.</translation>
     </message>
     <message>
-        <location line="+131"/>
+        <location line="+91"/>
+        <source>More than one bottle is named &quot;%1&quot;, so the wrong game could start. Give one of the bottles a different name in Bottles, then import from Bottles again.</source>
+        <translation>More than one bottle is named &quot;%1&quot;, so the wrong game could start. Give one of the bottles a different name in Bottles, then import from Bottles again.</translation>
+    </message>
+    <message>
+        <location line="+61"/>
         <source>%1 would expand to &quot;%2&quot;, which the launcher would read as an option rather than a value.</source>
         <translation>%1 would expand to &quot;%2&quot;, which the launcher would read as an option rather than a value.</translation>
     </message>
