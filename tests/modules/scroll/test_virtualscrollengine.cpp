@@ -56,6 +56,11 @@ private slots:
   void emptyRange_defersOffscreenChunkUntilNeeded();
   void emptyRange_handlesDirectRepliesToPartialChunk();
   void emptyRange_usesFilteredUnifiedMediaIndex();
+  void countShrink_reissuesDiscardedRange_data();
+  void countShrink_reissuesDiscardedRange();
+  void countShrink_resetsDiscardedRangeRetries();
+  void countShrink_keepsInFlightRange_data();
+  void countShrink_keepsInFlightRange();
   void restorePreSearchState_distantViewportHasPathsBeforeNextReply();
   void restorePreSearchState_usesFilteredUnifiedMediaIndex();
   void restorePreSearchState_respectsNewDataAndSmallerStore();
@@ -416,6 +421,122 @@ void TestVirtualScrollEngine::emptyRange_usesFilteredUnifiedMediaIndex() {
   scroll.receiveItemsRange(largeChunk, {}, {}, {});
   QCOMPARE(requests.size(), 2);
   QCOMPARE(requests.at(1), QVariantList({largeChunk, largeChunk}));
+}
+
+void TestVirtualScrollEngine::countShrink_reissuesDiscardedRange_data() {
+  QTest::addColumn<QStringList>("discardedPaths");
+  QTest::newRow("empty") << QStringList{};
+  QTest::newRow("nonempty") << QStringList{QStringLiteral("old.rom")};
+}
+
+void TestVirtualScrollEngine::countShrink_reissuesDiscardedRange() {
+  QFETCH(QStringList, discardedPaths);
+  QTemporaryDir media;
+  QVERIFY(media.isValid());
+  const QString folderName = QStringLiteral("Folder");
+  QVERIFY(QDir(media.path()).mkdir(folderName));
+  CollectionContext view;
+  view.config.mediaDirectory = media.path();
+  view.config.folderBrowsing.includeContentSubfolders = true;
+  view.config.folderBrowsing.showAllSubfolderItems = false;
+  ScrollHarness h(m_db.get());
+  auto &scroll = h.scroll;
+  QSignalSpy requests(&scroll, &ScrollManager::requestItemsRange);
+  scroll.setupVirtualScrolling(2, view);
+  const auto &active = scroll.getActiveWidgets();
+  QPointer<ItemWidget> folder = active.value(0);
+  const auto folderIntact = [&] {
+    return scroll.getVirtualFolderCount() == 1 && folder && active.value(0) == folder.data() &&
+           folder->isVirtualFolder() && folder->virtualFolderPath() == folderName;
+  };
+  QVERIFY(folderIntact());
+  QVERIFY(active.value(1) && active.value(1)->getFilePath().isEmpty());
+  const QVariantList expected{0, chunkSize};
+  QCOMPARE(requests.size(), 1);
+  QCOMPARE(requests.at(0), expected);
+
+  scroll.updateMediaItemCount(0);
+  QCOMPARE(requests.size(), 1);
+  QCOMPARE(scroll.getTotalItems(), 1);
+  QVERIFY(folderIntact());
+  QVERIFY(!active.contains(1));
+
+  scroll.receiveItemsRange(0, discardedPaths, {}, {});
+  QCOMPARE(requests.size(), 1);
+  QVERIFY(scroll.getFilePaths().isEmpty());
+  QVERIFY(folderIntact());
+
+  // The folder keeps the total high enough for another in-place refresh.
+  scroll.updateMediaItemCount(1);
+  QVERIFY(folderIntact());
+  QVERIFY(active.value(1) && active.value(1)->getFilePath().isEmpty());
+  QCOMPARE(requests.size(), 2);
+  QCOMPARE(requests.at(1), expected);
+
+  const QString fresh = media.filePath(QStringLiteral("fresh.rom"));
+  scroll.receiveItemsRange(0, {fresh}, {{fresh, QStringLiteral("Fresh")}}, {});
+  QVERIFY(folderIntact());
+  QVERIFY(active.value(1));
+  QCOMPARE(active.value(1)->getFilePath(), fresh);
+  QCOMPARE(requests.size(), 2);
+}
+
+void TestVirtualScrollEngine::countShrink_resetsDiscardedRangeRetries() {
+  ScrollHarness h(m_db.get());
+  auto &scroll = h.scroll;
+  QSignalSpy requests(&scroll, &ScrollManager::requestItemsRange);
+  scroll.setupVirtualScrolling(1, {});
+  scroll.receiveItemsRange(0, {}, {}, {});
+  scroll.receiveItemsRange(0, {}, {}, {});
+  QCOMPARE(requests.size(), 3);
+
+  // The last attempt lands outside storage. The returning row gets a full budget.
+  scroll.updateMediaItemCount(0);
+  scroll.receiveItemsRange(0, {}, {}, {});
+  QCOMPARE(requests.size(), 3);
+  requests.clear();
+  scroll.updateMediaItemCount(1);
+  for (int attempt = 1; attempt <= 3; ++attempt) {
+    QCOMPARE(requests.size(), attempt);
+    QCOMPARE(requests.last(), QVariantList({0, chunkSize}));
+    scroll.receiveItemsRange(0, {}, {}, {});
+  }
+  QCOMPARE(requests.size(), 3);
+}
+
+void TestVirtualScrollEngine::countShrink_keepsInFlightRange_data() {
+  QTest::addColumn<int>("remaining");
+  QTest::newRow("offset stays in storage") << 1;
+  QTest::newRow("offset returns before reply") << 0;
+}
+
+void TestVirtualScrollEngine::countShrink_keepsInFlightRange() {
+  QFETCH(int, remaining);
+  ScrollHarness h(m_db.get());
+  auto &scroll = h.scroll;
+  QSignalSpy requests(&scroll, &ScrollManager::requestItemsRange);
+  h.setupLargeGrid(0, chunkSize + 1);
+  QCOMPARE(requests.size(), 2);
+  QCOMPARE(requests.at(0), QVariantList({0, chunkSize}));
+  QCOMPARE(requests.at(1), QVariantList({chunkSize, chunkSize}));
+
+  scroll.updateMediaItemCount(remaining);
+  QVERIFY(!scroll.getActiveWidgets().contains(1));
+  scroll.receiveItemsRange(chunkSize, {}, {}, {});
+  QCOMPARE(requests.size(), 2);
+
+  // Creating a new placeholder must still see the first chunk in flight.
+  scroll.updateMediaItemCount(2);
+  QVERIFY(scroll.getActiveWidgets().value(1));
+  QCOMPARE(requests.size(), 2);
+  for (int i = 0; i < 5; ++i) {
+    scroll.updateVirtualView();
+  }
+  QCOMPARE(requests.size(), 2);
+
+  scroll.receiveItemsRange(0, {}, {}, {});
+  QCOMPARE(requests.size(), 3);
+  QCOMPARE(requests.last(), QVariantList({0, chunkSize}));
 }
 
 void TestVirtualScrollEngine::restorePreSearchState_distantViewportHasPathsBeforeNextReply() {
