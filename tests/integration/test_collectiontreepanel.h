@@ -143,6 +143,15 @@ private slots:
 
   void navigationSide_isSharedBySidebarSettingsAndViewMenu();
   void detailsPaneSide_isSharedBySidebarSettingsControls();
+
+  // Kartend-auh7u: Side and Position are one setting shown twice on the
+  // Sidebar settings page. While the dialog is open an edit to either shows in
+  // the other at once, the Width/Height rows follow it, and OK saves the edit
+  // made last.
+  void detailsPaneSideControls_mirrorEachOtherWhileSettingsIsOpen();
+  void detailsPaneSideControls_saveTheLastEdit_data();
+  void detailsPaneSideControls_saveTheLastEdit();
+
   void detailsPaneFullHeight_preservesTopBottomAndOverlayPlacement_data();
   void detailsPaneFullHeight_preservesTopBottomAndOverlayPlacement();
   void detailsPaneJustification_movesBetweenRowsThroughSidebarSettings();

@@ -1,6 +1,7 @@
 #ifndef SIDEBARSLAYOUTPANEL_H
 #define SIDEBARSLAYOUTPANEL_H
 
+#include "collectiontypes.h"
 #include "isettingspanel.h"
 #include "retroarchicons.h"
 
@@ -17,8 +18,9 @@ struct SettingsModel;
 
 /// Kartend-auh7u: the per-collection "Sidebars" page — one place to set the
 /// SIDE and JUSTIFICATION of both side panels:
-///   • the details pane ("sidebar" in code; its own Details Pane page keeps
-///     its position control — both write cfg.sidebar.sidebarPosition), and
+///   • the details pane ("sidebar" in code; SidebarPanel keeps its Position
+///     control for the same cfg.sidebar.sidebarPosition, and the host dialog
+///     mirrors the two through paneSideChanged() and setPaneSide()), and
 ///   • the navigation sidebar (collection tree, Kartend-ob1c9).
 /// Justification chooses between the classic below-toolbar dock (toolbar
 /// spans the full window width) and a full-height dock (the panel spans the
@@ -38,7 +40,16 @@ public:
   void clear() override;
   void save() override;
 
+  /// Show @p side in the details pane's Side control, as if the user had
+  /// picked it there. Does nothing when the control already shows it.
+  void setPaneSide(DetailsPanePosition side);
+
 signals:
+  /// Emitted when the details pane's Side control changes, before changed(),
+  /// so the host can bring SidebarPanel's Position control into line before it
+  /// compares the form for edits.
+  void paneSideChanged(DetailsPanePosition side);
+
   /// Emitted on any field change (including during load(); the host dialog
   /// guards with its is-loading flag, same contract as every other panel).
   void changed();
@@ -77,11 +88,6 @@ private:
   /// Guards the repopulate handlers while load() sets the widgets, so
   /// restoring a saved system does not immediately overwrite itself.
   bool m_loadingSystemIcon = false;
-  /// The pane-side value as loaded — the one field ALIASED with the Details
-  /// Pane page's Position combo. save() writes it only when the user edited
-  /// it HERE; otherwise an untouched stale copy would overwrite an edit made
-  /// on the other page (both panels save in sequence, last writer wins).
-  int m_loadedPaneSideIndex = -1;
 };
 
 #endif // SIDEBARSLAYOUTPANEL_H

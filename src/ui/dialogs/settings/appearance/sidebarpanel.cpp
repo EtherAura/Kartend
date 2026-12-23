@@ -30,8 +30,13 @@ SidebarPanel::SidebarPanel(QWidget *parent) : QWidget(parent), ui(new Ui::Sideba
 
   // Position-driven width/height visibility — Right/Left exposes Width,
   // Top/Bottom exposes Height. Lock checkbox stays visible regardless.
+  // positionChanged() goes out before changed(); see its declaration.
   connect(ui->sidebarPositionComboBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-          [this](int) { onPositionChanged(); });
+          [this](int index) {
+            onPositionChanged();
+            emit positionChanged(static_cast<DetailsPanePosition>(index));
+            emit changed();
+          });
 
   connect(ui->sidebarBackgroundTypeComboBox, QOverload<int>::of(&QComboBox::currentIndexChanged),
           this, &SidebarPanel::onBackgroundTypeChanged);
@@ -154,6 +159,10 @@ void SidebarPanel::save() {
       static_cast<DetailsPaneTab>(ui->sidebarActiveTabComboBox->currentIndex());
 }
 
+void SidebarPanel::setPosition(DetailsPanePosition position) {
+  ui->sidebarPositionComboBox->setCurrentIndex(static_cast<int>(position));
+}
+
 void SidebarPanel::onPositionChanged() {
   const auto pos = static_cast<DetailsPanePosition>(ui->sidebarPositionComboBox->currentIndex());
   const bool horizontalDock = CollectionUtils::isDetailsPaneHorizontal(pos);
@@ -258,8 +267,9 @@ void SidebarPanel::connectChangeSignals() {
   const auto onCombo = QOverload<int>::of(&QComboBox::currentIndexChanged);
   const auto onSpin = QOverload<int>::of(&QSpinBox::valueChanged);
 
+  // sidebarPositionComboBox is wired in the constructor, where changed() has
+  // to follow positionChanged().
   connect(ui->sidebarModeComboBox, onCombo, this, &SidebarPanel::changed);
-  connect(ui->sidebarPositionComboBox, onCombo, this, &SidebarPanel::changed);
   connect(ui->sidebarWidthSpinBox, onSpin, this, &SidebarPanel::changed);
   connect(ui->sidebarHeightSpinBox, onSpin, this, &SidebarPanel::changed);
   connect(ui->sidebarWidthLockedCheckBox, &QCheckBox::toggled, this, &SidebarPanel::changed);

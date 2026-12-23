@@ -153,12 +153,18 @@ SettingsDialog::SettingsDialog(QWidget *parent, const QList<CollectionConfig> &i
 
   // Sidebars layout section (Kartend-auh7u) — side + justification for both
   // side panels, hosted on the SAME "Sidebar" page as the details-pane panel
-  // below it (folded per user decision 2026-08-17). Its pane-side combo
-  // intentionally aliases that panel's Position — last edit wins, both write
-  // cfg.sidebar.sidebarPosition.
+  // below it (folded per user decision 2026-08-17).
   ui->sidebarsLayoutPanel->setModel(&m_model);
   connect(ui->sidebarsLayoutPanel, &SidebarsLayoutPanel::changed, this,
           &SettingsDialog::checkForChanges);
+  // Its Side and the details-pane panel's Position both edit
+  // cfg.sidebar.sidebarPosition, so an edit to either shows in the other at
+  // once. The echo ends there: setting a combo to the index it already has
+  // emits nothing.
+  connect(ui->sidebarsLayoutPanel, &SidebarsLayoutPanel::paneSideChanged, ui->sidebarPanel,
+          &SidebarPanel::setPosition);
+  connect(ui->sidebarPanel, &SidebarPanel::positionChanged, ui->sidebarsLayoutPanel,
+          &SidebarsLayoutPanel::setPaneSide);
 
   // Subfolders panel: per-collection load/save; visibility of the dependent
   // options is internal to the panel.

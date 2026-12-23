@@ -23,10 +23,15 @@ constexpr int kTreeSideRightIndex = 1;
 SidebarsLayoutPanel::SidebarsLayoutPanel(QWidget *parent)
     : QWidget(parent), ui(new Ui::SidebarsLayoutPanel) {
   ui->setupUi(this);
+  // paneSideChanged() goes out before changed(); see its declaration.
+  connect(ui->paneSideComboBox, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+          [this](int index) {
+            emit paneSideChanged(static_cast<DetailsPanePosition>(index));
+            emit changed();
+          });
   for (QComboBox *combo :
-       {ui->paneSideComboBox, ui->paneJustificationComboBox, ui->paneScrollbarModeComboBox,
-        ui->treeSideComboBox, ui->treeJustificationComboBox, ui->treeScrollbarModeComboBox,
-        ui->treeModeComboBox}) {
+       {ui->paneJustificationComboBox, ui->paneScrollbarModeComboBox, ui->treeSideComboBox,
+        ui->treeJustificationComboBox, ui->treeScrollbarModeComboBox, ui->treeModeComboBox}) {
     connect(combo, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [this](int) { emit changed(); });
   }
@@ -150,11 +155,14 @@ void SidebarsLayoutPanel::setModel(SettingsModel *model) {
   m_model = model;
 }
 
+void SidebarsLayoutPanel::setPaneSide(DetailsPanePosition side) {
+  ui->paneSideComboBox->setCurrentIndex(static_cast<int>(side));
+}
+
 void SidebarsLayoutPanel::load() {
   const CollectionConfig *current = m_model ? m_model->currentWorkingCollection() : nullptr;
   if (!current) return;
   ui->paneSideComboBox->setCurrentIndex(static_cast<int>(current->sidebar.sidebarPosition));
-  m_loadedPaneSideIndex = ui->paneSideComboBox->currentIndex();
   ui->paneJustificationComboBox->setCurrentIndex(
       static_cast<int>(current->sidebar.sidebarJustification));
   ui->paneScrollbarModeComboBox->setCurrentIndex(
@@ -354,7 +362,6 @@ void SidebarsLayoutPanel::updateSystemIconState() {
 
 void SidebarsLayoutPanel::clear() {
   ui->paneSideComboBox->setCurrentIndex(static_cast<int>(DetailsPanePosition::Right));
-  m_loadedPaneSideIndex = ui->paneSideComboBox->currentIndex();
   ui->paneJustificationComboBox->setCurrentIndex(
       static_cast<int>(SidebarJustification::BelowToolbar));
   ui->paneScrollbarModeComboBox->setCurrentIndex(
@@ -397,12 +404,10 @@ void SidebarsLayoutPanel::clear() {
 void SidebarsLayoutPanel::save() {
   CollectionConfig *current = m_model ? m_model->currentWorkingCollection() : nullptr;
   if (!current) return;
-  // Aliased with the Details Pane page's Position: write only when edited
-  // HERE, so an untouched copy never overwrites the other page's edit.
-  if (ui->paneSideComboBox->currentIndex() != m_loadedPaneSideIndex) {
-    current->sidebar.sidebarPosition =
-        static_cast<DetailsPanePosition>(ui->paneSideComboBox->currentIndex());
-  }
+  // SidebarPanel::save() writes this field too, from its Position control. The
+  // host keeps the two controls equal, so the order of the saves is immaterial.
+  current->sidebar.sidebarPosition =
+      static_cast<DetailsPanePosition>(ui->paneSideComboBox->currentIndex());
   current->sidebar.sidebarJustification =
       static_cast<SidebarJustification>(ui->paneJustificationComboBox->currentIndex());
   current->sidebar.sidebarScrollbarMode =
