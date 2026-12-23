@@ -41,7 +41,16 @@ public:
   /// collection.
   void save() override;
 
+  /// Show @p position in the Position control, as if the user had picked it
+  /// there. Does nothing when the control already shows it.
+  void setPosition(DetailsPanePosition position);
+
 signals:
+  /// Emitted when the Position control changes, before changed(), so the host
+  /// can bring the page's other view of this setting (the Side control on
+  /// SidebarsLayoutPanel) into line before it compares the form for edits.
+  void positionChanged(DetailsPanePosition position);
+
   /// Emitted on any internal field change. Also fires during load() because
   /// programmatic setters trigger Qt's *Changed signals; the host dialog
   /// guards via its own is-loading flag.

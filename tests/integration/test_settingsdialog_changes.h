@@ -19,6 +19,16 @@ private slots:
   void spinBoxValueChangeMarksDirty();
   void comboIndexChangeMarksDirty();
   void revertingMutationReportsClean();
+
+  // Kartend-auh7u: the details pane's Side and Position controls are one
+  // setting. Reverting through the other control is a full revert, and neither
+  // control carries a side over from the collection shown before.
+  void revertingPaneSideThroughOtherControlReportsClean_data();
+  void revertingPaneSideThroughOtherControlReportsClean();
+  void switchingCollectionsShowsEachPaneSide();
+  void switchingAwayFromPaneSideEdit_data();
+  void switchingAwayFromPaneSideEdit();
+  void removingLastCollectionResetsPaneSide();
 };
 
 #endif // TEST_SETTINGSDIALOG_CHANGES_H

@@ -14,6 +14,7 @@
 #include "mocks/mockedmainwindowfixture.h"
 #include "navigationmanager.h"
 #include "overlayscrollbars.h"
+#include "settingsdialog.h"
 #include "settingskeys.h"
 #include "settingsmanager.h"
 #include "settingsutils.h"
@@ -39,6 +40,7 @@
 #include <QScrollBar>
 #include <QSettings>
 #include <QSignalSpy>
+#include <QStackedWidget>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
@@ -49,6 +51,7 @@
 #include <QWheelEvent>
 #include <QWidget>
 
+#include <functional>
 #include <optional>
 
 void TestCollectionTreePanel::hiddenTree_leavesNoIndicatorBehind() {
@@ -2170,6 +2173,181 @@ void TestCollectionTreePanel::detailsPaneSide_isSharedBySidebarSettingsControls(
   QVERIFY(savedRight.has_value());
   QCOMPARE(*savedRight, DetailsPanePosition::Right);
   QVERIFY(useSidebarSettings(DetailsPanePosition::Right, DetailsPanePosition::Right, QString{}));
+}
+
+namespace {
+
+/// One collection with its details pane docked Right, the starting point for
+/// the Side/Position tests. Puts a video in @p mediaDir, since the window opens
+/// only a collection that has something to show.
+CollectionConfig rightDockedCollection(const QTemporaryDir &mediaDir) {
+  QFile media(QDir(mediaDir.path()).filePath(QStringLiteral("clip.mp4")));
+  if (!media.open(QIODevice::WriteOnly) || media.write("fake video bytes") != 16) {
+    qFatal("failed to write the sample video");
+  }
+  CollectionConfig cfg;
+  cfg.name = QStringLiteral("Clips");
+  cfg.type = QStringLiteral("video");
+  cfg.mediaDirectory = mediaDir.path();
+  cfg.extensions = QStringList{QStringLiteral("mp4")};
+  cfg.sidebar.sidebarVisible = true;
+  cfg.sidebar.sidebarMode = DetailsPaneMode::Expand;
+  cfg.sidebar.sidebarPosition = DetailsPanePosition::Right;
+  return cfg;
+}
+
+/// Opens Settings through its action, shows the page holding Side and Position
+/// and runs @p interact inside the dialog's modal loop. A dialog that
+/// @p interact leaves open is closed without saving. Returns false when the
+/// dialog or its page did not appear.
+bool useSidebarPage(MainWindow *win, const std::function<void(SettingsDialog *)> &interact) {
+  auto *settings = win->findChild<QAction *>(QStringLiteral("actionSettings"));
+  if (!settings) return false;
+  bool shown = false;
+  QTimer::singleShot(0, win, [&]() {
+    auto *dialog = qobject_cast<SettingsDialog *>(QApplication::activeModalWidget());
+    if (!dialog) return;
+    const auto closeDialog = qScopeGuard([dialog]() {
+      if (dialog->isVisible()) {
+        dialog->done(QDialog::Rejected);
+      }
+    });
+    const auto *pages = dialog->findChild<QStackedWidget *>(QStringLiteral("pageStack"));
+    auto *page = dialog->findChild<QWidget *>(QStringLiteral("detailsPanePage"));
+    auto *categories = dialog->findChild<QListWidget *>(QStringLiteral("categoryList"));
+    if (!pages || !page || !categories) return;
+    // A category row stores the index of the page it opens in Qt::UserRole.
+    for (int row = 0; row < categories->count(); ++row) {
+      if (categories->item(row)->data(Qt::UserRole).toInt() == pages->indexOf(page)) {
+        categories->setCurrentRow(row);
+      }
+    }
+    if (!page->isVisible()) return;
+    shown = true;
+    interact(dialog);
+  });
+  settings->trigger();
+  return shown;
+}
+
+} // namespace
+
+void TestCollectionTreePanel::detailsPaneSideControls_mirrorEachOtherWhileSettingsIsOpen() {
+  QTemporaryDir mediaDir;
+  QVERIFY(mediaDir.isValid());
+  const CollectionConfig cfg = rightDockedCollection(mediaDir);
+  KartendTest::MainWindowFixture fixture([&cfg]() {
+    ApplicationContext seedCtx;
+    SettingsManager seedSettings(&seedCtx);
+    if (seedSettings.saveCollections({cfg}).isError()) {
+      qFatal("failed to seed the sandbox collection INI");
+    }
+  });
+  MainWindow *win = fixture.window();
+  QVERIFY(win);
+  win->show();
+  QVERIFY(QTest::qWaitForWindowExposed(win));
+  QTRY_VERIFY_WITH_TIMEOUT(win->m_currentCollectionIndex >= 0, 10000);
+
+  bool completed = false;
+  QVERIFY(useSidebarPage(win, [&completed](SettingsDialog *dialog) {
+    auto *side = dialog->findChild<QComboBox *>(QStringLiteral("paneSideComboBox"));
+    auto *position = dialog->findChild<QComboBox *>(QStringLiteral("sidebarPositionComboBox"));
+    auto *save = dialog->findChild<QPushButton *>(QStringLiteral("saveButton"));
+    auto *widthLabel = dialog->findChild<QWidget *>(QStringLiteral("label_sidebarWidth"));
+    auto *width = dialog->findChild<QWidget *>(QStringLiteral("sidebarWidthSpinBox"));
+    auto *heightLabel = dialog->findChild<QWidget *>(QStringLiteral("label_sidebarHeight"));
+    auto *height = dialog->findChild<QWidget *>(QStringLiteral("sidebarHeightSpinBox"));
+    QVERIFY(side && position && save && widthLabel && width && heightLabel && height);
+    QCOMPARE(side->currentIndex(), static_cast<int>(DetailsPanePosition::Right));
+    QCOMPARE(position->currentIndex(), static_cast<int>(DetailsPanePosition::Right));
+    QVERIFY(!save->isEnabled());
+
+    QSignalSpy sideChanges(side, &QComboBox::currentIndexChanged);
+    QSignalSpy positionChanges(position, &QComboBox::currentIndexChanged);
+    for (QComboBox *edited : {side, position}) {
+      const QComboBox *mirror = edited == side ? position : side;
+      for (const auto value : {DetailsPanePosition::Left, DetailsPanePosition::Top,
+                               DetailsPanePosition::Bottom, DetailsPanePosition::Right}) {
+        sideChanges.clear();
+        positionChanges.clear();
+        edited->setCurrentIndex(static_cast<int>(value));
+        QCOMPARE(mirror->currentIndex(), static_cast<int>(value));
+        QCOMPARE(edited->currentIndex(), static_cast<int>(value));
+        // One change each: the mirrored edit does not bounce back.
+        QCOMPARE(sideChanges.count(), 1);
+        QCOMPARE(positionChanges.count(), 1);
+
+        const bool usesHeight =
+            value == DetailsPanePosition::Top || value == DetailsPanePosition::Bottom;
+        QCOMPARE(widthLabel->isVisible(), !usesHeight);
+        QCOMPARE(width->isVisible(), !usesHeight);
+        QCOMPARE(heightLabel->isVisible(), usesHeight);
+        QCOMPARE(height->isVisible(), usesHeight);
+
+        // Right is the loaded value, so only the others are unsaved changes.
+        const bool edits = value != DetailsPanePosition::Right;
+        QCOMPARE(dialog->hasUnsavedChanges(), edits);
+        QCOMPARE(save->isEnabled(), edits);
+      }
+    }
+    completed = true;
+  }));
+  QVERIFY(completed);
+}
+
+void TestCollectionTreePanel::detailsPaneSideControls_saveTheLastEdit_data() {
+  QTest::addColumn<QString>("firstControl");
+  QTest::addColumn<QString>("lastControl");
+  QTest::addColumn<DetailsPanePosition>("saved");
+  const QString side = QStringLiteral("paneSideComboBox");
+  const QString position = QStringLiteral("sidebarPositionComboBox");
+  QTest::newRow("side-then-position") << side << position << DetailsPanePosition::Bottom;
+  QTest::newRow("position-then-side") << position << side << DetailsPanePosition::Top;
+}
+
+void TestCollectionTreePanel::detailsPaneSideControls_saveTheLastEdit() {
+  QFETCH(QString, firstControl);
+  QFETCH(QString, lastControl);
+  QFETCH(DetailsPanePosition, saved);
+
+  QTemporaryDir mediaDir;
+  QVERIFY(mediaDir.isValid());
+  const CollectionConfig cfg = rightDockedCollection(mediaDir);
+  KartendTest::MainWindowFixture fixture([&cfg]() {
+    ApplicationContext seedCtx;
+    SettingsManager seedSettings(&seedCtx);
+    if (seedSettings.saveCollections({cfg}).isError()) {
+      qFatal("failed to seed the sandbox collection INI");
+    }
+  });
+  MainWindow *win = fixture.window();
+  QVERIFY(win);
+  win->show();
+  QVERIFY(QTest::qWaitForWindowExposed(win));
+  QTRY_VERIFY_WITH_TIMEOUT(win->m_currentCollectionIndex >= 0, 10000);
+
+  bool accepted = false;
+  QVERIFY(useSidebarPage(win, [&](SettingsDialog *dialog) {
+    auto *first = dialog->findChild<QComboBox *>(firstControl);
+    auto *last = dialog->findChild<QComboBox *>(lastControl);
+    auto *buttons = dialog->findChild<QDialogButtonBox *>(QStringLiteral("buttonBox"));
+    QVERIFY(first && last && buttons);
+    first->setCurrentIndex(static_cast<int>(DetailsPanePosition::Left));
+    last->setCurrentIndex(static_cast<int>(saved));
+    QTest::mouseClick(buttons->button(QDialogButtonBox::Ok), Qt::LeftButton);
+    accepted = dialog->result() == QDialog::Accepted;
+  }));
+  QVERIFY(accepted);
+
+  // Reload the sandbox INI through an independent settings manager.
+  ApplicationContext readCtx;
+  SettingsManager reader(&readCtx);
+  QList<CollectionConfig> loaded;
+  reader.loadCollections(loaded);
+  QCOMPARE(loaded.size(), 1);
+  QCOMPARE(loaded.constFirst().name, cfg.name);
+  QCOMPARE(loaded.constFirst().sidebar.sidebarPosition, saved);
 }
 
 void TestCollectionTreePanel::detailsPaneFullHeight_preservesTopBottomAndOverlayPlacement_data() {

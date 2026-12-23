@@ -1,15 +1,22 @@
 #include "test_settingsdialog_changes.h"
 #include "applicationmanager.h"
 
+#include "../support/modalanswerqueue.h"
 #include "collection/collectionconfig.h"
+#include "createcollectiondialog.h"
 #include "settingsdialog.h"
 
+#include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QLineEdit>
 #include <QList>
+#include <QMessageBox>
+#include <QPushButton>
 #include <QSpinBox>
 #include <QTest>
+#include <QTimer>
+#include <QTreeWidget>
 
 namespace {
 
@@ -27,6 +34,38 @@ QList<CollectionConfig> singleCollection() {
   c.viewType = ViewType::Grid;
   return {c};
 }
+
+/// Two collections whose details panes sit on different sides.
+QList<CollectionConfig> rightAndBottomPanes() {
+  CollectionConfig right;
+  right.name = QStringLiteral("Right pane");
+  right.sidebar.sidebarPosition = DetailsPanePosition::Right;
+  CollectionConfig bottom;
+  bottom.name = QStringLiteral("Bottom pane");
+  bottom.sidebar.sidebarPosition = DetailsPanePosition::Bottom;
+  return {right, bottom};
+}
+
+/// The two controls that show the details pane's side, and the widgets around
+/// them that the collection-switching cases drive.
+struct PaneSideControls {
+  explicit PaneSideControls(const SettingsDialog &dialog)
+      : side(dialog.findChild<QComboBox *>(QStringLiteral("paneSideComboBox"))),
+        position(dialog.findChild<QComboBox *>(QStringLiteral("sidebarPositionComboBox"))),
+        tree(dialog.findChild<QTreeWidget *>(QStringLiteral("collectionTreeWidget"))),
+        save(dialog.findChild<QPushButton *>(QStringLiteral("saveButton"))) {}
+
+  [[nodiscard]] bool found() const { return side && position && tree && save; }
+  [[nodiscard]] bool bothShow(DetailsPanePosition value) const {
+    return side->currentIndex() == static_cast<int>(value) &&
+           position->currentIndex() == static_cast<int>(value);
+  }
+
+  QComboBox *side;
+  QComboBox *position;
+  QTreeWidget *tree;
+  QPushButton *save;
+};
 
 } // namespace
 
@@ -96,4 +135,139 @@ void TestSettingsDialogChanges::revertingMutationReportsClean() {
   spin->setValue(original);
   QVERIFY2(!dialog.hasUnsavedChanges(),
            "Reverting a spinbox to its original value must clear the dirty flag");
+}
+
+void TestSettingsDialogChanges::revertingPaneSideThroughOtherControlReportsClean_data() {
+  QTest::addColumn<QString>("edited");
+  QTest::addColumn<QString>("reverted");
+  const QString side = QStringLiteral("paneSideComboBox");
+  const QString position = QStringLiteral("sidebarPositionComboBox");
+  QTest::newRow("edit-side-revert-position") << side << position;
+  QTest::newRow("edit-position-revert-side") << position << side;
+}
+
+void TestSettingsDialogChanges::revertingPaneSideThroughOtherControlReportsClean() {
+  QFETCH(QString, edited);
+  QFETCH(QString, reverted);
+  SettingsDialog dialog(nullptr, singleCollection(), 0);
+  auto *editedCombo = dialog.findChild<QComboBox *>(edited);
+  auto *revertedCombo = dialog.findChild<QComboBox *>(reverted);
+  auto *save = dialog.findChild<QPushButton *>(QStringLiteral("saveButton"));
+  QVERIFY(editedCombo && revertedCombo && save);
+  const int original = editedCombo->currentIndex();
+  QCOMPARE(original, static_cast<int>(DetailsPanePosition::Right));
+  QVERIFY(!dialog.hasUnsavedChanges());
+
+  editedCombo->setCurrentIndex(static_cast<int>(DetailsPanePosition::Bottom));
+  QVERIFY(dialog.hasUnsavedChanges());
+  QVERIFY(save->isEnabled());
+
+  revertedCombo->setCurrentIndex(original);
+  QCOMPARE(editedCombo->currentIndex(), original);
+  QVERIFY2(!dialog.hasUnsavedChanges(),
+           "Restoring the side through the other control must clear the dirty flag");
+  QVERIFY(!save->isEnabled());
+}
+
+void TestSettingsDialogChanges::switchingCollectionsShowsEachPaneSide() {
+  SettingsDialog dialog(nullptr, rightAndBottomPanes(), 0);
+  const PaneSideControls controls(dialog);
+  QVERIFY(controls.found());
+  QVERIFY(controls.bothShow(DetailsPanePosition::Right));
+
+  // An unsaved change found on the way would raise a prompt; answer it so the
+  // test fails instead of hanging.
+  KartendTest::ModalAnswerQueue answers({});
+  for (const int index : {1, 0, 1}) {
+    controls.tree->setCurrentItem(controls.tree->topLevelItem(index));
+    QCOMPARE(dialog.getSelectedCollectionIndex(), index);
+    QVERIFY(
+        controls.bothShow(index == 0 ? DetailsPanePosition::Right : DetailsPanePosition::Bottom));
+    QVERIFY(!dialog.hasUnsavedChanges());
+    QVERIFY(!controls.save->isEnabled());
+  }
+  QCOMPARE(answers.texts, QStringList());
+}
+
+void TestSettingsDialogChanges::switchingAwayFromPaneSideEdit_data() {
+  QTest::addColumn<QString>("edited");
+  QTest::addColumn<QMessageBox::StandardButton>("answer");
+  QTest::addColumn<DetailsPanePosition>("kept");
+  const QString side = QStringLiteral("paneSideComboBox");
+  const QString position = QStringLiteral("sidebarPositionComboBox");
+  QTest::newRow("side-discarded") << side << QMessageBox::Discard << DetailsPanePosition::Right;
+  QTest::newRow("position-discarded")
+      << position << QMessageBox::Discard << DetailsPanePosition::Right;
+  QTest::newRow("side-saved") << side << QMessageBox::Save << DetailsPanePosition::Left;
+  QTest::newRow("position-saved") << position << QMessageBox::Save << DetailsPanePosition::Left;
+}
+
+void TestSettingsDialogChanges::switchingAwayFromPaneSideEdit() {
+  QFETCH(QString, edited);
+  QFETCH(QMessageBox::StandardButton, answer);
+  QFETCH(DetailsPanePosition, kept);
+  SettingsDialog dialog(nullptr, rightAndBottomPanes(), 0);
+  const PaneSideControls controls(dialog);
+  QVERIFY(controls.found());
+  auto *combo = dialog.findChild<QComboBox *>(edited);
+  QVERIFY(combo);
+  combo->setCurrentIndex(static_cast<int>(DetailsPanePosition::Left));
+
+  // Saving also reports that this dialog has no settings host to write the
+  // general settings through; the queue dismisses that box.
+  KartendTest::ModalAnswerQueue answers({answer});
+  controls.tree->setCurrentItem(controls.tree->topLevelItem(1));
+  QCOMPARE(answers.texts.size(), 1);
+  QCOMPARE(dialog.getSelectedCollectionIndex(), 1);
+  QVERIFY(controls.bothShow(DetailsPanePosition::Bottom));
+  QVERIFY(!dialog.hasUnsavedChanges());
+
+  controls.tree->setCurrentItem(controls.tree->topLevelItem(0));
+  QCOMPARE(answers.texts.size(), 1);
+  QCOMPARE(dialog.getSelectedCollectionIndex(), 0);
+  QVERIFY(controls.bothShow(kept));
+  QVERIFY(!dialog.hasUnsavedChanges());
+  QCOMPARE(dialog.getCollections().at(0).sidebar.sidebarPosition, kept);
+  QCOMPARE(dialog.getCollections().at(1).sidebar.sidebarPosition, DetailsPanePosition::Bottom);
+}
+
+void TestSettingsDialogChanges::removingLastCollectionResetsPaneSide() {
+  QList<CollectionConfig> collections = singleCollection();
+  collections[0].sidebar.sidebarPosition = DetailsPanePosition::Bottom;
+  SettingsDialog dialog(nullptr, collections, 0);
+  const PaneSideControls controls(dialog);
+  QVERIFY(controls.found());
+  QVERIFY(controls.bothShow(DetailsPanePosition::Bottom));
+  auto *remove = dialog.findChild<QPushButton *>(QStringLiteral("removeCollectionButton"));
+  QVERIFY(remove);
+
+  // Confirm the removal, then name the replacement collection the dialog asks
+  // for. The form has been cleared by the time that second dialog opens.
+  bool resetWhileEmpty = false;
+  QTimer driver;
+  driver.setInterval(0);
+  connect(&driver, &QTimer::timeout, &dialog, [&]() {
+    QWidget *modal = QApplication::activeModalWidget();
+    if (auto *box = qobject_cast<QMessageBox *>(modal)) {
+      if (auto *yes = box->button(QMessageBox::Yes)) {
+        yes->click();
+      } else {
+        box->reject();
+      }
+    } else if (auto *create = qobject_cast<CreateCollectionDialog *>(modal)) {
+      resetWhileEmpty =
+          controls.bothShow(DetailsPanePosition::Right) && !dialog.hasUnsavedChanges();
+      create->findChild<QLineEdit *>()->setText(QStringLiteral("Replacement"));
+      create->accept();
+    }
+  });
+  driver.start();
+  remove->click();
+  driver.stop();
+
+  QVERIFY(resetWhileEmpty);
+  QCOMPARE(dialog.getCollections().size(), 1);
+  QCOMPARE(dialog.getCollections().at(0).name, QStringLiteral("Replacement"));
+  QVERIFY(controls.bothShow(DetailsPanePosition::Right));
+  QVERIFY(!controls.save->isEnabled());
 }
