@@ -26,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with the correct item selected.
 - If games in a collection get stuck on “Loading...”, Kartend now tries
   again without waiting for you to scroll.
+- An item no longer gets stuck on “Loading...” when a collection briefly
+  shrinks and grows again during a background refresh.
 - Right-click menus and middle-click previews keep working on game tiles
   after you clear a search.
 - After clearing a search deep in a collection, you can select a game and press

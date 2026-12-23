@@ -140,6 +140,11 @@ void ScrollManager::receiveItemsRange(int offset, const QStringList &filePaths,
                                .arg(m_dataManager ? m_dataManager->fileCount() : -1);
 
   if (offset < 0 || offset >= m_dataManager->fileCount()) {
+    // A count refresh can remove a chunk while its request is in flight.
+    // Retire the request so the chunk can load again if the collection grows.
+    if (m_widgetFactory) {
+      m_widgetFactory->clearPendingRangeRequest(offset);
+    }
     qCDebug(lcSearchDiag) << "receiveItemsRange: IGNORED (offset out of bounds)";
     return;
   }
