@@ -6,16 +6,26 @@
 // re-materialization until clear(). DirectoryCache is a process singleton,
 // so every slot starts with clear() and uses its own QTemporaryDir.
 #include "artworkutils.h"
+#include "extensionutils.h"
+#include "multidisc.h"
 
+#include <atomic>
 #include <barrier>
+#include <cstdio>
+#include <cstdlib>
+#include <QCoreApplication>
+#include <QDeadlineTimer>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
 #include <QObject>
+#include <QProcess>
+#include <QProcessEnvironment>
 #include <QSet>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThread>
 #include <thread>
 
 using ArtworkUtils::DirectoryCache;
@@ -26,6 +36,84 @@ void writeFile(const QString &path, const QByteArray &bytes = QByteArrayLiteral(
   QFile f(path);
   QVERIFY(f.open(QIODevice::WriteOnly));
   f.write(bytes);
+}
+
+// ── Child process: exit while a prewarm walk is still running ───────────────
+//
+// Run by processExit_waitsForAWalkBeforeDestroyingWhatItReads, which starts
+// this binary again with kExitChildArg. No timing is involved: the walk is held
+// inside its own "processQueuedDirectories" trace line and let go from an exit
+// handler. That handler is registered when the walk pool exists and nothing the
+// walk reads has been built by the walk yet, so at exit it runs after the
+// destructors of everything built later and before the pool's own destructor.
+
+constexpr const char *kExitChildArg = "--exit-while-prewarming";
+
+// Used while static destructors run, so these must not have a destructor.
+constinit std::atomic<bool> g_poolCreated{false};
+constinit std::atomic<bool> g_walkHeld{false};
+constinit std::atomic<bool> g_walkReleased{false};
+
+void report(const char *line) {
+  std::fputs(line, stdout);
+  std::fflush(stdout);
+}
+
+void holdWalkMessageHandler(QtMsgType, const QMessageLogContext &, const QString &message) {
+  if (message.startsWith(QLatin1String("processQueuedDirectories:"))) {
+    g_walkHeld = true;
+    while (!g_walkReleased) {
+      QThread::msleep(1);
+    }
+  } else if (message.startsWith(QLatin1String("Background dentry prewarm complete"))) {
+    if (!g_walkReleased) {
+      g_poolCreated = true;
+      return;
+    }
+    // Still on the walk's thread, so all a walk reads has to be alive. Read it
+    // once more from here: the walk mostly hands it to Qt, and the address
+    // sanitizer checks this code but not the reads inside Qt's own library.
+    if (ExtensionUtils::imageBaseExtensions().first() == QLatin1String("png") &&
+        ArtworkUtils::coverSubdirPriority().first() == QLatin1String("front") &&
+        MultiDisc::parse(QStringLiteral("Encore (Disc 2).png")).order == 2) {
+      report("walk finished\n");
+    }
+  }
+}
+
+void releaseWalkAtExit() {
+  report("exit began with the walk still running\n");
+  g_walkReleased = true;
+}
+
+bool waitFor(const std::atomic<bool> &flag) {
+  const QDeadlineTimer deadline(30000);
+  while (!flag && !deadline.hasExpired()) {
+    QThread::msleep(1);
+  }
+  return flag;
+}
+
+int exitWhilePrewarming(int argc, char *argv[]) {
+  const QCoreApplication app(argc, argv);
+  const QStringList args = QCoreApplication::arguments();
+  if (args.size() != 4) {
+    return 2;
+  }
+  qInstallMessageHandler(&holdWalkMessageHandler);
+  DirectoryCache &cache = DirectoryCache::instance();
+  // An empty name creates the pool and gives the walk nothing to read.
+  cache.schedulePrewarm({QString()});
+  if (!waitFor(g_poolCreated)) {
+    return 3;
+  }
+  if (std::atexit(&releaseWalkAtExit) != 0) {
+    return 4;
+  }
+  // The walk scans the first directory, then stops ahead of the queued one.
+  (void)cache.collectPositiveKeys({args.at(3)});
+  cache.schedulePrewarm({args.at(2)});
+  return waitFor(g_walkHeld) ? 0 : 5;
 }
 
 } // namespace
@@ -58,6 +146,8 @@ private slots:
   void pathMap_agreesWithThePerItemCascade();
   void pathMap_skipsCachedNegativesAndColdDirectories();
   void refreshDirectories_replacesAListingCachedEarlier();
+
+  void processExit_waitsForAWalkBeforeDestroyingWhatItReads();
 };
 
 void TestDirectoryCache::init() {
@@ -592,5 +682,62 @@ void TestDirectoryCache::refreshDirectories_replacesAListingCachedEarlier() {
            root.filePath(QStringLiteral("Recital (Disc 1).png")));
 }
 
-QTEST_GUILESS_MAIN(TestDirectoryCache)
+// A walk can still be running when the process exits: nothing waits for it but
+// the destructor of its thread pool. Static objects are destroyed in reverse
+// order of construction, so whatever the walk was the first to build used to be
+// gone by then, and the rest of the walk read freed memory (Kartend-azsn2).
+void TestDirectoryCache::processExit_waitsForAWalkBeforeDestroyingWhatItReads() {
+  QTemporaryDir first;
+  QTemporaryDir queued;
+  QVERIFY(first.isValid() && queued.isValid());
+  // Disc-marked names take the walk through the disc parser's patterns too.
+  writeFile(first.filePath(QStringLiteral("Recital (Disc 1).png")));
+  writeFile(queued.filePath(QStringLiteral("Encore (Disc 2).png")));
+
+  QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+  // The trace lines are the child's hold points. The variable outranks every
+  // other source of logging rules, the caller's included.
+  environment.insert(QStringLiteral("QT_LOGGING_RULES"),
+                     QStringLiteral("kartend.perftrace.debug=true"));
+  // Overwrite memory as it is freed, so that reading it afterwards fails every
+  // time instead of usually finding the old bytes. glibc and the address
+  // sanitizer have a switch each; where neither is in use, both are ignored and
+  // only a read that happens to fail is noticed. The sanitizer needs it too: it
+  // does not check the reads Qt's own library makes on the walk's behalf.
+  environment.insert(QStringLiteral("GLIBC_TUNABLES"),
+                     QStringLiteral("glibc.malloc.tcache_count=0:glibc.malloc.perturb=165"));
+  QString sanitizerOptions = environment.value(QStringLiteral("ASAN_OPTIONS"));
+  if (!sanitizerOptions.isEmpty()) {
+    sanitizerOptions += u':';
+  }
+  sanitizerOptions += QStringLiteral("max_free_fill_size=65536:free_fill_byte=165");
+  environment.insert(QStringLiteral("ASAN_OPTIONS"), sanitizerOptions);
+
+  QProcess child;
+  child.setProcessEnvironment(environment);
+  child.start(QCoreApplication::applicationFilePath(),
+              {QString::fromLatin1(kExitChildArg), first.path(), queued.path()});
+  QVERIFY2(child.waitForStarted(), qPrintable(child.errorString()));
+  QVERIFY2(child.waitForFinished(120000), "the child process did not exit");
+
+  const QByteArray output = child.readAllStandardOutput();
+  const QByteArray details = "exit code " + QByteArray::number(child.exitCode()) + "\nstdout:\n" +
+                             output + "\nstderr:\n" + child.readAllStandardError();
+  QVERIFY2(output.contains("exit began with the walk still running"), details.constData());
+  QVERIFY2(child.exitStatus() == QProcess::NormalExit, details.constData());
+  QVERIFY2(child.exitCode() == 0, details.constData());
+  QVERIFY2(output.contains("walk finished"), details.constData());
+}
+
+// QTEST_GUILESS_MAIN, expanded for the child process above.
+int main(int argc, char *argv[]) {
+  if (argc > 1 && qstrcmp(argv[1], kExitChildArg) == 0) {
+    return exitWhilePrewarming(argc, argv);
+  }
+  QCoreApplication app(argc, argv);
+  QCoreApplication::setAttribute(Qt::AA_Use96Dpi, true);
+  TestDirectoryCache tc;
+  QTEST_SET_MAIN_SOURCE_PATH
+  return QTest::qExec(&tc, argc, argv);
+}
 #include "test_directorycache.moc"

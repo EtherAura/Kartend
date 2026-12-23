@@ -143,6 +143,27 @@ const QStringList &coverSubdirPriority() {
 
 namespace {
 
+/// Builds every static object a prewarm walk reads, ahead of the walk's pool.
+///
+/// The ORDER is the point (Kartend-azsn2). A walk can still be running when the
+/// process exits, and only the pool's own destructor waits for it. Statics are
+/// destroyed in reverse order of construction, so whatever a walk was the first
+/// to build was destroyed BEFORE that wait, and the walk went on reading freed
+/// memory. Built ahead of the pool, all of it outlives the last walk.
+///
+/// A static object added anywhere on the walk's path (prewarmDirectories,
+/// processQueuedDirectories and all they call) belongs in this list too.
+/// DirectoryCache::instance() needs no entry: the pool is only reachable
+/// through its members, so it always exists first.
+bool buildWalkStatics() {
+  (void)lcPerfTrace();
+  (void)coverSubdirPriority();
+  (void)ExtensionUtils::imageBaseExtensions();
+  // A disc-marked name takes the parser through both of its patterns.
+  (void)MultiDisc::parse(QStringLiteral("Title (Disc 1)"));
+  return true;
+}
+
 /// Small dedicated pool for the background prewarm walk (mirrors
 /// ArtworkLoadDispatcher's dedicated-pool pattern). schedulePrewarm used to
 /// start its task on the GLOBAL pool and the walk then ran
@@ -153,6 +174,9 @@ namespace {
 /// saturated pool degrades to the caller scanning serially rather than
 /// deadlocking or starving unrelated global-pool work.
 QThreadPool &prewarmWalkPool() {
+  // Has to stay ahead of the pool — see buildWalkStatics().
+  static const bool walkStaticsBuilt = buildWalkStatics();
+  Q_UNUSED(walkStaticsBuilt)
   static QThreadPool pool;
   static const bool configured = [] {
     pool.setObjectName(QStringLiteral("kartend-artwork-prewarm"));
