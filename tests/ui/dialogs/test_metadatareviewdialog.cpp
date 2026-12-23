@@ -3,10 +3,13 @@
 // decision branches: Skip advances, a cancelled edit keeps the cursor put
 // (and never reloads), a saved edit that left fields missing keeps the
 // entry with its refreshed missing-field list, a fully-populated reload
-// drops the entry so the next one slides into the same cursor slot, and
-// queue exhaustion disables the action buttons. The Edit/Reload bridges
-// are plain closures, so no DB or child dialog is involved. Driven
-// headlessly — the dialog is never shown or exec()'d.
+// (or a saved edit with no reload handler) drops the entry so the next one
+// slides into the same cursor slot, also after a Skip, and queue exhaustion
+// — by Skip, by filling in the last entry, or by an empty queue — disables
+// the action buttons but not Close. They also pin the reload argument order
+// (uuid, path) and that a second setQueue starts over at the first entry.
+// The Edit/Reload bridges are plain closures, so no DB or child dialog is
+// involved. Driven headlessly — the dialog is never shown or exec()'d.
 
 #include "metadatareviewdialog.h"
 
@@ -50,6 +53,10 @@ QPushButton *skipButton(const QWidget &dlg) {
   return buttonWithText(dlg, QStringLiteral("Skip"));
 }
 
+QPushButton *closeButton(const QWidget &dlg) {
+  return buttonWithText(dlg, QStringLiteral("Close"));
+}
+
 QLabel *labelContaining(const QWidget &dlg, const QString &needle) {
   const auto labels = dlg.findChildren<QLabel *>();
   for (QLabel *l : labels) {
@@ -58,6 +65,14 @@ QLabel *labelContaining(const QWidget &dlg, const QString &needle) {
     }
   }
   return nullptr;
+}
+
+ItemMetadataStore::ItemMetadata completeMetadata() {
+  ItemMetadataStore::ItemMetadata complete;
+  complete.title = QStringLiteral("Title");
+  complete.description = QStringLiteral("desc");
+  complete.genre = QStringLiteral("documentary");
+  return complete;
 }
 
 } // namespace
@@ -72,6 +87,12 @@ private slots:
   void savedEditStillMissingKeepsEntryWithRefreshedFields();
   void savedEditFullyPopulatedDropsEntry();
   void editButtonDisabledWithoutHandler();
+  void savedEditReloadsWithUuidThenPath();
+  void savedEditWithoutReloadHandlerDropsEntry();
+  void editAfterSkipActsOnCursorEntry();
+  void fillingInLastEntryShowsEmptyState();
+  void emptyQueueShowsEmptyState();
+  void secondSetQueueRestartsAtFirstEntry();
 };
 
 void TestMetadataReviewDialog::rendersFirstEntryWithProgressAndMissingFields() {
@@ -176,6 +197,106 @@ void TestMetadataReviewDialog::editButtonDisabledWithoutHandler() {
   dlg.setQueue({makeEntry(QStringLiteral("/m/a.mkv"), QStringLiteral("Alpha"))}, nullptr, nullptr);
   QVERIFY(!editButton(dlg)->isEnabled());
   QVERIFY(skipButton(dlg)->isEnabled());
+}
+
+void TestMetadataReviewDialog::savedEditReloadsWithUuidThenPath() {
+  MetadataReviewDialog dlg;
+  MetadataQueue::Entry first = makeEntry(QStringLiteral("/m/a.mkv"), QStringLiteral("Alpha"));
+  first.collectionUuid = QStringLiteral("uuid-2"); // not makeEntry's uuid-1
+  QStringList reloadArgs;
+  dlg.setQueue(
+      {first, makeEntry(QStringLiteral("/m/b.mkv"), QStringLiteral("Beta"))},
+      [](const QString &, const QString &) { return true; },
+      [&reloadArgs](const QString &uuid, const QString &filePath) {
+        reloadArgs << uuid << filePath;
+        return completeMetadata();
+      });
+
+  editButton(dlg)->click();
+  // One call, with the edited entry's own uuid first and its path second.
+  QCOMPARE(reloadArgs, (QStringList{QStringLiteral("uuid-2"), QStringLiteral("/m/a.mkv")}));
+}
+
+void TestMetadataReviewDialog::savedEditWithoutReloadHandlerDropsEntry() {
+  MetadataReviewDialog dlg;
+  dlg.setQueue(
+      {makeEntry(QStringLiteral("/m/a.mkv"), QStringLiteral("Alpha")),
+       makeEntry(QStringLiteral("/m/b.mkv"), QStringLiteral("Beta"))},
+      [](const QString &, const QString &) { return true; }, nullptr);
+
+  editButton(dlg)->click();
+  // Nothing can re-check the entry, so the saved edit counts as done.
+  QVERIFY(labelContaining(dlg, QStringLiteral("Reviewing item 1 of 1")));
+  QVERIFY(labelContaining(dlg, QStringLiteral("Beta")));
+  QVERIFY(!labelContaining(dlg, QStringLiteral("Alpha")));
+}
+
+void TestMetadataReviewDialog::editAfterSkipActsOnCursorEntry() {
+  MetadataReviewDialog dlg;
+  QStringList editArgs;
+  dlg.setQueue(
+      {makeEntry(QStringLiteral("/m/a.mkv"), QStringLiteral("Alpha")),
+       makeEntry(QStringLiteral("/m/b.mkv"), QStringLiteral("Beta")),
+       makeEntry(QStringLiteral("/m/c.mkv"), QStringLiteral("Gamma"))},
+      [&editArgs](const QString &filePath, const QString &itemName) {
+        editArgs << filePath << itemName;
+        return true;
+      },
+      [](const QString &, const QString &) { return completeMetadata(); });
+
+  skipButton(dlg)->click();
+  editButton(dlg)->click();
+  QCOMPARE(editArgs, (QStringList{QStringLiteral("/m/b.mkv"), QStringLiteral("Beta")}));
+  // Beta dropped, the skipped Alpha stays counted — Gamma slides into slot 2.
+  QVERIFY(labelContaining(dlg, QStringLiteral("Reviewing item 2 of 2")));
+  QVERIFY(labelContaining(dlg, QStringLiteral("Gamma")));
+  QVERIFY(labelContaining(dlg, QStringLiteral("/m/c.mkv")));
+}
+
+void TestMetadataReviewDialog::fillingInLastEntryShowsEmptyState() {
+  MetadataReviewDialog dlg;
+  dlg.setQueue(
+      {makeEntry(QStringLiteral("/m/a.mkv"), QStringLiteral("Alpha"))},
+      [](const QString &, const QString &) { return true; },
+      [](const QString &, const QString &) { return completeMetadata(); });
+
+  editButton(dlg)->click();
+  QVERIFY(labelContaining(dlg, QStringLiteral("No more items to review.")));
+  // Nothing of the finished entry is left on screen.
+  QVERIFY(!labelContaining(dlg, QStringLiteral("Alpha")));
+  QVERIFY(!labelContaining(dlg, QStringLiteral("/m/a.mkv")));
+  QVERIFY(!labelContaining(dlg, QStringLiteral("Missing:")));
+  QVERIFY(!editButton(dlg)->isEnabled());
+  QVERIFY(!skipButton(dlg)->isEnabled());
+  QVERIFY(closeButton(dlg)->isEnabled());
+}
+
+void TestMetadataReviewDialog::emptyQueueShowsEmptyState() {
+  MetadataReviewDialog dlg;
+  // With an edit handler, so that Edit is disabled by the empty queue alone.
+  dlg.setQueue({}, [](const QString &, const QString &) { return true; }, nullptr);
+
+  QVERIFY(labelContaining(dlg, QStringLiteral("No more items to review.")));
+  QVERIFY(!editButton(dlg)->isEnabled());
+  QVERIFY(!skipButton(dlg)->isEnabled());
+  QVERIFY(closeButton(dlg)->isEnabled());
+}
+
+void TestMetadataReviewDialog::secondSetQueueRestartsAtFirstEntry() {
+  MetadataReviewDialog dlg;
+  dlg.setQueue({makeEntry(QStringLiteral("/m/a.mkv"), QStringLiteral("Alpha")),
+                makeEntry(QStringLiteral("/m/b.mkv"), QStringLiteral("Beta"))},
+               nullptr, nullptr);
+  skipButton(dlg)->click();
+  QVERIFY(labelContaining(dlg, QStringLiteral("Reviewing item 2 of 2"))); // cursor moved
+
+  dlg.setQueue({makeEntry(QStringLiteral("/m/c.mkv"), QStringLiteral("Gamma")),
+                makeEntry(QStringLiteral("/m/d.mkv"), QStringLiteral("Delta")),
+                makeEntry(QStringLiteral("/m/e.mkv"), QStringLiteral("Epsilon"))},
+               nullptr, nullptr);
+  QVERIFY(labelContaining(dlg, QStringLiteral("Reviewing item 1 of 3")));
+  QVERIFY(labelContaining(dlg, QStringLiteral("Gamma")));
+  QVERIFY(labelContaining(dlg, QStringLiteral("/m/c.mkv")));
 }
 
 QTEST_MAIN(TestMetadataReviewDialog)
