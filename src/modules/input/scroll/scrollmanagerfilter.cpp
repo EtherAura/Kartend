@@ -142,20 +142,22 @@ void ScrollManager::cleanupActiveWidgets() {
 }
 
 void ScrollManager::savePreSearchState() {
-  if (m_preSearchStateManager) {
-    m_preSearchStateManager->saveState(m_activeWidgets);
+  if (m_preSearchStateManager && m_dataManager) {
+    m_preSearchStateManager->saveState(m_activeWidgets, *m_dataManager,
+                                       [this](int index) { return getFilteredIndex(index); });
   }
 }
 
 void ScrollManager::restorePreSearchState() {
-  if (!m_preSearchStateManager || !m_preSearchStateManager->hasSavedState()) {
+  if (!m_preSearchStateManager || !m_dataManager || !m_preSearchStateManager->hasSavedState()) {
     return;
   }
 
   // Create position callback for widget repositioning
   auto getPositionFunc = [this](int index) -> QPoint { return getItemPosition(index); };
 
-  m_preSearchStateManager->restoreState(m_activeWidgets, m_virtualContainer, m_widgetPool.get(),
+  m_preSearchStateManager->restoreState(m_activeWidgets, *m_dataManager, m_virtualContainer,
+                                        m_widgetPool.get(),
                                         m_ctx ? m_ctx->artworkManager() : nullptr, getPositionFunc,
                                         m_metrics.itemWidth, m_metrics.itemHeight);
 }
