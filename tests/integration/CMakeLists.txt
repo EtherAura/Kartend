@@ -50,6 +50,7 @@ set(INTEGRATION_TEST_SOURCES
   test_detailpagemanager.cpp
   test_kartmanager.cpp
   test_launchflow.cpp
+  test_launchericon_sidebar.cpp
   test_scanservice.cpp
 )
 
@@ -88,6 +89,7 @@ set(INTEGRATION_TEST_HEADERS
   test_detailpagemanager.h
   test_kartmanager.h
   test_launchflow.h
+  test_launchericon_sidebar.h
   test_scanservice.h
   test_playlistresync.h
   mocks/mockdatabasemanager.h
@@ -157,6 +159,7 @@ set(INTEGRATION_TEST_CLASSES
   TestDbEventsController
   TestEventManagerDetailsPane
   TestCollectionTreePanel
+  TestLauncherIconSidebar
   TestDetailsPaneCoverflow
   TestSettingsDialogChanges
   TestSettingsDialogNavigation

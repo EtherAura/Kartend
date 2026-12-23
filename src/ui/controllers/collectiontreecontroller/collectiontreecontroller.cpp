@@ -29,9 +29,11 @@
 #include "collection/collectiontreemodel.h"
 #include "collection/typehelpers.h"
 #include "colorcontrast.h"
+#include "desktopentry.h"
 #include "inavigationmanager.h"
 #include "isessionmanager.h"
 #include "kdecolorscheme.h"
+#include "launchericon.h"
 #include "overlayscrollbars.h"
 #include "pathutils.h"
 #include "propertyutils.h"
@@ -1869,6 +1871,19 @@ void CollectionTreeController::refreshIcons() {
   const QList<RetroArchIcons::Pack> glyphPacks = assetsDir.isEmpty()
                                                      ? QList<RetroArchIcons::Pack>()
                                                      : RetroArchIcons::discoverPacks(assetsDir);
+  // The installed launcher's own icon, for an import row with nothing better
+  // (Kartend-lthng). Looked up at most once per source and pass — a miss is
+  // remembered too — and, like the assets tree above, never across passes, so a
+  // launcher installed or removed meanwhile shows on the next refresh.
+  QHash<QString, QString> launcherIconPaths;
+  const auto launcherIconFor = [&launcherIconPaths](const QString &importSource) -> QString {
+    const auto known = launcherIconPaths.constFind(importSource);
+    if (known != launcherIconPaths.constEnd()) return *known;
+    const QString iconPath =
+        LauncherIcon::findInstalled(importSource, DesktopEntryFile::defaultShareRoots());
+    launcherIconPaths.insert(importSource, iconPath);
+    return iconPath;
+  };
   // Silhouette packs are recoloured to the row's LABEL ink so they read on a
   // light theme as well as a dark one — see isSilhouetteGlyph. The ink itself is
   // resolved per row down in the bake, through the delegate's own
@@ -2043,6 +2058,13 @@ void CollectionTreeController::refreshIcons() {
         // lines up as one list instead of two different treatments.
         glyphPath = CollectionUtils::resolveCollectionTileArtwork(&collections, index, name,
                                                                   parentArtworkDir);
+        // LAST resort, launcher imports only: a storefront has no RetroArch
+        // system and often no artwork, but its launcher usually has an icon
+        // installed. None installed means no glyph, never a stand-in.
+        const QString &importSource = collections.at(index).importSource;
+        if (glyphPath.isEmpty() && !importSource.isEmpty()) {
+          glyphPath = launcherIconFor(importSource);
+        }
       }
       if (!glyphPath.isEmpty()) {
         // The fallback flag is part of the key: the same file could in
