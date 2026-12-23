@@ -28,7 +28,9 @@
 #include <QSet>
 #include <QSignalSpy>
 #include <QSqlDatabase>
+#include <QSqlError>
 #include <QSqlQuery>
+#include <QSqlRecord>
 #include <QStandardPaths>
 #include <QString>
 #include <QStringList>
@@ -37,11 +39,17 @@
 
 #include "../../support/inspectordb.h"
 #include "collection/collectionconfig.h"
+#include "collection/typehelpers.h"
 #include "databaseschema.h"
 #include "errorutils.h"
+#include "historystore.h"
+#include "itemartwork.h"
+#include "itemmetadata.h"
+#include "playlistio.h"
 #include "preparedstatementcache.h"
 #include "querymanagerhelpers.h"
 #include "scanservice.h"
+#include "usagestatsstore.h"
 
 namespace {
 
@@ -204,6 +212,7 @@ private slots:
   void artworkSeed_preservesNativeDirectoryPolicy();
   void scanThenSave_matchesExtensionCaseInsensitively();
   void deleteThenRescan_prunesMissingFile();
+  void pruneAndReadd_preservesIndependentReferences();
   void cancelledSave_leavesCommittedStateIntact();
   void cancelledScan_doesNotPoisonRescan();
   void cancelAtIndexingProgress_rollsBackApply_data();
@@ -590,6 +599,150 @@ void TestScanServicePersist::deleteThenRescan_prunesMissingFile() {
   QVERIFY2(!names.contains(QStringLiteral("b.bin")), "deleted file's row should be pruned");
   QVERIFY(names.contains(QStringLiteral("a.bin")));
   QVERIFY(names.contains(QStringLiteral("c.bin")));
+}
+
+void TestScanServicePersist::pruneAndReadd_preservesIndependentReferences() {
+  PersistFixture fx;
+  QVERIFY(fx.opened());
+
+  QTemporaryDir media;
+  QVERIFY(media.isValid());
+  const QDir dir(media.path());
+  const QString fileName = QStringLiteral("player's game.bin");
+  const QString path = dir.filePath(fileName);
+  const QString artwork = dir.filePath(QStringLiteral("custom-cover.png"));
+  QVERIFY(writeFile(path, "game"));
+  QVERIFY(writeFile(artwork, "cover"));
+
+  const CollectionConfig first = makeConfig(media.path());
+  CollectionConfig second = first;
+  second.name += QStringLiteral(" Shared");
+  const QString firstUuid = CollectionUtils::computeCollectionUuid(first);
+  const QString secondUuid = CollectionUtils::computeCollectionUuid(second);
+  QVERIFY(firstUuid != secondUuid);
+
+  QSignalSpy errors(fx.service(), &ScanService::errorOccurred);
+  QCOMPARE(baseNames(scanAndSave(fx.service(), first)), QSet<QString>{fileName});
+  QCOMPARE(baseNames(scanAndSave(fx.service(), second)), QSet<QString>{fileName});
+  QCOMPARE(itemCount(fx.db()), 2);
+
+  const QString firstPlayed = QStringLiteral("2025-01-02T03:04:05Z");
+  const QString secondPlayed = QStringLiteral("2025-02-03T04:05:06Z");
+  const QDateTime firstStamp = QDateTime::fromString(firstPlayed, Qt::ISODate);
+  const QDateTime secondStamp = QDateTime::fromString(secondPlayed, Qt::ISODate);
+  for (int i = 0; i < 3; ++i) {
+    QVERIFY(UsageStatsStore::recordLaunch(fx.db(), firstUuid, path, firstStamp).valueOr(false));
+  }
+  QVERIFY(UsageStatsStore::recordPlaySession(fx.db(), firstUuid, path, 90).valueOr(false));
+  for (int i = 0; i < 7; ++i) {
+    QVERIFY(UsageStatsStore::recordLaunch(fx.db(), secondUuid, path, secondStamp).valueOr(false));
+  }
+  QVERIFY(UsageStatsStore::recordPlaySession(fx.db(), secondUuid, path, 240).valueOr(false));
+
+  ItemMetadataStore::ItemMetadata metadata;
+  metadata.collectionUuid = firstUuid;
+  metadata.path = path;
+  metadata.rating = 4;
+  QVERIFY(ItemMetadataStore::save(fx.db(), metadata).valueOr(false));
+  const ItemArtworkStore::ItemArtwork front{firstUuid, path, QStringLiteral("front"), artwork, {}};
+  QVERIFY(ItemArtworkStore::save(fx.db(), front).valueOr(false));
+  const QString historyName = QStringLiteral("Original\nlaunch title");
+  QVERIFY(
+      HistoryStore::recordLaunch(fx.db(), firstUuid, path, historyName, firstStamp).valueOr(false));
+
+  // PlaylistManager opens its own AppDataLocation/media.db. Create the lists here,
+  // then give PlaylistIo the already resolved UUID/path for each membership.
+  const QString manualId = QStringLiteral("manual");
+  const QString favoritesId = QStringLiteral("favorites");
+  QSqlQuery playlists(fx.db());
+  QVERIFY2(
+      playlists.prepare(QStringLiteral("INSERT INTO playlists (id, name, reserved_kind) "
+                                       "VALUES (?, 'Manual', ''), (?, 'Favorites', 'favorites')")),
+      qPrintable(playlists.lastError().text()));
+  playlists.addBindValue(manualId);
+  playlists.addBindValue(favoritesId);
+  QVERIFY2(playlists.exec(), qPrintable(playlists.lastError().text()));
+  QCOMPARE(playlists.numRowsAffected(), 2);
+  for (const QString &id : {manualId, favoritesId}) {
+    const auto error = PlaylistIo::insertResolvedM3UItems(fx.db(), id, {{firstUuid, path}});
+    if (error) QFAIL(qPrintable(error->message));
+  }
+
+  const auto checkRows = [&fx, &path](const QString &sql, const QString &uuid,
+                                      const QList<QVariantList> &expected) {
+    QSqlQuery q(fx.db());
+    QVERIFY2(q.prepare(sql), qPrintable(q.lastError().text()));
+    q.addBindValue(uuid);
+    q.addBindValue(path);
+    QVERIFY2(q.exec(), qPrintable(q.lastError().text()));
+    QList<QVariantList> rows;
+    while (q.next()) {
+      QVariantList row;
+      for (int i = 0; i < q.record().count(); ++i) row.append(q.value(i));
+      rows.append(row);
+    }
+    QVERIFY2(!q.lastError().isValid(), qPrintable(q.lastError().text()));
+    QCOMPARE(rows, expected);
+  };
+  const QString usage =
+      QStringLiteral("SELECT play_count, last_played, total_play_seconds FROM items "
+                     "WHERE collection_uuid = ? AND path = ?");
+  const auto checkReferences = [&] {
+    checkRows(
+        QStringLiteral("SELECT rating FROM item_metadata WHERE collection_uuid = ? AND path = ?"),
+        firstUuid, {{4}});
+    if (QTest::currentTestFailed()) return;
+    checkRows(QStringLiteral("SELECT artwork_type, manual_path FROM item_artwork "
+                             "WHERE collection_uuid = ? AND path = ?"),
+              firstUuid, {{QStringLiteral("front"), artwork}});
+    if (QTest::currentTestFailed()) return;
+    checkRows(QStringLiteral("SELECT name, launched_at FROM launch_history "
+                             "WHERE collection_uuid = ? AND path = ?"),
+              firstUuid, {{historyName, firstPlayed}});
+    if (QTest::currentTestFailed()) return;
+    checkRows(
+        QStringLiteral("SELECT p.id, p.reserved_kind, p.is_smart, pi.position "
+                       "FROM playlist_items pi JOIN playlists p ON p.id = pi.playlist_id "
+                       "WHERE pi.source_collection_uuid = ? AND pi.source_path = ? ORDER BY p.id"),
+        firstUuid,
+        {{favoritesId, QStringLiteral("favorites"), 0, 0}, {manualId, QStringLiteral(""), 0, 0}});
+    if (QTest::currentTestFailed()) return;
+    QFile cover(artwork);
+    QVERIFY(cover.open(QIODevice::ReadOnly));
+    QCOMPARE(cover.readAll(), QByteArray("cover"));
+  };
+
+  checkRows(usage, firstUuid, {{3, firstPlayed, 90}});
+  if (QTest::currentTestFailed()) return;
+  checkRows(usage, secondUuid, {{7, secondPlayed, 240}});
+  if (QTest::currentTestFailed()) return;
+  checkReferences();
+  if (QTest::currentTestFailed()) return;
+
+  QVERIFY(QFile::remove(path));
+  QVERIFY(scanAndSave(fx.service(), first).isEmpty());
+  QCOMPARE(itemCount(fx.db()), 1);
+  checkRows(usage, firstUuid, {});
+  if (QTest::currentTestFailed()) return;
+  checkRows(usage, secondUuid, {{7, secondPlayed, 240}});
+  if (QTest::currentTestFailed()) return;
+  checkReferences();
+  if (QTest::currentTestFailed()) return;
+
+  QVERIFY(writeFile(path, "replacement game"));
+  QCOMPARE(baseNames(scanAndSave(fx.service(), first)), QSet<QString>{fileName});
+  QCOMPARE(itemCount(fx.db()), 2);
+  // These are the same UUID/path keys used by the reference checks above.
+  checkRows(
+      QStringLiteral("SELECT play_count, last_played IS NULL, total_play_seconds, artwork_path "
+                     "FROM items WHERE collection_uuid = ? AND path = ?"),
+      firstUuid, {{0, 1, 0, artwork}});
+  if (QTest::currentTestFailed()) return;
+  checkRows(usage, secondUuid, {{7, secondPlayed, 240}});
+  if (QTest::currentTestFailed()) return;
+  checkReferences();
+  if (QTest::currentTestFailed()) return;
+  QCOMPARE(errors.count(), 0);
 }
 
 void TestScanServicePersist::cancelledSave_leavesCommittedStateIntact() {
