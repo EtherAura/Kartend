@@ -131,8 +131,8 @@ int QueryManager::fetchItemCountImpl(const CollectionContext &context,
                                ? buildFtsPrefixQuery(freeText)
                                : QString();
   const bool useFts = !ftsQuery.isEmpty();
-  const QString itemsTable = useFts ? QStringLiteral("items_fts") : QStringLiteral("items");
-  const SearchTokenClauses tokenClauses = buildSearchTokenClauses(parsedQuery, itemsTable);
+  const SearchTokenClauses tokenClauses =
+      buildSearchTokenClauses(parsedQuery, QStringLiteral("items"));
 
   // Check if we need to use temp table for large UUID lists
   // SQLite has a default limit of 999 bind variables
@@ -150,28 +150,15 @@ int QueryManager::fetchItemCountImpl(const CollectionContext &context,
     }
   }
 
-  QString sql;
+  // Count one row per (collection_uuid, path), as in fetchItemsRange. FTS
+  // supplies matching IDs. Folder and token filters need items.rel_path and
+  // items.play_count.
+  QString sql = QStringLiteral("SELECT COUNT(*) FROM items WHERE ");
   if (useFts) {
-    // (collection_uuid, path) is the item identity (UNIQUE(collection_uuid,
-    // path) on the items table), so COUNT(*) counts each subcollection's
-    // copy of a same-named file separately. fetchItemsRange has the same
-    // semantics so counts and rendered tiles stay in sync.
-    if (useTempTable) {
-      sql = "SELECT COUNT(*) FROM items_fts "
-            "WHERE items_fts MATCH ? AND EXISTS " +
-            uuidClause;
-    } else {
-      sql = "SELECT COUNT(*) FROM items_fts "
-            "WHERE items_fts MATCH ? AND collection_uuid IN " +
-            uuidClause;
-    }
-  } else {
-    if (useTempTable) {
-      sql = "SELECT COUNT(*) FROM items WHERE EXISTS " + uuidClause;
-    } else {
-      sql = "SELECT COUNT(*) FROM items WHERE collection_uuid IN " + uuidClause;
-    }
+    sql += QStringLiteral("id IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?) AND ");
   }
+  sql += useTempTable ? QStringLiteral("EXISTS ") : QStringLiteral("collection_uuid IN ");
+  sql += uuidClause;
 
   // Apply subfolder filtering when browsing subfolders.
   // Subfolder predicates key on rel_path (the media-dir-relative form) — with
@@ -213,8 +200,7 @@ int QueryManager::fetchItemCountImpl(const CollectionContext &context,
   // Qualify the outer path: bare "path" inside EXISTS resolves to p.path.
   if (ctx.config.isPlaylist) {
     sql += QStringLiteral(" AND EXISTS (SELECT 1 FROM query_playlist_scope p "
-                          "WHERE p.uuid = %1.collection_uuid AND p.path = %1.path)")
-               .arg(itemsTable);
+                          "WHERE p.uuid = items.collection_uuid AND p.path = items.path)");
   }
 
   // Use cached prepared statement - dynamic SQL is cached by query string

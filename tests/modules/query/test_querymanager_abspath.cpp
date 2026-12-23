@@ -40,6 +40,8 @@ class TestQueryManagerAbsPath : public QObject {
 private slots:
   void initTestCase();
   void scanStoresAbsolutePathAndRelPath();
+  void wordSearch_data();
+  void wordSearch();
   void visualIndexForAbsolutePath_data();
   void visualIndexForAbsolutePath();
   void reconcileAbsolutizesExistingRowsPreservingStats();
@@ -166,6 +168,135 @@ void TestQueryManagerAbsPath::scanStoresAbsolutePathAndRelPath() {
            dir.absoluteFilePath(QStringLiteral("sub/nested.bin")));
 }
 
+void TestQueryManagerAbsPath::wordSearch_data() {
+  QTest::addColumn<QString>("folder");
+  QTest::addColumn<QString>("filter");
+  QTest::addColumn<bool>("largeScope");
+  QTest::addColumn<QStringList>("expected");
+
+  const QString folder = QStringLiteral("Set_1");
+  const QString word = QStringLiteral("Nova");
+  const QString played = QStringLiteral("Nova played:true");
+  const QString tagged = QStringLiteral("Nova tag:blue");
+  const QStringList inside{"Set_1/Bravo Nova.bin", "Set_1/Sub/Charlie Nova.bin"};
+  QTest::newRow("root") << QString() << word << false
+                        << QStringList{"Alpha Nova.bin", inside.first(), inside.last(),
+                                       "Set_10/Delta Nova.bin", "SetX1/Echo Nova.bin"};
+  QTest::newRow("root-played") << QString() << played << false
+                               << QStringList{"Alpha Nova.bin", inside.last()};
+  QTest::newRow("folder") << folder << word << false << inside;
+  QTest::newRow("folder-multiline")
+      << folder << QStringLiteral("Bravo\nNova") << false << QStringList{inside.first()};
+  QTest::newRow("folder-no-match") << folder << QStringLiteral("Delta") << false << QStringList{};
+  QTest::newRow("folder-played") << folder << played << false << QStringList{inside.last()};
+  QTest::newRow("folder-tag") << folder << tagged << false << QStringList{inside.first()};
+  QTest::newRow("folder-temp") << folder << word << true << inside;
+  QTest::newRow("folder-temp-tag") << folder << tagged << true << QStringList{inside.first()};
+}
+
+void TestQueryManagerAbsPath::wordSearch() {
+  QFETCH(QString, folder);
+  QFETCH(QString, filter);
+  QFETCH(bool, largeScope);
+  QFETCH(QStringList, expected);
+  QTemporaryDir root;
+  QVERIFY(root.isValid());
+  const QDir dir(root.path());
+  QVERIFY(dir.mkpath("Set_1/Sub"));
+  QVERIFY(dir.mkpath("Set_10"));
+  QVERIFY(dir.mkpath("SetX1"));
+  // The substring fallback would also find Supernova, which has no word starting with Nova.
+  for (const QString &path :
+       QStringList{"Alpha Nova.bin", "Set_1/Bravo Nova.bin", "Set_1/Sub/Charlie Nova.bin",
+                   "Set_10/Delta Nova.bin", "SetX1/Echo Nova.bin", "Set_1/Supernova.bin",
+                   "Set_1/Sub/Other.bin"}) {
+    QFile file(root.filePath(path));
+    QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    QCOMPARE(file.write("game"), 4);
+  }
+  for (QString &path : expected) {
+    path = root.filePath(path);
+  }
+
+  SessionManager sessionManager;
+  auto *qm = new QueryManager(&sessionManager);
+  QThread worker;
+  qm->moveToThread(&worker);
+  QObject::connect(&worker, &QThread::finished, qm, &QObject::deleteLater);
+  worker.start();
+  const auto workerCleanup = KartendTest::makeScopeExit([&]() {
+    worker.quit();
+    if (!worker.wait(10'000)) {
+      worker.terminate();
+      worker.wait(10'000);
+    }
+  });
+  QVERIFY(QMetaObject::invokeMethod(qm, &QueryManager::initDatabase, Qt::BlockingQueuedConnection));
+  const QDir dbDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation));
+  KartendTest::InspectorDb inspector(dbDir.filePath("media.db"), "test_qm_word_search");
+  QVERIFY(inspector.isOpen());
+  QSqlQuery q(inspector.db());
+  QVERIFY(q.exec("DELETE FROM item_metadata"));
+  QVERIFY(q.exec("DELETE FROM items"));
+  QVERIFY(q.exec("DELETE FROM collections"));
+
+  CollectionContext ctx;
+  ctx.currentIndex = 0;
+  ctx.sortMode = SortMode::NameAscending;
+  ctx.config.name = QStringLiteral("Games");
+  ctx.config.mediaDirectory = root.path();
+  ctx.config.folderBrowsing.includeContentSubfolders = true;
+  ctx.config.extensions = {QStringLiteral("bin")};
+  const QList<CollectionConfig> collections{ctx.config};
+  WorkerSignalSpy scan(qm, &QueryManager::collectionScanSummary);
+  WorkerSignalSpy errors(qm, &QueryManager::errorOccurred);
+  QVERIFY(scan.isValid() && errors.isValid());
+  QVERIFY(QMetaObject::invokeMethod(
+      qm, [qm, ctx, collections]() { qm->ensureScannedForContext(ctx, collections); },
+      Qt::QueuedConnection));
+  QVERIFY(scan.wait(10'000));
+  QVERIFY(scan.takeFirst().at(3).toBool());
+  QVERIFY(q.exec("UPDATE items SET play_count = 1 WHERE rel_path IN "
+                 "('Alpha Nova.bin', 'Set_1/Sub/Charlie Nova.bin')"));
+  QCOMPARE(q.numRowsAffected(), 2);
+  QVERIFY(q.exec("INSERT INTO item_metadata (collection_uuid, path, tags) "
+                 "SELECT collection_uuid, path, '[\"blue\"]' FROM items WHERE rel_path = "
+                 "'Set_1/Bravo Nova.bin'"));
+  QCOMPARE(q.numRowsAffected(), 1);
+  QVERIFY(QMetaObject::invokeMethod(qm, &QueryManager::ensureItemsFtsReady,
+                                    Qt::BlockingQueuedConnection));
+  QVERIFY(q.exec("SELECT value FROM meta WHERE key = 'items_fts_ready'"));
+  QVERIFY(q.next());
+  QCOMPARE(q.value(0).toString(), QStringLiteral("2"));
+  q.finish();
+
+  ctx.config.folderBrowsing.currentSubfolder = folder;
+  if (largeScope) {
+    // More than 500 UUIDs switches the filter from IN to the query_uuids temp table.
+    ctx.queryIncludeDescendants = true;
+    ctx.precomputedDescendantUuids
+        << CollectionUtils::computeCollectionUuid(ctx.config.name, root.path());
+    for (int i = 0; i < 500; ++i) {
+      ctx.precomputedDescendantUuids << QStringLiteral("empty-%1").arg(i);
+    }
+  }
+  WorkerSignalSpy counts(qm, &QueryManager::itemCountLoaded);
+  WorkerSignalSpy ranges(qm, &QueryManager::itemsRangeLoaded);
+  QVERIFY(counts.isValid() && ranges.isValid());
+  QVERIFY(QMetaObject::invokeMethod(
+      qm,
+      [qm, ctx, collections, filter]() {
+        qm->fetchItemCount(ctx, collections, filter);
+        qm->fetchItemsRange(ctx, collections, 0, 10, filter);
+      },
+      Qt::QueuedConnection));
+  QVERIFY(ranges.wait(10'000));
+  QCOMPARE(ranges.takeFirst().at(1).toStringList(), expected);
+  QCOMPARE(counts.count(), 1);
+  QCOMPARE(counts.takeFirst().at(0).toInt(), expected.size());
+  QCOMPARE(errors.count(), 0);
+}
+
 void TestQueryManagerAbsPath::visualIndexForAbsolutePath_data() {
   QTest::addColumn<bool>("isPlaylist");
   QTest::addColumn<QStringList>("expected");
@@ -269,8 +400,8 @@ void TestQueryManagerAbsPath::visualIndexForAbsolutePath() {
   }
   ctx.config = collections.at(ctx.currentIndex);
 
-  // Counts use items for an unfiltered view and items_fts for a text search
-  // when the index is ready. Both must restrict membership by path.
+  // Both unfiltered and indexed counts must restrict playlist membership
+  // by the path on the items row.
   QVERIFY(QMetaObject::invokeMethod(qm, &QueryManager::ensureItemsFtsReady,
                                     Qt::BlockingQueuedConnection));
   WorkerSignalSpy countSpy(qm, &QueryManager::itemCountLoaded);

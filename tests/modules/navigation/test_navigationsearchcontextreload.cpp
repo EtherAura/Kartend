@@ -1,3 +1,4 @@
+#include "../../support/inspectordb.h"
 #include "../../support/machomesandbox.h"
 #include "applicationcontext.h"
 #include "applicationmanager.h"
@@ -17,6 +18,7 @@
 #include <QFile>
 #include <QSettings>
 #include <QSignalSpy>
+#include <QSqlQuery>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
@@ -70,12 +72,22 @@ private slots:
 void TestNavigationSearchContextReload::reload_data() {
   QTest::addColumn<Action>("action");
   QTest::addColumn<SearchMode>("scope");
-  QTest::newRow("enter") << Action::Enter << SearchMode::CurrentCollection;
-  QTest::newRow("back") << Action::Back << SearchMode::CurrentAndSubcollections;
-  QTest::newRow("breadcrumb-folder") << Action::Breadcrumb << SearchMode::CurrentCollection;
-  QTest::newRow("breadcrumb-root") << Action::Root << SearchMode::AllCollections;
-  QTest::newRow("descending") << Action::Sort << SearchMode::CurrentCollection;
-  QTest::newRow("toolbar") << Action::Toolbar << SearchMode::CurrentAndSubcollections;
+  QTest::addColumn<QString>("filter");
+  const QString literal = QStringLiteral("++");
+  const QString word = QStringLiteral("Nova");
+  const QString orbit = QStringLiteral("Orbit");
+  QTest::newRow("enter") << Action::Enter << SearchMode::CurrentCollection << literal;
+  QTest::newRow("back") << Action::Back << SearchMode::CurrentAndSubcollections << literal;
+  QTest::newRow("breadcrumb-folder")
+      << Action::Breadcrumb << SearchMode::CurrentCollection << literal;
+  QTest::newRow("breadcrumb-root")
+      << Action::Root << SearchMode::AllCollections << QStringLiteral("!");
+  QTest::newRow("descending") << Action::Sort << SearchMode::CurrentCollection << orbit;
+  QTest::newRow("toolbar") << Action::Toolbar << SearchMode::CurrentAndSubcollections << orbit;
+  QTest::newRow("enter-word") << Action::Enter << SearchMode::CurrentCollection << word;
+  QTest::newRow("back-word") << Action::Back << SearchMode::CurrentAndSubcollections << word;
+  QTest::newRow("breadcrumb-folder-word")
+      << Action::Breadcrumb << SearchMode::CurrentCollection << word;
 }
 
 void TestNavigationSearchContextReload::reload() {
@@ -85,13 +97,15 @@ void TestNavigationSearchContextReload::reload() {
   QVERIFY(media.isValid());
   const QString leaf = QStringLiteral("Shows/Season/Disc");
   QVERIFY(QDir(media.path()).mkpath(leaf));
-  const QStringList root{media.filePath("Amber Orbit++.mp4"), media.filePath("Birch!.mp4"),
+  const QStringList root{media.filePath("Amber Orbit++.mp4"), media.filePath("Birch Nova!.mp4"),
                          media.filePath("Cedar Orbit++.mp4")};
-  const QStringList disc{media.filePath(leaf + "/Gale!.mp4"), media.filePath(leaf + "/Halo++.mp4"),
-                         media.filePath(leaf + "/Iris+.mp4")};
-  const QStringList season = QStringList{media.filePath("Shows/Season/Fox++.mp4")} + disc;
+  const QStringList disc{media.filePath(leaf + "/Gale Supernova!.mp4"),
+                         media.filePath(leaf + "/Halo++.mp4"),
+                         media.filePath(leaf + "/Iris Nova+.mp4")};
+  const QStringList season = QStringList{media.filePath("Shows/Season/Fox Nova++.mp4")} + disc;
   const QStringList shows =
-      QStringList{media.filePath("Shows/Delta++.mp4"), media.filePath("Shows/Elm+.mp4")} + season;
+      QStringList{media.filePath("Shows/Delta++.mp4"), media.filePath("Shows/Elm Nova+.mp4")} +
+      season;
   for (const auto &path : root + shows) {
     QFile file(path);
     QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::NewOnly));
@@ -210,19 +224,18 @@ void TestNavigationSearchContextReload::reload() {
   QString folder;
   QStringList reloaded = root;
   QStringList expected = orbit;
-  QString filter = QStringLiteral("Orbit");
+  QFETCH(QString, filter);
+  const bool wordInFolder = filter == QStringLiteral("Nova");
   if (action == Action::Enter || action == Action::Breadcrumb) {
     folder = QStringLiteral("Shows");
     reloaded = shows;
-    filter = QStringLiteral("++");
-    expected = {shows.at(0), season.at(0), disc.at(1)};
+    expected = wordInFolder ? QStringList{shows.at(1), season.at(0), disc.at(2)}
+                            : QStringList{shows.at(0), season.at(0), disc.at(1)};
   } else if (action == Action::Back) {
     folder = QStringLiteral("Shows/Season");
     reloaded = season;
-    filter = QStringLiteral("++");
-    expected = {season.at(0), disc.at(1)};
+    expected = {season.at(0), disc.at(wordInFolder ? 2 : 1)};
   } else if (action == Action::Root) {
-    filter = QStringLiteral("!");
     expected = {root.at(1), disc.at(0)};
   } else if (action == Action::Sort) {
     view.sortMode = SortMode::NameDescending;
@@ -257,6 +270,18 @@ void TestNavigationSearchContextReload::reload() {
       folder, reloaded);
   if (QTest::currentTestFailed()) return;
   QCOMPARE(replies.at(oldPage).at(1).toStringList(), primed.mid(0, 1));
+  if (wordInFolder) {
+    // Only generation 2 marks the committed rebuild. The LIKE fallback would also find Supernova.
+    const QDir dbDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation));
+    KartendTest::InspectorDb inspector(dbDir.filePath("media.db"), "test_navigation_fts");
+    QVERIFY(inspector.isOpen());
+    const auto indexReady = [&] {
+      QSqlQuery q(inspector.db());
+      return q.exec("SELECT value FROM meta WHERE key = 'items_fts_ready'") && q.next() &&
+             q.value(0).toString() == QStringLiteral("2");
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(indexReady(), 10000);
+  }
   checkPage([&] { search(nav, scope, filter); }, folder, expected, filter, scope);
 }
 

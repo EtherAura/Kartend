@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Searching for a word inside a folder now shows matching items in that folder and its subfolders.
 - If you close Kartend while a collection is still loading, it now reopens
   with the correct item selected.
 - If games in a collection get stuck on “Loading...”, Kartend now tries
