@@ -169,6 +169,10 @@ runs:
       # loaded at runtime (LoadLibrary), so it is invisible to the import
       # walk and must stay an explicit copy; zstd.dll is kept explicit for
       # the same caution.
+      #
+      # The two checks at the end read the staged DLLs themselves and fail the
+      # step when one is older than its floor. The Qt floor is the set of
+      # versions reported to fix CVE-2026-16762 (QXmlStreamReader, in QtCore).
       shell: pwsh
       run: |
         mkdir dist\kartend
@@ -182,4 +186,6 @@ runs:
         if (Test-Path "$vcpkgBin\zstd.dll")  { Copy-Item "$vcpkgBin\zstd.dll"  dist\kartend\ }
         Write-Host "Staged DLLs:"; Get-ChildItem dist\kartend\*.dll | Select-Object -ExpandProperty Name
         python packaging/appimage/check-libarchive.py --dll dist/kartend/archive.dll
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        python packaging/windows/check-bundled-qt.py dist/kartend/Qt6Core.dll
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
