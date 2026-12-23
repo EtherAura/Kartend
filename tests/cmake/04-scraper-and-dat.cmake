@@ -220,6 +220,22 @@ target_compile_definitions(test_scrapesummarytranslationextraction PRIVATE
   KARTEND_SCRAPE_SUMMARY_SOURCE="${PROJECT_SOURCE_DIR}/src/modules/data/scraper/core/scrapesummaryformat.cpp"
 )
 
+# TranslationUpdateTarget (Kartend-izis0) — runs the lupdate project this build
+# generated for update_translations on a scratch copy of kartend_en.ts, and
+# checks that it finds what `lupdate -recursive src` finds and keeps every
+# translation. GenerateLUpdateProject.cmake is the target's own first step.
+kartend_add_test(NAME TranslationUpdateTarget
+  SOURCES core/test_translationupdatetarget.cpp
+)
+target_compile_definitions(test_translationupdatetarget PRIVATE
+  KARTEND_LUPDATE_EXECUTABLE="$<TARGET_FILE:Qt6::lupdate>"
+  KARTEND_LUPDATE_PROJECT_DIR="${PROJECT_BINARY_DIR}/.lupdate"
+  KARTEND_LUPDATE_PROJECT_SCRIPT="${Qt6LinguistTools_DIR}/GenerateLUpdateProject.cmake"
+  KARTEND_CMAKE_EXECUTABLE="${CMAKE_COMMAND}"
+  KARTEND_BUILD_CONFIG="$<CONFIG>"
+  KARTEND_SOURCE_ROOT="${PROJECT_SOURCE_DIR}"
+)
+
 # MusicBrainz parser tests
 kartend_add_test(NAME MusicBrainzParser
   SOURCES modules/scraper/test_musicbrainzparser.cpp
