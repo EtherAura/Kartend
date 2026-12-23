@@ -437,12 +437,11 @@ private:
   const CollectionHierarchyCache *m_hierarchyCache = nullptr;
   QWidget *m_virtualContainer = nullptr;
   QHash<int, ItemWidget *> m_activeWidgets;
-  // Reverse of m_activeWidgets (widget -> visual index), maintained in lockstep
-  // by the helpers below so indexForWidget() is O(1) (Kartend-th8z).
+  // Reverse of m_activeWidgets (widget -> visual index) for O(1) lookups.
   QHash<ItemWidget *, int> m_widgetToIndex;
-  // The ONLY sanctioned mutators of m_activeWidgets — they keep m_widgetToIndex
-  // in sync. VirtualScrollEngine (friend) and the scrollmanager*.cpp partials
-  // call these instead of touching m_activeWidgets directly.
+  // Use these helpers for membership changes. The eviction loop pairs its
+  // iterator erase with reverse removal in place. PreSearchStateCache edits
+  // the forward map in bulk, so its callers rebuild the reverse index.
   void insertActiveWidget(int index, ItemWidget *widget) {
     if (ItemWidget *prev = m_activeWidgets.value(index, nullptr); prev && prev != widget) {
       m_widgetToIndex.remove(prev);
@@ -461,6 +460,14 @@ private:
   void clearActiveWidgets() {
     m_activeWidgets.clear();
     m_widgetToIndex.clear();
+  }
+  void rebuildWidgetIndex() {
+    m_widgetToIndex.clear();
+    for (auto it = m_activeWidgets.cbegin(); it != m_activeWidgets.cend(); ++it) {
+      if (ItemWidget *widget = it.value()) {
+        m_widgetToIndex.insert(widget, it.key());
+      }
+    }
   }
   const QList<CollectionConfig> *m_collections = nullptr;
   CollectionContext m_context;

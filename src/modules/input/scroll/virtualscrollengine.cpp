@@ -222,6 +222,7 @@ void VirtualScrollEngine::removeUnneededWidgets(const NeededRange &needed) {
           visibleRows = (m_owner->getLastVisibleRow() - m_owner->getFirstVisibleRow()) + 1;
         }
         m_owner->releaseWidget(widget, visibleRows);
+        m_owner->m_widgetToIndex.remove(widget);
         ++releasedCount;
       }
       it = m_owner->m_activeWidgets.erase(it);
