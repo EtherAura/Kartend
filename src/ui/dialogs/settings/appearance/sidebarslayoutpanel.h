@@ -62,6 +62,15 @@ private:
   /// are available, while the pack list itself only changes when RetroArch does.
   void populateSystemIconPacks();
   void populateSystemIconSystems();
+  /// The system combo's value: empty for "None", "@artwork" for the
+  /// collection's own artwork, otherwise a system name — also one the current
+  /// set does not list. Text typed without picking a row is not a value.
+  [[nodiscard]] QString chosenSystem() const;
+  /// Make @p system the combo's value. A name the current set does not list is
+  /// shown as text with NO row selected (index -1), which keeps it apart from
+  /// "None" at index 0. Only call while m_loadingSystemIcon is set: this is
+  /// never a pick by the user.
+  void chooseSystem(const QString &system);
   /// The pack the current subject + override resolve to, or empty when
   /// RetroArch has nothing to offer.
   [[nodiscard]] QString resolvedSystemIconPack() const;
@@ -85,6 +94,10 @@ private:
   /// mirrored back into the config on save so a later re-run knows whether it
   /// may revise the value. See SystemIconSettings::systemAutoDetected.
   bool m_systemIconAutoDetected = false;
+  /// The chosen system while the current set does not list it (Kartend-ygcn2);
+  /// empty whenever a row is selected. Held here and not read back from the
+  /// combo's text, which the user may be typing a search into.
+  QString m_unlistedSystem;
   /// Guards the repopulate handlers while load() sets the widgets, so
   /// restoring a saved system does not immediately overwrite itself.
   bool m_loadingSystemIcon = false;
