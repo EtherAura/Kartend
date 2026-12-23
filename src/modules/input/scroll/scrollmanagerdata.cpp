@@ -423,8 +423,9 @@ bool ScrollManager::getCurrentViewportForCache(int &startIndex, int &totalItems,
   int pathsCollected = 0;
   for (int i = mediaStartIndex; i < mediaEndIndex && i < allPaths.size(); ++i) {
     const QString &path = allPaths.at(i);
+    // Keep unloaded slots so later paths retain their offsets from the cached start.
+    filePaths.append(path);
     if (!path.isEmpty()) {
-      filePaths.append(path);
       if (allNames.contains(path)) {
         fileNames[path] = allNames.value(path);
       }
@@ -471,6 +472,7 @@ bool ScrollManager::getCurrentViewportForCache(int &startIndex, int &totalItems,
 
   // Need at least some valid paths
   if (pathsCollected == 0) {
+    filePaths.clear();
     return false;
   }
 
