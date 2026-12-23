@@ -100,6 +100,8 @@ SidebarsLayoutPanel::SidebarsLayoutPanel(QWidget *parent)
             // too, but every one of those happens under m_loadingSystemIcon
             // or from the Detect handler, which re-asserts the flag itself.
             m_systemIconAutoDetected = false;
+            // The pick replaces a name carried along from another set.
+            m_unlistedSystem.clear();
             updateSystemIconState();
             emit changed();
           });
@@ -207,19 +209,12 @@ void SidebarsLayoutPanel::load() {
     ui->systemIconPackComboBox->setCurrentIndex(packIdx);
   }
   populateSystemIconSystems();
-  const int systemIdx =
-      current->systemIcon.useCollectionArtwork
-          ? ui->systemIconSystemComboBox->findData(QStringLiteral("@artwork"))
-          : ui->systemIconSystemComboBox->findData(current->systemIcon.systemName);
-  if (systemIdx >= 0) {
-    ui->systemIconSystemComboBox->setCurrentIndex(systemIdx);
-  } else if (!current->systemIcon.systemName.isEmpty()) {
-    // The saved system is not in this pack (or RetroArch is gone). Show it
-    // anyway rather than silently resetting to None: the setting is still
-    // what the config says, and dropping it here would quietly discard it on
-    // the next save.
-    ui->systemIconSystemComboBox->setEditText(current->systemIcon.systemName);
-  }
+  // The saved system may not be in this pack (or RetroArch is gone). It is
+  // shown anyway rather than silently resetting to None: the setting is still
+  // what the config says, and dropping it here would quietly discard it on the
+  // next save. Always called, so nothing of the previous collection stays.
+  chooseSystem(current->systemIcon.useCollectionArtwork ? QStringLiteral("@artwork")
+                                                        : current->systemIcon.systemName);
   m_loadingSystemIcon = false;
   updateSystemIconState();
 }
@@ -282,8 +277,28 @@ QString SidebarsLayoutPanel::resolvedSystemIconPack() const {
                                      m_systemIconPacks);
 }
 
+QString SidebarsLayoutPanel::chosenSystem() const {
+  return ui->systemIconSystemComboBox->currentIndex() < 0
+             ? m_unlistedSystem
+             : ui->systemIconSystemComboBox->currentData().toString();
+}
+
+void SidebarsLayoutPanel::chooseSystem(const QString &system) {
+  // An empty name finds the "None" row, whose data is empty.
+  const int idx = ui->systemIconSystemComboBox->findData(system);
+  // Set even when -1: filling the empty combo made "None" current, and
+  // setEditText alone would leave it so.
+  ui->systemIconSystemComboBox->setCurrentIndex(idx);
+  if (idx >= 0) {
+    m_unlistedSystem.clear();
+  } else {
+    m_unlistedSystem = system;
+    ui->systemIconSystemComboBox->setEditText(system);
+  }
+}
+
 void SidebarsLayoutPanel::populateSystemIconSystems() {
-  const QString previous = ui->systemIconSystemComboBox->currentData().toString();
+  const QString previous = chosenSystem();
   const bool wasLoading = m_loadingSystemIcon;
   m_loadingSystemIcon = true;
   ui->systemIconSystemComboBox->clear();
@@ -299,14 +314,10 @@ void SidebarsLayoutPanel::populateSystemIconSystems() {
        RetroArchIcons::discoverSystems(m_assetsDirectory, resolvedSystemIconPack())) {
     ui->systemIconSystemComboBox->addItem(system, system);
   }
-  if (const int idx = ui->systemIconSystemComboBox->findData(previous); idx >= 0) {
-    ui->systemIconSystemComboBox->setCurrentIndex(idx);
-  } else if (!previous.isEmpty()) {
-    // Carried across a pack change that does not cover it — kept as text so
-    // switching sets to compare them does not lose the system, and flagged by
-    // updateSystemIconState.
-    ui->systemIconSystemComboBox->setEditText(previous);
-  }
+  // Carried across a pack change even when the new pack does not cover it, so
+  // switching sets to compare them does not lose the system; flagged by
+  // updateSystemIconState.
+  chooseSystem(previous);
   m_loadingSystemIcon = wasLoading;
 }
 
@@ -329,19 +340,16 @@ void SidebarsLayoutPanel::updateSystemIconState() {
            "Settings → Launchers to use its icons."));
     return;
   }
-  // Index 0 is the "None" entry — tested by INDEX, not by comparing against
+  // The "None" entry is recognised by its empty DATA, not by comparing against
   // the translated label, which would stop matching in any other language and
-  // would also swallow a system genuinely typed as "None".
-  const QString byData = ui->systemIconSystemComboBox->currentData().toString();
-  if (byData == QLatin1String("@artwork")) {
+  // would also swallow a system genuinely named "None".
+  const QString system = chosenSystem();
+  if (system == QLatin1String("@artwork")) {
     // Nothing to check against RetroArch — this row draws the collection's own
     // artwork, and whether that exists is the scraper's business.
     ui->systemIconStatusLabel->clear();
     return;
   }
-  const QString system = byData.isEmpty() && ui->systemIconSystemComboBox->currentIndex() != 0
-                             ? ui->systemIconSystemComboBox->currentText().trimmed()
-                             : byData;
   if (!on || system.isEmpty()) {
     ui->systemIconStatusLabel->clear();
     return;
@@ -396,7 +404,7 @@ void SidebarsLayoutPanel::clear() {
   ui->systemIconSizeSpinBox->setValue(SystemIconSettings{}.iconSize);
   populateSystemIconPacks();
   populateSystemIconSystems();
-  ui->systemIconSystemComboBox->setCurrentIndex(0);
+  chooseSystem(QString());
   m_loadingSystemIcon = false;
   updateSystemIconState();
 }
@@ -446,23 +454,11 @@ void SidebarsLayoutPanel::save() {
   current->systemIcon.placement =
       static_cast<SystemIconPlacement>(ui->systemIconPlacementComboBox->currentIndex());
   current->systemIcon.iconSize = ui->systemIconSizeSpinBox->value();
-  // currentData is empty both for the "None" entry and for text typed into the
-  // editable combo, so fall back to the text — index 0 is the only one that
-  // genuinely means "no system".
-  const QString systemByData = ui->systemIconSystemComboBox->currentData().toString();
+  const QString system = chosenSystem();
   // The artwork row is a UI-only sentinel — it never reaches the config, where
   // it is a bool. Keeping it out of systemName means that field stays purely a
   // libretro system name and can never be mistaken for a path component.
   current->systemIcon.systemAutoDetected = m_systemIconAutoDetected;
-  current->systemIcon.useCollectionArtwork = systemByData == QLatin1String("@artwork");
-  // Spelled out rather than nested: artwork carries no system, free text typed
-  // into the editable combo comes back as text, and everything else is the
-  // item's own data.
-  if (current->systemIcon.useCollectionArtwork) {
-    current->systemIcon.systemName.clear();
-  } else if (systemByData.isEmpty() && ui->systemIconSystemComboBox->currentIndex() != 0) {
-    current->systemIcon.systemName = ui->systemIconSystemComboBox->currentText().trimmed();
-  } else {
-    current->systemIcon.systemName = systemByData;
-  }
+  current->systemIcon.useCollectionArtwork = system == QLatin1String("@artwork");
+  current->systemIcon.systemName = current->systemIcon.useCollectionArtwork ? QString() : system;
 }

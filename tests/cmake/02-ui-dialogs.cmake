@@ -221,6 +221,14 @@ kartend_add_test(NAME AppearanceLayoutPanel
   LINK kartend_ui kartend_input kartend_data kartend_chrome kartend_api kartend_utils
 )
 
+# SidebarsLayoutPanel (Kartend-ygcn2): a saved system the current icon set does
+# not list survives load() + save() and every set, subject and collection
+# change; None and collection artwork stay picked; auto-detected flag; status.
+kartend_add_test(NAME SidebarsLayoutPanel
+  SOURCES ui/dialogs/test_sidebarslayoutpanel.cpp
+  LINK kartend_ui kartend_input kartend_data kartend_chrome kartend_api kartend_utils
+)
+
 # SettingsModel::currentWorkingCollection(): the canonical working-row guard
 # every settings panel's load()/save() path uses — nullptr for each unwired
 # model part / out-of-range index, live row (write-through) when valid.

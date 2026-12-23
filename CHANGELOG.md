@@ -97,6 +97,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In **Settings → Sidebar**, the details pane's **Side** and **Position** now
   always show the same value. Changing one updates the other right away, and
   Kartend saves the last one you picked.
+- Saving a collection's settings no longer clears the **System** chosen for its sidebar
+  icon when the selected icon set has no icon for that system. The system also stays
+  chosen while you switch between icon sets.
 
 ## [0.0.30] - 2026-12-18
 
