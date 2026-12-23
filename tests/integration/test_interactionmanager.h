@@ -30,6 +30,8 @@ private slots:
   void testArtworkPreviewLaunchRequestClearsExpandState();
   void testSelectionChangeNotificationResetsExpandState();
   void testJumpToEdgePublishesSelectionNotJustTheRing();
+  void testHomeResultMenu_data();
+  void testHomeResultMenu();
 };
 
 #endif // KARTEND_TESTS_TEST_INTERACTIONMANAGER_H

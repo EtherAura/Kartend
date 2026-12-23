@@ -138,19 +138,19 @@ void InteractionManager::showContextMenu(ItemWidget *widget, int visualIndex,
     // pipeline returns. uuid.isEmpty() means we can't resolve a stable
     // key — skip the flag group entirely rather than offering actions
     // that would silently no-op.
-    int flagOwningIndex = databaseMgr()->getCollectionIndexForFile(filePath);
-    if (flagOwningIndex < 0) {
-      flagOwningIndex = *m_currentCollectionIndex;
-    }
+    const int fileOwner = databaseMgr()->getCollectionIndexForFile(filePath);
+    const int ownerIndex = fileOwner >= 0 ? fileOwner : *m_currentCollectionIndex;
+    const CollectionConfig *owner = CollectionUtils::isValidIndex(ownerIndex, m_collections)
+                                        ? &m_collections->at(ownerIndex)
+                                        : nullptr;
     QString flagUuid;
     bool isPinned = false;
     bool isHidden = false;
     bool continueLater = false;
-    if (CollectionUtils::isValidIndex(flagOwningIndex, m_collections)) {
-      const CollectionConfig &flagOwning = (*m_collections)[flagOwningIndex];
+    if (owner) {
       const QString flagMediaDir =
-          PathUtils::validateAndExpandPath(flagOwning.mediaDirectory, flagOwning.name);
-      flagUuid = CollectionUtils::computeCollectionUuid(flagOwning.name, flagMediaDir);
+          PathUtils::validateAndExpandPath(owner->mediaDirectory, owner->name);
+      flagUuid = CollectionUtils::computeCollectionUuid(owner->name, flagMediaDir);
       if (!flagUuid.isEmpty()) {
         const auto flagMeta = databaseMgr()->loadItemMetadata(flagUuid, filePath);
         isPinned = flagMeta.isPinned;
@@ -181,30 +181,17 @@ void InteractionManager::showContextMenu(ItemWidget *widget, int visualIndex,
     }
 
     // --- Look up online (Stage 1: URL providers only) ---
-    // Submenu of metadata providers applicable to the current
-    // collection's type — picks open the user's browser to a search
-    // URL for the item's name. Future API providers will register on
-    // the same MetadataProviderRegistry and surface here alongside
-    // the URL ones.
-    const CollectionConfig &activeCfg = (*m_collections)[*m_currentCollectionIndex];
-    // Capture m_generalSettings into the registry call so API providers
-    // can read user-supplied credentials via the live settings struct.
-    // Collection accessor returns the active collection so SS can
-    // resolve its per-collection systemeid override.
+    // Home search results can span collections with no current index.
+    // Use the same owner for category filtering and per-collection overrides.
     const auto generalSettingsAccessor = [this]() -> const GeneralSettings * {
       return m_generalSettings;
     };
-    const auto collectionAccessor = [this]() -> const CollectionConfig * {
-      if (!m_collections || !m_currentCollectionIndex ||
-          !CollectionUtils::isValidIndex(*m_currentCollectionIndex, m_collections)) {
-        return nullptr;
-      }
-      return &(*m_collections)[*m_currentCollectionIndex];
-    };
+    const auto collectionAccessor = [owner]() { return owner; };
     const auto allProviders =
         MetadataProviderRegistry::builtIn(generalSettingsAccessor, collectionAccessor);
     const auto applicableProviders =
-        MetadataProviderRegistry::forCategory(allProviders, activeCfg.type);
+        owner ? MetadataProviderRegistry::forCategory(allProviders, owner->type)
+              : QList<MetadataProvider *>{};
     // Search query = the item's display name when available, falling
     // back to the file basename — every provider's URL template wants
     // a human-readable query, not a filesystem path. Hoisted so both

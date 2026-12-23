@@ -1,18 +1,33 @@
 #include "test_interactionmanager.h"
 
+#include "applicationcontext.h"
 #include "applicationmanager.h"
 #include "collection/collectioncontext.h"
+#include "eventmanager.h"
+#include "idatabasemanager.h"
 #include "interactionmanager.h"
+#include "itemwidget.h"
 #include "mainwindow.h"
+#include "mainwindowfixture.h"
+#include "metadataprovider.h"
+#include "metadataproviderregistry.h"
+#include "mocks/mockedmainwindowfixture.h"
+#include "navigationmanager.h"
 #include "scrollmanager.h"
 #include "selectionmanager.h"
-// Kartend-xrj9r: this suite asserts only on in-memory coordinator state
-// (never on persisted rows/INI), so it runs against the mocked fixture —
-// no SQLite/QSettings setup per slot.
-#include "mocks/mockedmainwindowfixture.h"
+#include "settingsmanager.h"
 
+#include <QAction>
+#include <QApplication>
+#include <QDeadlineTimer>
+#include <QFile>
+#include <QLineEdit>
+#include <QMenu>
+#include <QSignalSpy>
 #include <QStringList>
+#include <QTemporaryDir>
 #include <QTest>
+#include <QTimer>
 
 namespace {
 InteractionManager *interaction(KartendTest::MockedMainWindowFixture &fixture) {
@@ -222,4 +237,151 @@ void TestInteractionManager::testJumpToEdgePublishesSelectionNotJustTheRing() {
       QMetaObject::invokeMethod(im, "handleJumpToEdge", Qt::DirectConnection, Q_ARG(bool, true)));
   QCOMPARE(im->currentSelectedIndex(), 2);
   QCOMPARE(im->selectedFilePath(), context.filePaths.at(2));
+}
+
+void TestInteractionManager::testHomeResultMenu_data() {
+  QTest::addColumn<int>("resultIndex");
+  QTest::addColumn<bool>("missingOwner");
+  QTest::newRow("game") << 0 << false;
+  QTest::newRow("video") << 1 << false;
+  QTest::newRow("missing-owner") << 1 << true;
+}
+
+void TestInteractionManager::testHomeResultMenu() {
+  QFETCH(int, resultIndex);
+  QFETCH(bool, missingOwner);
+  QTemporaryDir gamesDir;
+  QTemporaryDir videosDir;
+  QVERIFY(gamesDir.isValid() && videosDir.isValid());
+  const QStringList results{gamesDir.filePath(QStringLiteral("Orbit Alpha.rom")),
+                            videosDir.filePath(QStringLiteral("Orbit Beta.mp4"))};
+  for (const auto &path : results) {
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    QCOMPARE(file.write("media"), 5);
+  }
+
+  CollectionConfig games;
+  games.name = QStringLiteral("Games");
+  games.type = QStringLiteral("games");
+  games.mediaDirectory = gamesDir.path();
+  games.extensions = {QStringLiteral("rom")};
+  // Use directory signatures to avoid repeat scans on subsecond mtimes.
+  games.folderBrowsing.includeContentSubfolders = true;
+  CollectionConfig videos = games;
+  videos.name = QStringLiteral("Videos");
+  videos.type = QStringLiteral("video");
+  videos.mediaDirectory = videosDir.path();
+  videos.extensions = {QStringLiteral("mp4")};
+  KartendTest::MainWindowFixture fixture([&] {
+    ApplicationContext ctx;
+    SettingsManager settings(&ctx);
+    if (settings.saveCollections({games, videos}).isError()) {
+      qFatal("Failed to seed Home search collections");
+    }
+  });
+  auto *win = fixture.window();
+  auto *app = win->getApplicationManager();
+  auto *db = app->getDatabaseManager();
+  auto *nav = app->getNavigationManager();
+  auto *scroll = app->getScrollManager();
+  auto *im = app->getInteractionManager();
+  auto *bar = win->findChild<QLineEdit *>(QStringLiteral("searchBar"));
+  QVERIFY(db && nav && scroll && im && bar);
+
+  // A filtered query only searches previously scanned items.
+  win->show();
+  QTRY_COMPARE_WITH_TIMEOUT(scroll->getFilePaths(), QStringList{results.at(0)}, 30000);
+  QVERIFY(nav->showCollectionItems(1));
+  QTRY_COMPARE_WITH_TIMEOUT(scroll->getFilePaths(), QStringList{results.at(1)}, 30000);
+  nav->loadRootView();
+  bar->setText(QStringLiteral("Orbit"));
+  QTRY_COMPARE_WITH_TIMEOUT(scroll->getFilePaths(), results, 10000);
+  const QString path = results.at(resultIndex);
+  QCOMPARE(db->getCollectionIndexForFile(path), resultIndex);
+  if (missingOwner) {
+    // A full load replaces the DB's owner map. Home ignores that collection's
+    // itemsLoaded delivery, leaving the video result on screen without a mapping.
+    CollectionContext context;
+    context.currentIndex = 0;
+    context.config = games;
+    QSignalSpy loaded(db, &IDatabaseManager::itemsLoaded);
+    db->loadItems(context, win->collections());
+    QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 10000);
+    QCOMPARE(loaded.first().first().toStringList(), QStringList{results.at(0)});
+  }
+  const auto ready = [&] {
+    auto *tile = scroll->getActiveWidgets().value(resultIndex);
+    return tile && tile->isVisible() && tile->getFilePath() == path &&
+           !im->selectionManager()->isRestoringSelection();
+  };
+  QTRY_VERIFY_WITH_TIMEOUT(ready(), 10000);
+  QCOMPARE(win->m_currentCollectionIndex, -1);
+  QCOMPARE(db->getCollectionIndexForFile(path), missingOwner ? -1 : resultIndex);
+
+  // QMenu::exec runs a nested loop inside the mouse press. Inspect the live
+  // actions there and close the popup before making any assertions.
+  qRegisterMetaType<ItemWidget *>();
+  QSignalSpy requested(im->eventManager(), &EventManager::contextMenuRequested);
+  bool inspected = false;
+  bool launchEnabled = false;
+  QStringList entries;
+  QStringList lookups;
+  QTimer inspect;
+  QDeadlineTimer deadline(5000);
+  connect(&inspect, &QTimer::timeout, &inspect, [&] {
+    auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+    if (!menu) {
+      // Unwind exec even if the platform never reports an active popup.
+      if (deadline.hasExpired()) {
+        if (auto *modal = QApplication::activeModalWidget()) modal->close();
+        for (auto *widget : QApplication::topLevelWidgets()) {
+          if (qobject_cast<QMenu *>(widget)) widget->close();
+        }
+      }
+      return;
+    }
+    inspect.stop();
+    for (auto *action : menu->actions()) {
+      entries.append(action->text());
+      if (action->text() == QStringLiteral("Launch")) {
+        launchEnabled = action->isEnabled();
+      }
+      if (action->text() == QStringLiteral("Look up online") && action->menu()) {
+        for (auto *provider : action->menu()->actions()) {
+          lookups.append(provider->text());
+        }
+      }
+    }
+    inspected = true;
+    menu->close();
+  });
+  inspect.start(10);
+  auto *tile = scroll->getActiveWidgets().value(resultIndex);
+  QTest::mouseClick(tile, Qt::RightButton);
+  QVERIFY(inspected);
+  QCOMPARE(requested.size(), 1);
+  QCOMPARE(requested.first().at(0).value<ItemWidget *>(), tile);
+  QCOMPARE(requested.first().at(1).toInt(), resultIndex);
+  QVERIFY(launchEnabled);
+  QVERIFY(entries.contains(QStringLiteral("Set manual file...")));
+  QCOMPARE(entries.contains(QStringLiteral("Look up online")), !missingOwner);
+  QCOMPARE(entries.contains(QStringLiteral("Scraper…")), !missingOwner);
+  QCOMPARE(entries.contains(QStringLiteral("Scrape collection info && artwork…")), !missingOwner);
+  if (!missingOwner) {
+    const auto providers = MetadataProviderRegistry::builtIn();
+    const auto webSearchNames = [&](const QString &type) {
+      QStringList names;
+      for (auto *provider : MetadataProviderRegistry::forCategory(providers, type)) {
+        if (provider->capabilities().testFlag(MetadataProvider::Capability::WebSearch)) {
+          names.append(provider->displayName());
+        }
+      }
+      return names;
+    };
+    QVERIFY(webSearchNames(games.type) != webSearchNames(videos.type));
+    const auto expected = webSearchNames(win->collections().at(resultIndex).type);
+    QVERIFY(!expected.isEmpty());
+    QCOMPARE(lookups, expected);
+  }
 }
