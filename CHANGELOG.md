@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Folders now show only their own items when you use Random sort or browse
+  very large collections.
 - Searching for a word inside a folder now shows matching items in that folder and its subfolders.
 - If you close Kartend while a collection is still loading, it now reopens
   with the correct item selected.

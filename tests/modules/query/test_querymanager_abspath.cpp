@@ -34,6 +34,7 @@
 #include "querymanager.h"
 #include "querymanagerhelpers.h"
 #include "sessionmanager.h"
+#include "uiconstants/database.h"
 
 class TestQueryManagerAbsPath : public QObject {
   Q_OBJECT
@@ -42,6 +43,9 @@ private slots:
   void scanStoresAbsolutePathAndRelPath();
   void wordSearch_data();
   void wordSearch();
+  void sortedCache_data();
+  void sortedCache();
+  void randomFolderNavigation();
   void visualIndexForAbsolutePath_data();
   void visualIndexForAbsolutePath();
   void reconcileAbsolutizesExistingRowsPreservingStats();
@@ -194,43 +198,93 @@ void TestQueryManagerAbsPath::wordSearch_data() {
   QTest::newRow("folder-temp-tag") << folder << tagged << true << QStringList{inside.first()};
 }
 
-void TestQueryManagerAbsPath::wordSearch() {
-  QFETCH(QString, folder);
-  QFETCH(QString, filter);
-  QFETCH(bool, largeScope);
-  QFETCH(QStringList, expected);
+namespace {
+struct SearchFixture {
   QTemporaryDir root;
-  QVERIFY(root.isValid());
-  const QDir dir(root.path());
-  QVERIFY(dir.mkpath("Set_1/Sub"));
-  QVERIFY(dir.mkpath("Set_10"));
-  QVERIFY(dir.mkpath("SetX1"));
-  // The substring fallback would also find Supernova, which has no word starting with Nova.
-  for (const QString &path :
-       QStringList{"Alpha Nova.bin", "Set_1/Bravo Nova.bin", "Set_1/Sub/Charlie Nova.bin",
-                   "Set_10/Delta Nova.bin", "SetX1/Echo Nova.bin", "Set_1/Supernova.bin",
-                   "Set_1/Sub/Other.bin"}) {
-    QFile file(root.filePath(path));
-    QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::NewOnly));
-    QCOMPARE(file.write("game"), 4);
-  }
-  for (QString &path : expected) {
-    path = root.filePath(path);
+  SessionManager sessionManager;
+  QThread worker;
+  const QString connection = QStringLiteral("test_qm_search_worker");
+  QueryManager *qm = new QueryManager(&sessionManager, connection);
+  WorkerSignalSpy errors{qm, &QueryManager::errorOccurred};
+  WorkerSignalSpy counts{qm, &QueryManager::itemCountLoaded};
+  WorkerSignalSpy ranges{qm, &QueryManager::itemsRangeLoaded};
+  CollectionContext ctx;
+  QList<CollectionConfig> collections;
+
+  SearchFixture() {
+    qm->moveToThread(&worker);
+    QObject::connect(&worker, &QThread::finished, qm, &QObject::deleteLater);
+    worker.start();
   }
 
-  SessionManager sessionManager;
-  auto *qm = new QueryManager(&sessionManager);
-  QThread worker;
-  qm->moveToThread(&worker);
-  QObject::connect(&worker, &QThread::finished, qm, &QObject::deleteLater);
-  worker.start();
-  const auto workerCleanup = KartendTest::makeScopeExit([&]() {
+  ~SearchFixture() {
     worker.quit();
     if (!worker.wait(10'000)) {
       worker.terminate();
       worker.wait(10'000);
     }
-  });
+  }
+
+  void init(int uuidCount);
+
+  [[nodiscard]] QStringList absolutePaths(QStringList paths) const {
+    for (QString &path : paths) {
+      path = root.filePath(path);
+    }
+    return paths;
+  }
+
+  void fetchRange(int offset, int limit, const QString &filter = {}, bool withCount = false) {
+    QVERIFY(QMetaObject::invokeMethod(
+        qm,
+        [this, offset, limit, filter, withCount]() {
+          if (withCount) qm->fetchItemCount(ctx, collections, filter);
+          qm->fetchItemsRange(ctx, collections, offset, limit, filter);
+        },
+        Qt::QueuedConnection));
+    QVERIFY(ranges.wait(10'000));
+    QCOMPARE(ranges.count(), 1);
+    QCOMPARE(ranges.at(0).at(0).toInt(), offset);
+    QCOMPARE(errors.count(), 0);
+  }
+
+  // A failed cache build falls back to the ordinary range query. Check the
+  // actual temp table on its owning connection, including for an empty result.
+  void readCache(QStringList &paths) {
+    bool ok = false;
+    QVERIFY(QMetaObject::invokeMethod(
+        qm,
+        [&]() {
+          QSqlQuery q(QSqlDatabase::database(connection));
+          if (!q.exec("SELECT path FROM sorted_items_cache ORDER BY position")) return;
+          while (q.next()) {
+            paths.append(q.value(0).toString());
+          }
+          ok = !q.lastError().isValid();
+        },
+        Qt::BlockingQueuedConnection));
+    QVERIFY(ok);
+  }
+};
+
+void SearchFixture::init(int uuidCount) {
+  QVERIFY(root.isValid());
+  const QDir dir(root.path());
+  QVERIFY(dir.mkpath("Set_1/Sub"));
+  QVERIFY(dir.mkpath("Set_10"));
+  QVERIFY(dir.mkpath("SetX1"));
+  QVERIFY(dir.mkpath("Set%1"));
+  // The substring fallback would also find Supernova, which has no word starting with Nova.
+  for (const QString &path :
+       QStringList{"Alpha Nova.bin", "Set_1/Bravo Nova.bin", "Set_1/Sub/Charlie Nova.bin",
+                   "Set_10/Delta Nova.bin", "SetX1/Echo Nova.bin", "Set_1/Supernova.bin",
+                   "Set_1/Sub/Other.bin", "Set_1/Sub/100%.bin", "Set%1/Extra.bin",
+                   "Set_10/Twin.bin", "Second.bin", "SetX1/100%.bin"}) {
+    QFile file(root.filePath(path));
+    QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    QCOMPARE(file.write("game"), 4);
+  }
+
   QVERIFY(QMetaObject::invokeMethod(qm, &QueryManager::initDatabase, Qt::BlockingQueuedConnection));
   const QDir dbDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation));
   KartendTest::InspectorDb inspector(dbDir.filePath("media.db"), "test_qm_word_search");
@@ -240,29 +294,27 @@ void TestQueryManagerAbsPath::wordSearch() {
   QVERIFY(q.exec("DELETE FROM items"));
   QVERIFY(q.exec("DELETE FROM collections"));
 
-  CollectionContext ctx;
   ctx.currentIndex = 0;
   ctx.sortMode = SortMode::NameAscending;
   ctx.config.name = QStringLiteral("Games");
   ctx.config.mediaDirectory = root.path();
   ctx.config.folderBrowsing.includeContentSubfolders = true;
   ctx.config.extensions = {QStringLiteral("bin")};
-  const QList<CollectionConfig> collections{ctx.config};
+  collections = {ctx.config};
   WorkerSignalSpy scan(qm, &QueryManager::collectionScanSummary);
-  WorkerSignalSpy errors(qm, &QueryManager::errorOccurred);
   QVERIFY(scan.isValid() && errors.isValid());
+  QVERIFY(counts.isValid() && ranges.isValid());
   QVERIFY(QMetaObject::invokeMethod(
-      qm, [qm, ctx, collections]() { qm->ensureScannedForContext(ctx, collections); },
-      Qt::QueuedConnection));
+      qm, [this]() { qm->ensureScannedForContext(ctx, collections); }, Qt::QueuedConnection));
   QVERIFY(scan.wait(10'000));
   QVERIFY(scan.takeFirst().at(3).toBool());
   QVERIFY(q.exec("UPDATE items SET play_count = 1 WHERE rel_path IN "
                  "('Alpha Nova.bin', 'Set_1/Sub/Charlie Nova.bin')"));
   QCOMPARE(q.numRowsAffected(), 2);
   QVERIFY(q.exec("INSERT INTO item_metadata (collection_uuid, path, tags) "
-                 "SELECT collection_uuid, path, '[\"blue\"]' FROM items WHERE rel_path = "
-                 "'Set_1/Bravo Nova.bin'"));
-  QCOMPARE(q.numRowsAffected(), 1);
+                 "SELECT collection_uuid, path, '[\"blue\"]' FROM items WHERE rel_path IN "
+                 "('Set_1/Bravo Nova.bin', 'SetX1/Echo Nova.bin', 'Set_1/Sub/100%.bin')"));
+  QCOMPARE(q.numRowsAffected(), 3);
   QVERIFY(QMetaObject::invokeMethod(qm, &QueryManager::ensureItemsFtsReady,
                                     Qt::BlockingQueuedConnection));
   QVERIFY(q.exec("SELECT value FROM meta WHERE key = 'items_fts_ready'"));
@@ -270,31 +322,185 @@ void TestQueryManagerAbsPath::wordSearch() {
   QCOMPARE(q.value(0).toString(), QStringLiteral("2"));
   q.finish();
 
-  ctx.config.folderBrowsing.currentSubfolder = folder;
-  if (largeScope) {
-    // More than 500 UUIDs switches the filter from IN to the query_uuids temp table.
+  if (uuidCount > 1) {
+    // Ten UUIDs allow a deferred range build, more than 500 use query_uuids.
     ctx.queryIncludeDescendants = true;
     ctx.precomputedDescendantUuids
         << CollectionUtils::computeCollectionUuid(ctx.config.name, root.path());
-    for (int i = 0; i < 500; ++i) {
+    for (int i = 1; i < uuidCount; ++i) {
       ctx.precomputedDescendantUuids << QStringLiteral("empty-%1").arg(i);
     }
   }
-  WorkerSignalSpy counts(qm, &QueryManager::itemCountLoaded);
-  WorkerSignalSpy ranges(qm, &QueryManager::itemsRangeLoaded);
-  QVERIFY(counts.isValid() && ranges.isValid());
-  QVERIFY(QMetaObject::invokeMethod(
-      qm,
-      [qm, ctx, collections, filter]() {
-        qm->fetchItemCount(ctx, collections, filter);
-        qm->fetchItemsRange(ctx, collections, 0, 10, filter);
-      },
-      Qt::QueuedConnection));
-  QVERIFY(ranges.wait(10'000));
-  QCOMPARE(ranges.takeFirst().at(1).toStringList(), expected);
-  QCOMPARE(counts.count(), 1);
-  QCOMPARE(counts.takeFirst().at(0).toInt(), expected.size());
-  QCOMPARE(errors.count(), 0);
+}
+} // namespace
+
+void TestQueryManagerAbsPath::wordSearch() {
+  QFETCH(QString, folder);
+  QFETCH(QString, filter);
+  QFETCH(bool, largeScope);
+  QFETCH(QStringList, expected);
+  SearchFixture f;
+  f.init(largeScope ? 501 : 1);
+  if (QTest::currentTestFailed()) return;
+  f.ctx.config.folderBrowsing.currentSubfolder = folder;
+  f.fetchRange(0, 10, filter, /*withCount=*/true);
+  if (QTest::currentTestFailed()) return;
+  QCOMPARE(f.ranges.takeFirst().at(1).toStringList(), f.absolutePaths(expected));
+  QCOMPARE(f.counts.count(), 1);
+  QCOMPARE(f.counts.takeFirst().at(0).toInt(), expected.size());
+  QCOMPARE(f.errors.count(), 0);
+}
+
+void TestQueryManagerAbsPath::sortedCache_data() {
+  QTest::addColumn<int>("sortMode");
+  QTest::addColumn<int>("uuidCount");
+  QTest::addColumn<QString>("folder");
+  QTest::addColumn<bool>("showAll");
+  QTest::addColumn<QString>("filter");
+  QTest::addColumn<QStringList>("expected");
+
+  const int randomSort = int(SortMode::Random);
+  const int byName = int(SortMode::NameAscending);
+  const int bySize = int(SortMode::SizeAscending);
+  const QString folder = QStringLiteral("Set_1");
+  const QString word = QStringLiteral("Nova");
+  const QString played = QStringLiteral("Nova played:true");
+  const QString tagged = QStringLiteral("Nova tag:blue");
+  const QStringList hits{"Set_1/Bravo Nova.bin", "Set_1/Sub/Charlie Nova.bin"};
+  const QStringList inside{"Set_1/Sub/100%.bin", hits.first(), hits.last(), "Set_1/Sub/Other.bin",
+                           "Set_1/Supernova.bin"};
+  const QStringList root{"Alpha Nova.bin", "Second.bin"};
+  const QStringList others{"Set_10/Delta Nova.bin", "Set_10/Twin.bin", "SetX1/Echo Nova.bin",
+                           "SetX1/100%.bin", "Set%1/Extra.bin"};
+  QTest::newRow("random-folder") << randomSort << 1 << folder << false << QString() << inside;
+  QTest::newRow("random-word") << randomSort << 1 << folder << false << word << hits;
+  QTest::newRow("random-played") << randomSort << 1 << folder << false << played
+                                 << QStringList{hits.last()};
+  QTest::newRow("random-temp") << randomSort << 501 << folder << false << word << hits;
+  QTest::newRow("random-temp-tag")
+      << randomSort << 501 << folder << false << tagged << QStringList{hits.first()};
+  QTest::newRow("random-multiline") << randomSort << 1 << folder << true
+                                    << QStringLiteral("Bravo\nNova") << QStringList{hits.first()};
+  QTest::newRow("random-empty") << randomSort << 1 << folder << false << QStringLiteral("Delta")
+                                << QStringList{};
+  QTest::newRow("random-percent-folder") << randomSort << 1 << QStringLiteral("Set%1") << false
+                                         << QString() << QStringList{others.last()};
+  QTest::newRow("random-root") << randomSort << 1 << QString() << false << QString() << root;
+  QTest::newRow("random-show-all")
+      << randomSort << 1 << QString() << true << QString() << (root + inside + others);
+  QTest::newRow("random-root-token")
+      << randomSort << 1 << QString() << false << QStringLiteral("played:true")
+      << QStringList{root.first(), hits.last()};
+  QTest::newRow("random-root-played")
+      << randomSort << 1 << QString() << false << played << QStringList{root.first(), hits.last()};
+  QTest::newRow("random-root-ignored-token")
+      << randomSort << 1 << QString() << false << QStringLiteral("unknown:value") << root;
+  QTest::newRow("name-folder") << byName << 10 << folder << false << QString() << inside;
+  QTest::newRow("name-temp-played")
+      << byName << 501 << folder << false << played << QStringList{hits.last()};
+  // Punctuation alone has no FTS terms, so these use an escaped LIKE bind.
+  QTest::newRow("name-temp-like-tag")
+      << byName << 501 << folder << false << QStringLiteral("% tag:blue")
+      << QStringList{inside.first()};
+  QTest::newRow("joined-like") << bySize << 10 << folder << false << QStringLiteral("%")
+                               << QStringList{inside.first()};
+  QTest::newRow("joined-temp") << bySize << 501 << folder << false << QString()
+                               << QStringList{hits.first(), inside.first(), hits.last(),
+                                              "Set_1/Sub/Other.bin", "Set_1/Supernova.bin"};
+  QTest::newRow("joined-word") << bySize << 10 << folder << false << word << hits;
+  QTest::newRow("joined-temp-tag")
+      << bySize << 501 << folder << false << tagged << QStringList{hits.first()};
+  QTest::newRow("joined-root") << int(SortMode::CollectionAscending) << 10 << QString() << false
+                               << QString() << root;
+}
+
+void TestQueryManagerAbsPath::sortedCache() {
+  QFETCH(int, sortMode);
+  QFETCH(int, uuidCount);
+  QFETCH(QString, folder);
+  QFETCH(bool, showAll);
+  QFETCH(QString, filter);
+  QFETCH(QStringList, expected);
+  SearchFixture f;
+  f.init(uuidCount);
+  if (QTest::currentTestFailed()) return;
+  f.ctx.sortMode = static_cast<SortMode>(sortMode);
+  f.ctx.config.folderBrowsing.currentSubfolder = folder;
+  f.ctx.config.folderBrowsing.showAllSubfolderItems = showAll;
+  expected = f.absolutePaths(expected);
+
+  // Queue the deferred build at a high offset even with a small fixture.
+  const bool randomSort = f.ctx.sortMode == SortMode::Random;
+  const int offset = randomSort ? 0 : UIConstants::Database::PRECOMPUTE_SORT_THRESHOLD;
+  f.fetchRange(offset, 20, filter, /*withCount=*/true);
+  if (QTest::currentTestFailed()) return;
+  QCOMPARE(f.counts.count(), 1);
+  QCOMPARE(f.counts.takeFirst().at(0).toInt(), expected.size());
+  if (!randomSort) {
+    QVERIFY(f.ranges.takeFirst().at(1).toStringList().isEmpty());
+    f.fetchRange(0, 20, filter);
+    if (QTest::currentTestFailed()) return;
+  }
+  QStringList paths = f.ranges.takeFirst().at(1).toStringList();
+  QStringList cached;
+  f.readCache(cached);
+  QCOMPARE(cached, paths);
+  if (randomSort) {
+    paths.sort();
+    expected.sort();
+  }
+  QCOMPARE(paths, expected);
+  QCOMPARE(f.errors.count(), 0);
+}
+
+void TestQueryManagerAbsPath::randomFolderNavigation() {
+  SearchFixture f;
+  f.init(1);
+  if (QTest::currentTestFailed()) return;
+  f.ctx.sortMode = SortMode::Random;
+  WorkerSignalSpy indices(f.qm, &QueryManager::visualIndexForPathLoaded);
+  QVERIFY(indices.isValid());
+  const auto checkPages = [&](const QString &folder, QStringList expected) {
+    f.ctx.config.folderBrowsing.currentSubfolder = folder;
+    expected = f.absolutePaths(expected);
+    QStringList pages;
+    QStringList cached;
+    for (int i = 0; i < expected.size(); ++i) {
+      f.fetchRange(i, 1);
+      if (QTest::currentTestFailed()) return;
+      const QStringList page = f.ranges.takeFirst().at(1).toStringList();
+      QCOMPARE(page.size(), 1);
+      pages.append(page.first());
+      // Check before requesting page two. A slow first page can happen to
+      // match a later shuffle, but would leave the cache empty or stale.
+      if (i == 0) f.readCache(cached);
+    }
+    f.fetchRange(0, 20, {}, /*withCount=*/true);
+    if (QTest::currentTestFailed()) return;
+    QCOMPARE(f.counts.count(), 1);
+    QCOMPARE(f.counts.takeFirst().at(0).toInt(), expected.size());
+    QCOMPARE(f.ranges.takeFirst().at(1).toStringList(), pages);
+    QCOMPARE(cached, pages);
+    QVERIFY(QMetaObject::invokeMethod(
+        f.qm,
+        [&f, path = pages.first()]() { f.qm->fetchVisualIndexForPath(f.ctx, f.collections, path); },
+        Qt::QueuedConnection));
+    QVERIFY(indices.wait(10'000));
+    QCOMPARE(indices.takeFirst().at(0).toInt(), 0);
+    pages.sort();
+    expected.sort();
+    QCOMPARE(pages, expected);
+  };
+  const QStringList root{"Alpha Nova.bin", "Second.bin"};
+  checkPages({}, root);
+  if (QTest::currentTestFailed()) return;
+  checkPages("Set_1", {"Set_1/Bravo Nova.bin", "Set_1/Sub/Charlie Nova.bin", "Set_1/Sub/Other.bin",
+                       "Set_1/Supernova.bin", "Set_1/Sub/100%.bin"});
+  if (QTest::currentTestFailed()) return;
+  checkPages("Set_10", {"Set_10/Delta Nova.bin", "Set_10/Twin.bin"});
+  if (QTest::currentTestFailed()) return;
+  checkPages({}, root);
+  QCOMPARE(f.errors.count(), 0);
 }
 
 void TestQueryManagerAbsPath::visualIndexForAbsolutePath_data() {

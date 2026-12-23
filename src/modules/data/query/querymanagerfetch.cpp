@@ -160,31 +160,9 @@ int QueryManager::fetchItemCountImpl(const CollectionContext &context,
   sql += useTempTable ? QStringLiteral("EXISTS ") : QStringLiteral("collection_uuid IN ");
   sql += uuidClause;
 
-  // Apply subfolder filtering when browsing subfolders.
-  // Subfolder predicates key on rel_path (the media-dir-relative form) — with
-  // items.path now absolute, a "no slash" test on path would never match a
-  // root-level item. COALESCE(rel_path, path) is a defensive fallback for any
-  // row left with a NULL rel_path before the v13 reconcile runs.
-  const QString &subfolder = ctx.config.folderBrowsing.currentSubfolder;
-  if (!subfolder.isEmpty()) {
-    // In a subfolder - show only items whose rel_path starts with subfolder/.
-    // ESCAPE + escapeLike (Kartend-joird): an unescaped underscore in the
-    // folder name is a single-char wildcard, so `my_videos/%` also matched
-    // sibling `myXvideos/...` rows.
-    sql += QStringLiteral(" AND COALESCE(rel_path, path) LIKE ?") + KartendDb::kLikeEscape;
-  } else if (ctx.config.folderBrowsing.includeContentSubfolders &&
-             !ctx.config.folderBrowsing.showAllSubfolderItems && freeText.isEmpty() &&
-             tokenClauses.sql.isEmpty()) {
-    // At root with subfolders enabled but NOT showing all items, we normally
-    // exclude items in subfolders so the UI can present folder tiles.
-    //
-    // When a search filter (free text OR structured tokens) is active,
-    // include subfolder items so search can find matches even in
-    // "virtual folders only" collections.
-    sql += " AND COALESCE(rel_path, path) NOT LIKE '%/%'";
-  }
-  // If showAllSubfolderItems is true, we don't filter - all items are shown
-  // mixed together
+  const auto folder =
+      QueryHelpers::folderScope(ctx.config.folderBrowsing, freeText, tokenClauses.sql);
+  sql += folder.clause();
 
   if (!freeText.isEmpty()) {
     if (!useFts) {
@@ -217,8 +195,8 @@ int QueryManager::fetchItemCountImpl(const CollectionContext &context,
       query.bindValue(bindPos++, uuid);
     }
   }
-  if (!subfolder.isEmpty()) {
-    query.bindValue(bindPos++, KartendDb::escapeLike(subfolder) + "/%");
+  if (!folder.subfolder.isEmpty()) {
+    query.bindValue(bindPos++, folder.likePattern());
   }
   if (!freeText.isEmpty() && !useFts) {
     query.bindValue(bindPos++, "%" + KartendDb::escapeLike(freeText) + "%");
@@ -232,30 +210,23 @@ int QueryManager::fetchItemCountImpl(const CollectionContext &context,
   if (query.exec() && query.next()) {
     const int count = query.value(0).toInt();
     qCDebug(lcSearchDiag) << "[QueryManager] fetchItemCount: result=" << count;
-    // For large collections, schedule deferred cache build for O(1) range
-    // lookups. This avoids expensive ORDER BY + OFFSET on every fetchItemsRange
-    // call. We don't block here - the cache builds after this function returns,
-    // so the UI can start displaying items immediately using the slow path.
-    //
-    // Random sort mode ALWAYS requires a cache because SQL ORDER BY RANDOM()
-    // with OFFSET cannot provide consistent results across paginated requests.
-    // Playlists skip the sorted_items_cache in v1 — its hash
-    // collides with non-playlist queries over the same source uuids; revisit
-    // when we add a playlist-aware cache key.
+    // Defer the build so the count can return immediately. Random ranges
+    // build synchronously if they arrive first. Playlists bypass the cache
+    // because the key does not include playlist membership.
     const bool isRandomSort = (ctx.sortMode == SortMode::Random);
     if (!ctx.config.isPlaylist &&
         (isRandomSort || count >= UIConstants::Database::PRECOMPUTE_SORT_THRESHOLD)) {
-      if (!hasSortedItemsCache() && !m_sortCacheBuildPending) {
+      const SortCacheRequest request{uuids, trimmedFilter, ctx.sortMode, folder};
+      if (!hasSortedItemsCache(request)) {
         if (qEnvironmentVariableIsSet("KARTEND_RANGE_DIAG")) {
           qCDebug(lcSearchDiag) << "[RangeDiag] fetchItemCount: count=" << count
                                 << (isRandomSort ? " (random mode)" : " >= threshold")
                                 << ", scheduling deferred cache build...";
         }
-        scheduleDeferredCacheBuild(uuids, trimmedFilter, ctx.sortMode);
+        scheduleDeferredCacheBuild(request);
       }
     } else {
-      // Small collection with non-random sort - clear any stale cache and use
-      // standard ORDER BY
+      // Small non-random views and playlists use the ordinary range query.
       if (m_sortedItemsCacheValid) {
         clearSortedItemsCache();
       }
@@ -352,13 +323,11 @@ void QueryManager::fetchVisualIndexForPath(const CollectionContext &context,
     return;
   }
 
-  // Try sorted cache first (fast path)
-  // cache is bypassed for playlists (see fetchItemsRange).
-  if (!ctx.config.isPlaylist && hasSortedItemsCache()) {
-    const QByteArray currentHash = computeSortCacheHash(uuids, QString(), ctx.sortMode);
-    if (currentHash == m_sortedItemsCacheHash) {
-      // Query sorted cache for this path
-      // The cache stores relative paths, so we need to check both.
+  // Selection restore has no search filter. Only reuse the matching folder's order.
+  if (!ctx.config.isPlaylist && m_sortedItemsCacheValid) {
+    const auto folder = QueryHelpers::folderScope(ctx.config.folderBrowsing, {}, {});
+    if (hasSortedItemsCache({uuids, {}, ctx.sortMode, folder})) {
+      // Check legacy relative paths as well as current absolute paths.
       // Cached prepared statement (Kartend-de4ft); rebinding position 0 per
       // candidate overwrites, and finish() before every exit releases the
       // cursor so the cached statement doesn't pin this connection's WAL

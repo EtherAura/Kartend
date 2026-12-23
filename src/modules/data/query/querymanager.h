@@ -5,9 +5,11 @@
 #include "errorutils.h"
 #include "itemdetaildata.h"
 #include "preparedstatementcache.h"
+#include "queryhelpers.h"
 #include "scanservice.h"
 #include <atomic>
 #include <functional>
+#include <optional>
 #include <QDateTime>
 #include <QHash>
 #include <QObject>
@@ -103,7 +105,8 @@ public slots:
   /// sorted-items cache, playlist scope) WITHOUT deleting any rows. Wired to
   /// scan completion so a background rescan that changed an existing
   /// collection's item set can't leave stale ranges/counts behind — the
-  /// sorted-cache hash keys on the uuid list, not item contents (Kartend-6r4g2).
+  /// sorted-cache hash covers the query scope and sort, but excludes item
+  /// contents (Kartend-6r4g2).
   void invalidateQueryCaches();
 
   /// Narrow invalidation for usage / playlist-membership mutations (launch
@@ -373,8 +376,7 @@ private:
                                      const char *context);
   void clearTempTable(const char *tableName);
   [[nodiscard]] bool populateQueryUuidsTempTable(const QStringList &uuids);
-  // Returns SQL fragment: either "IN (?,...)" for small lists or "IN (SELECT
-  // uuid FROM query_uuids)" for large
+  // Returns the parenthesized operand of IN for small lists or EXISTS for large ones.
   [[nodiscard]] QString buildUuidFilterClause(const QStringList &uuids, bool &useTempTable);
 
   // Cache to avoid repopulating temp table when UUIDs haven't changed
@@ -401,15 +403,23 @@ private:
   // ───────────────────────────────────────────────────────────────────────────
   // Precomputed sorted order for O(1) range lookups on large collections
   // ───────────────────────────────────────────────────────────────────────────
-  // When item count exceeds PRECOMPUTE_SORT_THRESHOLD, we create a temp table
-  // with (position, path, uuid) that allows instant range queries via:
-  //   SELECT path, uuid FROM sorted_items_cache WHERE position BETWEEN ? AND ?
-  // This avoids expensive ORDER BY + OFFSET for every scroll position.
+  // Random sort needs a stable order across pages. Large counts and deep
+  // offsets also benefit from looking up precomputed positions.
+  struct SortCacheRequest {
+    QStringList uuids;
+    QString filter;
+    SortMode sortMode;
+    QueryHelpers::FolderScope folder;
+
+    [[nodiscard]] QByteArray hash() const;
+  };
+
   [[nodiscard]] bool ensureSortedItemsCacheTable();
   void clearSortedItemsCache();
-  [[nodiscard]] bool populateSortedItemsCache(const QStringList &uuids, const QString &filter,
-                                              SortMode sortMode);
-  [[nodiscard]] bool hasSortedItemsCache() const { return m_sortedItemsCacheValid; }
+  [[nodiscard]] bool populateSortedItemsCache(const SortCacheRequest &request);
+  [[nodiscard]] bool hasSortedItemsCache(const SortCacheRequest &request) const {
+    return m_sortedItemsCacheValid && m_sortedItemsCacheHash == request.hash();
+  }
 
   // One sorted-cache row (path + owning collection uuid). Used to carry the
   // result set between the SELECT and the batched insert in
@@ -420,15 +430,11 @@ private:
   };
 
   // Builds the per-sort-mode SELECT used to materialise the sorted cache.
-  // Pure string construction extracted from populateSortedItemsCache: chooses
-  // the FTS vs LIKE vs plain branch, the temp-table vs IN-clause uuid filter,
-  // appends the parsed token clauses, then the ORDER BY (omitted for the random
-  // sort, which shuffles in memory). Binding stays with the caller.
-  [[nodiscard]] QString buildSortedSelectSql(const QStringList &uuids, bool useTempTable,
-                                             bool needsItemsTable, bool needsCollectionJoin,
-                                             bool useFts, bool isRandomSort,
-                                             const QString &freeText,
-                                             const QString &tokenClausesSql, SortMode sortMode);
+  // Apply the same folder and search clauses as the count and range queries.
+  // Binding stays with the caller. Random sort shuffles in memory.
+  [[nodiscard]] QString buildSortedSelectSql(const SortCacheRequest &request, bool useTempTable,
+                                             bool joined, bool useFts, const QString &freeText,
+                                             const QString &tokenClausesSql);
 
   // Streams the executed SELECT (or, for random sort, the pre-shuffled buffer)
   // into sorted_items_cache in position-numbered batches. Extracted from
@@ -439,19 +445,12 @@ private:
 
   // Cache validity tracking
   bool m_sortedItemsCacheValid = false;
-  bool m_sortCacheBuildPending = false; // True when deferred build is scheduled
-  QByteArray m_sortedItemsCacheHash;    // Hash of (uuids + filter + sortMode) to
-                                        // detect changes
-  QStringList m_pendingCacheUuids;      // Stored for deferred build
-  QString m_pendingCacheFilter;         // Stored for deferred build
-  SortMode m_pendingCacheSortMode = SortMode::NameAscending; // Stored for deferred build
-  [[nodiscard]] static QByteArray computeSortCacheHash(const QStringList &uuids,
-                                                       const QString &filter, SortMode sortMode);
+  QByteArray m_sortedItemsCacheHash;
+  std::optional<SortCacheRequest> m_pendingCacheBuild;
 
   // Deferred cache build - runs after returning slow-path result to avoid
   // blocking
-  void scheduleDeferredCacheBuild(const QStringList &uuids, const QString &filter,
-                                  SortMode sortMode);
+  void scheduleDeferredCacheBuild(const SortCacheRequest &request);
   void performDeferredCacheBuild();
 
   [[nodiscard]] qint64 countCollectionByUuid(const QString &collectionUuid);

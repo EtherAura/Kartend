@@ -1,8 +1,4 @@
-// fetchItemsRange extracted from querymanager.cpp (~402 LOC).
-// Remains a QueryManager member; accesses existing class state.
-//
-// buildFtsPrefixQuery has internal linkage in querymanager.cpp; we duplicate
-// it here so this TU does not depend on private symbols of the main TU.
+// Paginated item queries on the QueryManager worker.
 #include "querymanager.h"
 
 #include "sqllike.h"
@@ -151,67 +147,37 @@ void QueryManager::fetchItemsRange(const CollectionContext &context,
   // ═══════════════════════════════════════════════════════════════════════════
   // FAST PATH: Use precomputed sorted cache for O(1) range lookups
   // ═══════════════════════════════════════════════════════════════════════════
-  // When the sorted cache is valid (built during fetchItemCount for large
-  // collections), we can skip the expensive ORDER BY + OFFSET and just do:
-  //   SELECT path, uuid FROM sorted_items_cache WHERE position BETWEEN ? AND ?
-  // This is instant regardless of offset position.
-  //
-  // For cached startup paths that skip fetchItemCount, we build the cache
-  // on-demand here when offset is high enough to benefit from it.
-
-  // Schedule deferred cache build for large collections if not already built.
-  // This handles the case where the app starts from cached viewport and
-  // fetchItemCount was never called to build the cache. We don't block the
-  // first query - instead we schedule the build to run after this query
-  // returns, so subsequent queries can use the cache.
-  //
-  // EXCEPTION: Random sort mode requires a cache because SQL ORDER BY with
-  // OFFSET cannot provide consistent random order across paginated requests.
-  // Each page would get different random items. So for random mode, we build
-  // the cache synchronously before proceeding.
-  // EXCEPTION: Playlists bypass the sorted_items_cache in v1.
-  // The cache hash keys off the uuid list + filter + sort mode, which would
-  // collide with a regular query over the same uuids — so a playlist would
-  // grab a cache built for "all items in those source collections" and show
-  // way too many items. Sub-issue can revisit once we have a
-  // playlist-aware cache key.
+  const auto folder =
+      QueryHelpers::folderScope(ctx.config.folderBrowsing, freeText, tokenClauses.sql);
+  // Playlist membership is outside the cache key. Always query it directly.
   const bool isPlaylist = ctx.config.isPlaylist;
-  const bool isRandomSort = (ctx.sortMode == SortMode::Random);
-  if (!isPlaylist && !hasSortedItemsCache()) {
-    if (isRandomSort) {
-      // random mode must build the cache synchronously so this
-      // and every subsequent page share one stable permutation. If a deferred
-      // build was already scheduled (typically by fetchItemCount running just
-      // before us), cancel it — the slow path falls back to alphabetical for
-      // random sort, which is exactly what users see on first start when we
-      // wait for the deferred build instead of forcing it here.
-      if (m_sortCacheBuildPending) {
-        m_sortCacheBuildPending = false;
-        m_pendingCacheUuids.clear();
-        m_pendingCacheFilter.clear();
+  if (!isPlaylist) {
+    const SortCacheRequest request{uuids, trimmedFilter, ctx.sortMode, folder};
+    bool useCache = hasSortedItemsCache(request);
+    if (ctx.sortMode == SortMode::Random) {
+      // A stale order is a miss even on the first page after navigation.
+      // Cancel any queued build so it cannot replace this shuffle between pages.
+      m_pendingCacheBuild.reset();
+      if (!useCache) {
+        if (rangeDiag) {
+          qCDebug(lcSearchDiag)
+              << "[RangeDiag] fetchItemsRange: building Random cache synchronously";
+        }
+        useCache = populateSortedItemsCache(request);
       }
-      if (rangeDiag) {
-        qCDebug(lcSearchDiag) << "[RangeDiag] fetchItemsRange: Random sort requires cache, "
-                                 "building synchronously";
+    } else if (!useCache) {
+      if (m_sortedItemsCacheValid) clearSortedItemsCache();
+      // A cached viewport can request a deep page without a preceding count.
+      if (uuids.size() >= 10 && offset >= UIConstants::Database::PRECOMPUTE_SORT_THRESHOLD) {
+        if (rangeDiag) {
+          qCDebug(lcSearchDiag)
+              << "[RangeDiag] fetchItemsRange: scheduling deferred cache build, offset=" << offset;
+        }
+        scheduleDeferredCacheBuild(request);
       }
-      (void)populateSortedItemsCache(uuids, trimmedFilter, ctx.sortMode);
-      // Fall through to use the cache we just built
-    } else if (!m_sortCacheBuildPending && uuids.size() >= 10 &&
-               offset >= UIConstants::Database::PRECOMPUTE_SORT_THRESHOLD) {
-      if (rangeDiag) {
-        qCDebug(lcSearchDiag) << "[RangeDiag] fetchItemsRange: scheduling deferred cache "
-                                 "build, offset="
-                              << offset;
-      }
-      scheduleDeferredCacheBuild(uuids, trimmedFilter, ctx.sortMode);
-      // Fall through to slow path for this query
     }
-  }
 
-  if (!isPlaylist && hasSortedItemsCache()) {
-    // Verify cache hash still matches (in case filter or sortMode changed)
-    const QByteArray currentHash = computeSortCacheHash(uuids, trimmedFilter, ctx.sortMode);
-    if (currentHash == m_sortedItemsCacheHash) {
+    if (useCache) {
       if (rangeDiag) {
         qCDebug(lcSearchDiag) << "[RangeDiag] fetchItemsRange: using sorted cache, offset="
                               << offset << "limit=" << limit;
@@ -280,13 +246,6 @@ void QueryManager::fetchItemsRange(const CollectionContext &context,
         }
         cacheQuery.finish(); // after the lastError() read above
       }
-    } else {
-      // Hash mismatch - cache is stale (filter changed)
-      if (rangeDiag) {
-        qCDebug(lcSearchDiag) << "[RangeDiag] fetchItemsRange: cache hash mismatch, using "
-                                 "slow path";
-      }
-      clearSortedItemsCache();
     }
   }
 
@@ -353,31 +312,7 @@ void QueryManager::fetchItemsRange(const CollectionContext &context,
     }
   }
 
-  // Apply subfolder filtering when browsing subfolders.
-  // Subfolder predicates key on rel_path (the media-dir-relative form) — with
-  // items.path now absolute, a "no slash" test on path would never match a
-  // root-level item. COALESCE(rel_path, path) is a defensive fallback for any
-  // row left with a NULL rel_path before the v13 reconcile runs.
-  const QString &subfolder = ctx.config.folderBrowsing.currentSubfolder;
-  if (!subfolder.isEmpty()) {
-    // In a subfolder - show only items whose rel_path starts with subfolder/.
-    // ESCAPE + escapeLike (Kartend-joird): an unescaped underscore in the
-    // folder name is a single-char wildcard, so `my_videos/%` also matched
-    // sibling `myXvideos/...` rows.
-    sql += QStringLiteral(" AND COALESCE(rel_path, path) LIKE ?") + KartendDb::kLikeEscape;
-  } else if (ctx.config.folderBrowsing.includeContentSubfolders &&
-             !ctx.config.folderBrowsing.showAllSubfolderItems && freeText.isEmpty() &&
-             tokenClauses.sql.isEmpty()) {
-    // At root with subfolders enabled but NOT showing all items, we normally
-    // exclude items in subfolders so the UI can present folder tiles.
-    //
-    // When a search filter (free text OR structured tokens) is active,
-    // include subfolder items so search can find matches even in
-    // "virtual folders only" collections.
-    sql += " AND COALESCE(rel_path, path) NOT LIKE '%/%'";
-  }
-  // If showAllSubfolderItems is true, we don't filter - all items are shown
-  // mixed together
+  sql += folder.clause();
 
   if (!freeText.isEmpty()) {
     if (!useFts) {
@@ -395,15 +330,8 @@ void QueryManager::fetchItemsRange(const CollectionContext &context,
            "WHERE p.uuid = items.collection_uuid AND p.path = items.path)";
   }
 
-  // Apply sort order based on sortMode
-  // NOTE: Random sort should never reach the slow path - it's handled by
-  // synchronous cache building above. If we get here for random, fall back to
-  // alphabetical as a safeguard (items won't be truly random but at least
-  // pagination will be consistent).
+  // Playlists and failed cache builds use alphabetical order for Random.
   if (ctx.sortMode == SortMode::Random) {
-    // Random mode is supposed to force cache creation above; if we reach
-    // this slow path, fall back to alphabetical for consistent pagination
-    // and log a warning so the unexpected route is visible.
     qCWarning(lcQueryManager)
         << "[QueryManager] fetchItemsRange: Random sort reached slow path unexpectedly";
   }
@@ -431,8 +359,8 @@ void QueryManager::fetchItemsRange(const CollectionContext &context,
       query.bindValue(bindPos++, uuid);
     }
   }
-  if (!subfolder.isEmpty()) {
-    query.bindValue(bindPos++, KartendDb::escapeLike(subfolder) + "/%");
+  if (!folder.subfolder.isEmpty()) {
+    query.bindValue(bindPos++, folder.likePattern());
   }
   if (!freeText.isEmpty() && !useFts) {
     query.bindValue(bindPos++, "%" + KartendDb::escapeLike(freeText) + "%");

@@ -8,6 +8,8 @@
 #include <QVariant>
 #include <QVector>
 
+struct FolderBrowsingOptions;
+
 // Pure helpers extracted from QueryManager so SQL/FTS pre-processing and
 // alphabetical sort-priority rules can be unit-tested without instantiating
 // QueryManager (which owns a QSqlDatabase + worker-thread state).
@@ -68,6 +70,19 @@ namespace QueryHelpers {
 // QueryManager::buildUuidFilterClause which decides between the two forms
 // based on uuid count vs SQLite's variable bind limit.
 [[nodiscard]] auto placeholderList(int n) -> QString;
+
+// The effective folder restriction shared by counts, ranges and the sorted cache.
+// An empty subfolder can mean either the root alone or the entire collection.
+struct FolderScope {
+  QString subfolder;
+  bool rootOnly = false;
+
+  [[nodiscard]] QString clause(bool joined = false) const;
+  [[nodiscard]] QString likePattern() const;
+};
+
+[[nodiscard]] auto folderScope(const FolderBrowsingOptions &options, const QString &freeText,
+                               const QString &tokenSql) -> FolderScope;
 
 /// Result of compiling a SearchQuery into SQL fragments.
 ///

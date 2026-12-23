@@ -1,5 +1,6 @@
 #include "queryhelpers.h"
 
+#include "collection/folderbrowsingoptions.h"
 #include "sqllike.h"
 
 #include <QChar>
@@ -124,6 +125,31 @@ auto placeholderList(int n) -> QString {
     result += QChar('?');
   }
   return result;
+}
+
+auto folderScope(const FolderBrowsingOptions &options, const QString &freeText,
+                 const QString &tokenSql) -> FolderScope {
+  // At the root, a search includes nested matches even when folder tiles
+  // normally hide them. Ignored search tokens do not activate a filter.
+  const bool rootOnly = options.currentSubfolder.isEmpty() && options.includeContentSubfolders &&
+                        !options.showAllSubfolderItems && freeText.isEmpty() && tokenSql.isEmpty();
+  return {options.currentSubfolder, rootOnly};
+}
+
+QString FolderScope::clause(bool joined) const {
+  if (subfolder.isEmpty() && !rootOnly) return {};
+
+  // path is absolute after the v13 reconcile. Only fall back to it for
+  // legacy rows that still have a NULL rel_path.
+  const QString path = joined ? QStringLiteral(" AND COALESCE(i.rel_path, i.path)")
+                              : QStringLiteral(" AND COALESCE(rel_path, path)");
+  if (rootOnly) return path + QStringLiteral(" NOT LIKE '%/%'");
+  return path + QStringLiteral(" LIKE ?") + KartendDb::kLikeEscape;
+}
+
+QString FolderScope::likePattern() const {
+  // Only the trailing wildcard is intentional. Match the entire directory name.
+  return KartendDb::escapeLike(subfolder) + QStringLiteral("/%");
 }
 
 auto buildSearchTokenClauses(const SearchQueryParser::SearchQuery &query,

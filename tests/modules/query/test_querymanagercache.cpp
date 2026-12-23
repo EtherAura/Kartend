@@ -5,9 +5,8 @@
 // a different hash means it is stale and must be rebuilt (miss / invalidate).
 // A wrong digest surfaces as stale sidebar counts that are hard to catch by
 // hand, so the hashing is extracted into the pure QueryCacheHash helpers and
-// its contract is locked in here. (The temp-table population itself runs on
-// QueryManager's worker thread; an end-to-end hit/miss integration test is
-// tracked separately.)
+// its contract is locked in here. QueryManagerAbsPath exercises temp-table
+// population and reuse on the worker thread.
 #include <QByteArray>
 #include <QString>
 #include <QStringList>
@@ -33,6 +32,7 @@ private slots:
   void uuidListHash_emptyIsStableAndDistinct();
   void sortCacheHash_isDeterministic();
   void sortCacheHash_changesWithFilterSortAndUuids();
+  void sortCacheHash_tracksFolderScope();
 };
 
 void TestQueryManagerCache::uuidListHash_isDeterministic() {
@@ -63,25 +63,45 @@ void TestQueryManagerCache::uuidListHash_emptyIsStableAndDistinct() {
 
 void TestQueryManagerCache::sortCacheHash_isDeterministic() {
   const QStringList list = uuids({"a", "b", "c"});
-  QCOMPARE(
-      QueryCacheHash::sortCacheHash(list, QStringLiteral("genre:rpg"), SortMode::NameAscending),
-      QueryCacheHash::sortCacheHash(list, QStringLiteral("genre:rpg"), SortMode::NameAscending));
+  QCOMPARE(QueryCacheHash::sortCacheHash(list, QStringLiteral("genre:rpg"), SortMode::NameAscending,
+                                         {}, false),
+           QueryCacheHash::sortCacheHash(list, QStringLiteral("genre:rpg"), SortMode::NameAscending,
+                                         {}, false));
 }
 
 void TestQueryManagerCache::sortCacheHash_changesWithFilterSortAndUuids() {
   const QStringList list = uuids({"a", "b", "c"});
-  const QByteArray base =
-      QueryCacheHash::sortCacheHash(list, QStringLiteral("genre:rpg"), SortMode::NameAscending);
+  const QByteArray base = QueryCacheHash::sortCacheHash(list, QStringLiteral("genre:rpg"),
+                                                        SortMode::NameAscending, {}, false);
 
   // A different active filter must rebuild the sorted cache.
   QVERIFY(base != QueryCacheHash::sortCacheHash(list, QStringLiteral("genre:fps"),
-                                                SortMode::NameAscending));
+                                                SortMode::NameAscending, {}, false));
   // A different sort order must rebuild it (positions change).
   QVERIFY(base != QueryCacheHash::sortCacheHash(list, QStringLiteral("genre:rpg"),
-                                                SortMode::DateDescending));
+                                                SortMode::DateDescending, {}, false));
   // A different UUID set must rebuild it.
   QVERIFY(base != QueryCacheHash::sortCacheHash(uuids({"a", "b", "d"}), QStringLiteral("genre:rpg"),
-                                                SortMode::NameAscending));
+                                                SortMode::NameAscending, {}, false));
+}
+
+void TestQueryManagerCache::sortCacheHash_tracksFolderScope() {
+  const QStringList list = uuids({"a", "b", "c"});
+  const auto hash = [&](const QString &filter, const QString &folder, bool rootOnly = false) {
+    return QueryCacheHash::sortCacheHash(list, filter, SortMode::Random, folder, rootOnly);
+  };
+  QCOMPARE(hash("Nova", "Set_1"), hash("Nova", "Set_1"));
+  QVERIFY(hash("Nova", "Set_1") != hash("Nova", "Set_10"));
+  QVERIFY(hash({}, "Set_1") != hash({}, {}));
+  QVERIFY(hash({}, {}, true) != hash({}, {}, false));
+  QCOMPARE(hash({}, {}, true), hash("", "", true));
+
+  // A delimiter in a folder or filter must not move the field boundary.
+  QVERIFY(hash("bc", "a") != hash("c", "ab"));
+  QVERIFY(hash("b:c", "a") != hash("c", "a:b"));
+  QVERIFY(hash("a", "bc") != hash("ab", "c"));
+  QVERIFY(hash("a|b", "c") != hash("a", "b|c"));
+  QVERIFY(hash("a", "b\nc") != hash("a\nb", "c"));
 }
 
 QTEST_MAIN(TestQueryManagerCache)
