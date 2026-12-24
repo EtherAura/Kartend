@@ -309,30 +309,21 @@ bool WheelEventHandler::applySelectionDelta(int wheelSteps) {
       CollectionUtils::isValidIndex(m_currentCollectionIndex, m_collections)
           ? (*m_collections)[*m_currentCollectionIndex]
           : fallbackCollection;
-  // The per-column step in Horizontal mode is the *effective*
-  // items-per-column from the live metrics (which already honor
-  // horizontalGridHeight's fallback to gridWidth). Reading
-  // collection.gridLayout.gridWidth directly was wrong when the user configured a
-  // separate horizontal height — the wheel would jump by gridWidth items
-  // even though each column actually contained horizontalGridHeight items,
-  // drifting the row index across columns and looking like a random
-  // vertical jitter. Route both gridWidth and horizontalGridHeight reads
-  // through the effective-value helpers so the alt fields kick in when
-  // sidebar is hidden in Expand mode.
-  const bool shrink = scrollGrid()->sidebarShrinkingActive();
-  int gridWidth = CollectionUtils::effectiveGridWidth(collection, shrink);
-  if (collection.viewType == ViewType::Horizontal) {
-    const auto &metrics = scrollGrid()->getMetrics();
-    if (metrics.itemsPerRow > 0) {
-      gridWidth = metrics.itemsPerRow;
-    } else {
-      const int hgh = CollectionUtils::effectiveHorizontalGridHeight(collection, shrink);
-      if (hgh > 0) {
-        gridWidth = hgh;
-      }
-    }
+  // The viewport may fit fewer items than configured. Use the rendered count
+  // per row in Grid (including Home) or per column in Horizontal. List and
+  // CoverFlow step by one item regardless of grid settings.
+  const bool isHorizontalView = (collection.viewType == ViewType::Horizontal);
+  const bool singleStep =
+      (collection.viewType == ViewType::List) || (collection.viewType == ViewType::CoverFlow);
+  int itemsPerStep = singleStep ? 1 : scrollGrid()->getMetrics().itemsPerRow;
+  if (itemsPerStep <= 0) {
+    const bool shrink = scrollGrid()->sidebarShrinkingActive();
+    const int horizontalHeight =
+        isHorizontalView ? CollectionUtils::effectiveHorizontalGridHeight(collection, shrink) : 0;
+    itemsPerStep = horizontalHeight > 0 ? horizontalHeight
+                                        : CollectionUtils::effectiveGridWidth(collection, shrink);
   }
-  if (gridWidth <= 0) {
+  if (itemsPerStep <= 0) {
     return false;
   }
 
@@ -349,12 +340,11 @@ bool WheelEventHandler::applySelectionDelta(int wheelSteps) {
   // In Horizontal mode the wheel always advances exactly one column per
   // discrete event — direction-only, magnitude clamped to ±1. Without the
   // clamp, fast wheel motion or trackpad scrolling can return wheelSteps > 1,
-  // which (multiplied by gridWidth below) would jump several columns per
+  // which (multiplied by itemsPerStep below) would jump several columns per
   // tick and feel jittery. The global mouseWheelRows /
   // scrollVelocityMultiplier knobs tune vertical scroll feel and should not
   // compound on top of the already-coarse "skip a full gridHeight of items"
   // step. List / CoverFlow keep their existing single-item step.
-  const bool isHorizontalView = (collection.viewType == ViewType::Horizontal);
   int rowDelta;
   if (isHorizontalView) {
     rowDelta = (wheelSteps > 0) ? -1 : 1;
@@ -377,12 +367,7 @@ bool WheelEventHandler::applySelectionDelta(int wheelSteps) {
     }
   }
 
-  // List and CoverFlow move by 1 item per step instead of gridWidth.
-  // Horizontal jumps one full column per tick — selectionDelta = rowDelta *
-  // gridWidth where rowDelta is forced to ±1 above.
-  const bool singleStep =
-      (collection.viewType == ViewType::List) || (collection.viewType == ViewType::CoverFlow);
-  int selectionDelta = singleStep ? rowDelta : (rowDelta * gridWidth);
+  const int selectionDelta = rowDelta * itemsPerStep;
   int newSelection = currentSelection + selectionDelta;
 
   bool wrap = m_generalSettings ? m_generalSettings->input.wrapNavigation : false;

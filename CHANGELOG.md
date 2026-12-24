@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- When a narrow window shows fewer columns than configured, the mouse wheel
+  now moves the selection to the row directly above or below.
 - If you hold the Down arrow to reach the last item in a partially filled
   grid row, the selection no longer jumps back when you release the key.
 - In collections that show only folders, **Open** in the right-click menu
