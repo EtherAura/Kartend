@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- In collections that show only folders, **Open** in the right-click menu
+  now opens the folder you clicked.
 - Right-clicking a Home search result no longer crashes Kartend. **Look up online**
   now shows sites for that item's collection.
 - Folders now show only their own items when you use Random sort or browse

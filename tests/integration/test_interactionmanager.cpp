@@ -20,9 +20,11 @@
 #include <QAction>
 #include <QApplication>
 #include <QDeadlineTimer>
+#include <QDir>
 #include <QFile>
 #include <QLineEdit>
 #include <QMenu>
+#include <QPointer>
 #include <QSignalSpy>
 #include <QStringList>
 #include <QTemporaryDir>
@@ -32,6 +34,36 @@
 namespace {
 InteractionManager *interaction(KartendTest::MockedMainWindowFixture &fixture) {
   return fixture.window()->getApplicationManager()->getInteractionManager();
+}
+
+// QMenu::exec runs a nested loop inside the mouse press. Always close the
+// popup, even if the expected action is missing, and assert after the click.
+void withContextMenu(ItemWidget *tile, const auto &inspectMenu) {
+  QTimer inspect;
+  QDeadlineTimer deadline(5000);
+  QObject::connect(&inspect, &QTimer::timeout, &inspect, [&] {
+    auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+    if (!menu) {
+      // Unwind exec even if the platform never reports an active popup.
+      if (deadline.hasExpired()) {
+        if (auto *modal = QApplication::activeModalWidget()) modal->close();
+        for (auto *widget : QApplication::topLevelWidgets()) {
+          if (qobject_cast<QMenu *>(widget)) widget->close();
+        }
+      }
+      return;
+    }
+    inspect.stop();
+    inspectMenu(menu);
+    menu->close();
+  });
+  inspect.start(10);
+  // Open can delete the tile during the press. In that case deliver the
+  // release to the surviving window instead of dereferencing a stale tile.
+  QPointer<ItemWidget> target(tile);
+  auto *window = tile->window();
+  QTest::mousePress(tile, Qt::RightButton);
+  QTest::mouseRelease(target ? target.data() : window, Qt::RightButton);
 }
 } // namespace
 
@@ -319,29 +351,14 @@ void TestInteractionManager::testHomeResultMenu() {
   QCOMPARE(win->m_currentCollectionIndex, -1);
   QCOMPARE(db->getCollectionIndexForFile(path), missingOwner ? -1 : resultIndex);
 
-  // QMenu::exec runs a nested loop inside the mouse press. Inspect the live
-  // actions there and close the popup before making any assertions.
   qRegisterMetaType<ItemWidget *>();
   QSignalSpy requested(im->eventManager(), &EventManager::contextMenuRequested);
   bool inspected = false;
   bool launchEnabled = false;
   QStringList entries;
   QStringList lookups;
-  QTimer inspect;
-  QDeadlineTimer deadline(5000);
-  connect(&inspect, &QTimer::timeout, &inspect, [&] {
-    auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
-    if (!menu) {
-      // Unwind exec even if the platform never reports an active popup.
-      if (deadline.hasExpired()) {
-        if (auto *modal = QApplication::activeModalWidget()) modal->close();
-        for (auto *widget : QApplication::topLevelWidgets()) {
-          if (qobject_cast<QMenu *>(widget)) widget->close();
-        }
-      }
-      return;
-    }
-    inspect.stop();
+  auto *tile = scroll->getActiveWidgets().value(resultIndex);
+  withContextMenu(tile, [&](QMenu *menu) {
     for (auto *action : menu->actions()) {
       entries.append(action->text());
       if (action->text() == QStringLiteral("Launch")) {
@@ -354,11 +371,7 @@ void TestInteractionManager::testHomeResultMenu() {
       }
     }
     inspected = true;
-    menu->close();
   });
-  inspect.start(10);
-  auto *tile = scroll->getActiveWidgets().value(resultIndex);
-  QTest::mouseClick(tile, Qt::RightButton);
   QVERIFY(inspected);
   QCOMPARE(requested.size(), 1);
   QCOMPARE(requested.first().at(0).value<ItemWidget *>(), tile);
@@ -384,4 +397,112 @@ void TestInteractionManager::testHomeResultMenu() {
     QVERIFY(!expected.isEmpty());
     QCOMPARE(lookups, expected);
   }
+}
+
+void TestInteractionManager::testFolderSelection_data() {
+  QTest::addColumn<QStringList>("folders");
+  QTest::addColumn<int>("targetIndex");
+  const QStringList folders{QStringLiteral("Orbit Extras"), QStringLiteral("Orbit")};
+  QTest::newRow("two-folders") << folders << 1;
+  QTest::newRow("single-folder") << QStringList{folders.first()} << 0;
+  QTest::newRow("past-end") << folders << static_cast<int>(folders.size());
+  QTest::newRow("negative") << folders << -1;
+}
+
+void TestInteractionManager::testFolderSelection() {
+  QFETCH(QStringList, folders);
+  QFETCH(int, targetIndex);
+  QTemporaryDir media;
+  QVERIFY(media.isValid());
+  const QDir root(media.path());
+  for (const auto &folder : folders) {
+    QVERIFY(root.mkdir(folder));
+    QFile clip(QDir(root.filePath(folder)).filePath(QStringLiteral("clip.mp4")));
+    QVERIFY(clip.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    QCOMPARE(clip.write("clip"), 4);
+  }
+
+  CollectionConfig collection;
+  collection.name = QStringLiteral("Videos");
+  collection.type = QStringLiteral("video");
+  collection.mediaDirectory = media.path();
+  collection.extensions = {QStringLiteral("mp4")};
+  collection.folderBrowsing.includeContentSubfolders = true;
+  collection.folderBrowsing.showAllSubfolderItems = false;
+  KartendTest::MainWindowFixture fixture([&] {
+    ApplicationContext ctx;
+    SettingsManager settings(&ctx);
+    if (settings.saveCollections({collection}).isError()) {
+      qFatal("Failed to seed virtual folders");
+    }
+  });
+  auto *win = fixture.window();
+  auto *app = win->getApplicationManager();
+  auto *scroll = app->getScrollManager();
+  auto *im = app->getInteractionManager();
+  QVERIFY(scroll && im && im->selectionManager());
+  win->show();
+  QTRY_COMPARE_WITH_TIMEOUT(scroll->getVirtualFolderCount(), folders.size(), 30000);
+  const auto ready = [&] {
+    for (int i = 0; i < folders.size(); ++i) {
+      auto *tile = scroll->getActiveWidgets().value(i);
+      if (!tile || !tile->isVisible()) return false;
+    }
+    return !im->isRestoringSelection();
+  };
+  QTRY_VERIFY_WITH_TIMEOUT(ready(), 10000);
+  QCOMPARE(scroll->getTotalItems(), folders.size());
+  QCOMPARE(scroll->getSubcollectionCount(), 0);
+  QVERIFY(scroll->getFilePaths().isEmpty());
+  QCOMPARE(win->m_currentCollectionIndex, 0);
+  QVERIFY(!win->collections().isEmpty());
+  QCOMPARE(win->collections().first().name, collection.name);
+  QVERIFY(win->collections().first().folderBrowsing.currentSubfolder.isEmpty());
+
+  // Keep delayed startup restores from changing the selection inside menu.exec().
+  im->cancelPendingSelectionRestore();
+  im->clearSelection();
+  QCOMPARE(im->currentSelectedIndex(), -1);
+  if (folders.size() > 1) {
+    // Seed the previous selection through the normal click path, independently
+    // of the InteractionManager bounds check used by the context menu.
+    im->selectionManager()->selectItemByIndex(0, true);
+    QCOMPARE(im->currentSelectedIndex(), 0);
+  }
+  if (targetIndex < 0 || targetIndex >= folders.size()) {
+    QSignalSpy changes(im, &InteractionManager::selectionChanged);
+    QVERIFY(changes.isValid());
+    im->selectItemByIndex(targetIndex, true);
+    QCOMPARE(im->currentSelectedIndex(), 0);
+    QVERIFY(changes.isEmpty());
+    return;
+  }
+
+  auto *tile = scroll->getActiveWidgets().value(targetIndex);
+  QVERIFY(tile && tile->isVirtualFolder());
+  const QString expected = tile->virtualFolderPath();
+  QVERIFY(folders.contains(expected));
+  if (targetIndex == 1) {
+    auto *first = scroll->getActiveWidgets().value(0);
+    QVERIFY(first && first->isVirtualFolder());
+    QVERIFY(folders.contains(first->virtualFolderPath()));
+    QVERIFY(expected != first->virtualFolderPath());
+  }
+
+  bool triggered = false;
+  int selectedAtOpen = -1;
+  withContextMenu(tile, [&](QMenu *menu) {
+    selectedAtOpen = im->currentSelectedIndex();
+    for (auto *action : menu->actions()) {
+      if (action->text() == InteractionManager::tr("Open") && action->isEnabled() &&
+          action->isVisible() && !action->menu()) {
+        action->trigger();
+        triggered = true;
+        break;
+      }
+    }
+  });
+  QVERIFY(triggered);
+  QCOMPARE(win->collections().first().folderBrowsing.currentSubfolder, expected);
+  QCOMPARE(selectedAtOpen, targetIndex);
 }
