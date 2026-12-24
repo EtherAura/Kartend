@@ -1,6 +1,7 @@
 // Tests for ItemArtworkStore::load / save / remove and the standard-type
-// resolution helpers against an in-memory SQLite database with the v6 schema
-// applied via DbMigrations.
+// resolution helpers. Most cases run against an in-memory SQLite database; the
+// loadManualCoverPaths fall-through and closed-connection cases use a real
+// on-disk file in a QTemporaryDir. Both get their schema via DbMigrations.
 #include <QDir>
 #include <QFile>
 #include <QScopeGuard>
@@ -18,9 +19,9 @@ using ItemArtworkStore::ItemArtwork;
 
 namespace {
 
-QSqlDatabase openMemoryDb(const QString &conn) {
+QSqlDatabase openDb(const QString &conn, const QString &databaseName) {
   QSqlDatabase db = QSqlDatabase::addDatabase("QSQLITE", conn);
-  db.setDatabaseName(":memory:");
+  db.setDatabaseName(databaseName);
   if (!db.open()) {
     return db;
   }
@@ -32,6 +33,10 @@ QSqlDatabase openMemoryDb(const QString &conn) {
          "name TEXT, path TEXT, last_modified TEXT)");
   DbMigrations::applySchemaMigrations(db, "test");
   return db;
+}
+
+QSqlDatabase openMemoryDb(const QString &conn) {
+  return openDb(conn, QStringLiteral(":memory:"));
 }
 
 void closeAndRemove(QSqlDatabase &db, const QString &conn) {
@@ -78,9 +83,14 @@ private slots:
   void resolveCoverPathIgnoresGalleryOnlyTypes();
   void resolveCoverPathIgnoresScrapeWrittenNonStandardTypes();
   void resolveCoverPathFollowsCoverTypePriority();
+  void resolveCoverPathFallsThroughABrokenLinkToTheNextType();
+  void resolveCoverPathTrimsTheLink();
+  void resolveCoverPathExpandsATildeLink();
   void loadManualCoverPathsMapsEveryHandLinkedItem();
   void loadManualCoverPathsSkipsGalleryOnlyAndBrokenLinks();
   void loadManualCoverPathsIsEmptyWithoutLinks();
+  void loadManualCoverPathsFallsThroughBrokenAndIgnoresBlankLinks();
+  void loadManualCoverPathsReportsAClosedDatabase();
 };
 
 void TestItemArtwork::standardTypesAreOrderedAndStable() {
@@ -541,6 +551,63 @@ void TestItemArtwork::resolveCoverPathFollowsCoverTypePriority() {
       box);
 }
 
+void TestItemArtwork::resolveCoverPathFallsThroughABrokenLinkToTheNextType() {
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString front = QDir(dir.path()).filePath(QStringLiteral("front.png"));
+  const QString box = QDir(dir.path()).filePath(QStringLiteral("box.png"));
+  QVERIFY(touchFile(front));
+  QVERIFY(touchFile(box));
+  const QHash<QString, QString> links{{QStringLiteral("front"), front},
+                                      {QStringLiteral("box"), box}};
+  const QString autoDiscovered = QStringLiteral("/art/auto.png");
+  QCOMPARE(ItemArtworkStore::resolveCoverPath(links, autoDiscovered), front);
+
+  // Once the front file is deleted the walk has to go on to the box link. The
+  // non-empty auto-discovered path is what a walk that gave up at the broken
+  // link would answer with.
+  QVERIFY(QFile::remove(front));
+  QCOMPARE(ItemArtworkStore::resolveCoverPath(links, autoDiscovered), box);
+}
+
+void TestItemArtwork::resolveCoverPathTrimsTheLink() {
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString picked = QDir(dir.path()).filePath(QStringLiteral("picked.png"));
+  QVERIFY(touchFile(picked));
+
+  const QHash<QString, QString> links{
+      {QStringLiteral("front"), QStringLiteral("  ") + picked + QStringLiteral("  ")}};
+  QCOMPARE(ItemArtworkStore::resolveCoverPath(links, QStringLiteral("/art/auto.png")), picked);
+}
+
+void TestItemArtwork::resolveCoverPathExpandsATildeLink() {
+#ifdef Q_OS_WIN
+  QSKIP("QDir::homePath() resolves via USERPROFILE on Windows; the HOME override has no effect.");
+#else
+  // Same scoped HOME override as resolveArtworkPathTildeOnlyExpandsHomePrefix.
+  QTemporaryDir root;
+  QVERIFY(root.isValid());
+  const QString home = QDir(root.path()).filePath(QStringLiteral("home"));
+  QVERIFY(QDir().mkpath(home));
+  const bool hadHome = qEnvironmentVariableIsSet("HOME");
+  const QByteArray oldHome = qgetenv("HOME");
+  qputenv("HOME", home.toUtf8());
+  const auto restoreHome = qScopeGuard([hadHome, &oldHome]() {
+    if (hadHome) {
+      qputenv("HOME", oldHome);
+    } else {
+      qunsetenv("HOME");
+    }
+  });
+
+  const QString cover = QDir(home).filePath(QStringLiteral("Cover.png"));
+  QVERIFY(touchFile(cover));
+  const QHash<QString, QString> links{{QStringLiteral("front"), QStringLiteral("~/Cover.png")}};
+  QCOMPARE(ItemArtworkStore::resolveCoverPath(links, QStringLiteral("/art/auto.png")), cover);
+#endif
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // loadManualCoverPaths — the bulk form the RENDER surfaces read (Kartend-1js9j).
 // The grid tile, the cover-flow card and the hideMissingArtwork predicate all
@@ -642,6 +709,73 @@ void TestItemArtwork::loadManualCoverPathsIsEmptyWithoutLinks() {
   auto cleared = ItemArtworkStore::loadManualCoverPaths(db);
   QVERIFY(!cleared.isError());
   QVERIFY(cleared.value().isEmpty());
+}
+
+void TestItemArtwork::loadManualCoverPathsFallsThroughBrokenAndIgnoresBlankLinks() {
+  // Declared before the guard, so the connection is closed before the directory
+  // that holds the database file is deleted.
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString conn = QStringLiteral("test_itemartwork_manualmap_fallthrough");
+  const QString dbPath = QDir(dir.path()).filePath(QStringLiteral("artwork.db"));
+  QSqlDatabase db = openDb(conn, dbPath);
+  auto guard = qScopeGuard([&db, &conn]() { closeAndRemove(db, conn); });
+  QVERIFY(db.isOpen());
+  QVERIFY(QFile::exists(dbPath));
+
+  const QString boxArt = QDir(dir.path()).filePath(QStringLiteral("box.png"));
+  QVERIFY(touchFile(boxArt));
+  const QString deleted = QDir(dir.path()).filePath(QStringLiteral("deleted.png"));
+  QVERIFY(!QFile::exists(deleted));
+  const QString blank = QStringLiteral("   ");
+
+  const auto link = [&db](const QString &path, const QString &type, const QString &file) {
+    ItemArtwork row;
+    row.collectionUuid = QStringLiteral("uuid-a");
+    row.path = path;
+    row.artworkType = type;
+    row.manualPath = file;
+    QVERIFY(!ItemArtworkStore::save(db, row).isError());
+  };
+  // The front link outranks the box link but its file is gone: the bulk fold
+  // has to answer with the box file, as resolveCoverPath does for one item.
+  link(QStringLiteral("/media/Overture.flac"), QStringLiteral("front"), deleted);
+  link(QStringLiteral("/media/Overture.flac"), QStringLiteral("box"), boxArt);
+  // Whitespace gets past the query's manual_path != '' filter, so only the fold
+  // can drop it.
+  link(QStringLiteral("/media/Nocturne.flac"), QStringLiteral("front"), blank);
+
+  // The blank row is stored as written; otherwise its missing map entry below
+  // would prove nothing.
+  auto stored =
+      ItemArtworkStore::load(db, QStringLiteral("uuid-a"), QStringLiteral("/media/Nocturne.flac"),
+                             QStringLiteral("front"));
+  QVERIFY(!stored.isError());
+  QCOMPARE(stored.value().manualPath, blank);
+
+  auto result = ItemArtworkStore::loadManualCoverPaths(db);
+  QVERIFY(!result.isError());
+  const QHash<QString, QString> covers = result.value();
+  QCOMPARE(covers.value(QStringLiteral("/media/Overture.flac")), boxArt);
+  QVERIFY(!covers.contains(QStringLiteral("/media/Nocturne.flac")));
+  QCOMPARE(covers.size(), 1);
+}
+
+void TestItemArtwork::loadManualCoverPathsReportsAClosedDatabase() {
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString conn = QStringLiteral("test_itemartwork_manualmap_closed");
+  QSqlDatabase db = openDb(conn, QDir(dir.path()).filePath(QStringLiteral("artwork.db")));
+  auto guard = qScopeGuard([&db, &conn]() { closeAndRemove(db, conn); });
+  QVERIFY(db.isOpen());
+  // The same connection answers while it is open, so the error below comes from
+  // closing it and not from a database that never worked.
+  QVERIFY(!ItemArtworkStore::loadManualCoverPaths(db).isError());
+
+  db.close();
+  auto result = ItemArtworkStore::loadManualCoverPaths(db);
+  QVERIFY(result.isError());
+  QCOMPARE(result.error().code, ErrorUtils::ErrorCode::DatabaseNotOpen);
 }
 
 QTEST_MAIN(TestItemArtwork)
