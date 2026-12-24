@@ -18,6 +18,9 @@ namespace {
 constexpr int kTreeSideLeftIndex = 0;
 constexpr int kTreeSideRightIndex = 1;
 
+/// The icon-set combo's "Automatic" row, whose data is empty.
+constexpr int kAutomaticSetIndex = 0;
+
 } // namespace
 
 SidebarsLayoutPanel::SidebarsLayoutPanel(QWidget *parent)
@@ -97,8 +100,7 @@ SidebarsLayoutPanel::SidebarsLayoutPanel(QWidget *parent)
             if (m_loadingSystemIcon) return;
             // A pick made HERE is the user's, so detection may no longer
             // revise it. currentIndexChanged fires for programmatic changes
-            // too, but every one of those happens under m_loadingSystemIcon
-            // or from the Detect handler, which re-asserts the flag itself.
+            // too, but every one of those happens under m_loadingSystemIcon.
             m_systemIconAutoDetected = false;
             // The pick replaces a name carried along from another set.
             m_unlistedSystem.clear();
@@ -138,13 +140,24 @@ SidebarsLayoutPanel::SidebarsLayoutPanel(QWidget *parent)
       return;
     }
     if (const int idx = ui->systemIconSystemComboBox->findData(detected); idx >= 0) {
-      ui->systemIconSystemComboBox->setCurrentIndex(idx);
-      // Detection's own answer — a later re-run is free to revise it. Set
-      // AFTER the index change, whose handler clears the flag.
+      // The host saves the form on changed(), so that goes out once everything
+      // is in place, and also when the flag is all that differs.
+      const bool edited =
+          idx != ui->systemIconSystemComboBox->currentIndex() || !m_systemIconAutoDetected;
+      m_loadingSystemIcon = true;
+      chooseSystem(detected);
+      m_loadingSystemIcon = false;
+      // Detection's own answer — a later re-run is free to revise it.
       m_systemIconAutoDetected = true;
-      // Detecting a system is the point of the button, so turn the option on
-      // rather than leaving the user to notice a second unticked box.
-      ui->systemIconEnabledCheckBox->setChecked(true);
+      updateSystemIconState();
+      if (!ui->systemIconEnabledCheckBox->isChecked()) {
+        // Detecting a system is the point of the button, so turn the option on
+        // rather than leaving the user to notice a second unticked box. The
+        // checkbox's own handler emits changed().
+        ui->systemIconEnabledCheckBox->setChecked(true);
+      } else if (edited) {
+        emit changed();
+      }
     }
   });
 }
@@ -204,10 +217,11 @@ void SidebarsLayoutPanel::load() {
   ui->systemIconPlacementComboBox->setCurrentIndex(static_cast<int>(current->systemIcon.placement));
   ui->systemIconSizeSpinBox->setValue(current->systemIcon.iconSize);
   populateSystemIconPacks();
-  if (const int packIdx = ui->systemIconPackComboBox->findData(current->systemIcon.packOverride);
-      packIdx >= 0) {
-    ui->systemIconPackComboBox->setCurrentIndex(packIdx);
-  }
+  // A saved set that is not offered (-1) lands on Automatic. Selected explicitly:
+  // the list was just rebuilt around the PREVIOUS collection's set, which would
+  // otherwise stay selected and be saved into this one.
+  ui->systemIconPackComboBox->setCurrentIndex(std::max(
+      ui->systemIconPackComboBox->findData(current->systemIcon.packOverride), kAutomaticSetIndex));
   populateSystemIconSystems();
   // The saved system may not be in this pack (or RetroArch is gone). It is
   // shown anyway rather than silently resetting to None: the setting is still
@@ -403,6 +417,8 @@ void SidebarsLayoutPanel::clear() {
       static_cast<int>(SystemIconSettings{}.placement));
   ui->systemIconSizeSpinBox->setValue(SystemIconSettings{}.iconSize);
   populateSystemIconPacks();
+  // The rebuild keeps the set that was shown; the default is none by name.
+  ui->systemIconPackComboBox->setCurrentIndex(kAutomaticSetIndex);
   populateSystemIconSystems();
   chooseSystem(QString());
   m_loadingSystemIcon = false;
