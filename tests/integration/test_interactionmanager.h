@@ -34,6 +34,8 @@ private slots:
   void testHomeResultMenu();
   void testFolderSelection_data();
   void testFolderSelection();
+  void testClearedClick_data();
+  void testClearedClick();
 };
 
 #endif // KARTEND_TESTS_TEST_INTERACTIONMANAGER_H
