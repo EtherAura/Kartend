@@ -11,19 +11,30 @@
 // (never on persisted rows/INI), so it runs against the mocked fixture —
 // no SQLite/QSettings setup per slot.
 #include "mocks/mockedmainwindowfixture.h"
-// The collection-row CPU test below reads entity_metadata, so it runs on the
-// real sandboxed on-disk SQLite database instead.
+// The collection-row CPU test and the artwork-links tests below read
+// entity_metadata and item_artwork, so they run on the real sandboxed on-disk
+// SQLite database instead.
+#include "../support/inspectordb.h"
 #include "applicationcontext.h"
 #include "collection/typehelpers.h"
 #include "entitymetadata.h"
 #include "idatabasemanager.h"
+#include "itemartwork.h"
 #include "mainwindowfixture.h"
 #include "pathutils.h"
 #include "settingsmanager.h"
 
+#include <memory>
+#include <optional>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QHash>
+#include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSignalSpy>
+#include <QSqlQuery>
 #include <QStringList>
 #include <QTemporaryDir>
 #include <QTest>
@@ -296,4 +307,355 @@ void TestDetailsPaneManager::testCollectionSummaryShowsCollectionRowCpu() {
       db->loadEntityMetadata(collectionRow.entityType, collectionRow.entityIdentity, uuid);
   QVERIFY(storedCollection.isOk());
   QCOMPARE(storedCollection.value().customFields, collectionRow.customFields);
+}
+
+namespace {
+const QString kFront = QStringLiteral("front");
+const QString kBox = QStringLiteral("box");
+const QString kScreenshot = QStringLiteral("screenshot");
+const QString kLogo = QStringLiteral("logo");
+
+/// A pane and a manager of their own on the fixture's real on-disk database,
+/// with the artwork-links dialog replaced by a closure the test supplies. The
+/// closure stands in for whatever happens while the modal dialog is open.
+struct ArtworkLinksHarness {
+  using Links = QHash<QString, QString>; // artworkType -> manualPath
+
+  QTemporaryDir root;
+  QString base;
+  QList<CollectionConfig> collections; // 0 = parent, 1 = its subcollection
+  QString parentUuid;
+  QString childUuid;
+  QString itemA;     // in the parent
+  QString itemB;     // in the parent
+  QString childItem; // in the subcollection
+  // Declared before the pane and the manager, so it outlives both.
+  std::unique_ptr<KartendTest::MainWindowFixture> fixture;
+  IDatabaseManager *db = nullptr;
+  DetailsPane pane;
+  DetailsPaneManager manager;
+  ItemArtworkLinksDialogRunner dialog;
+  int dialogRuns = 0;
+
+  bool init() {
+    if (!root.isValid()) return false;
+    base = QFileInfo(root.path()).canonicalFilePath();
+    itemA = base + QStringLiteral("/media/alpha.rom");
+    itemB = base + QStringLiteral("/media/beta.rom");
+    childItem = base + QStringLiteral("/media/child/gamma.rom");
+    for (const QString &file : {itemA, itemB, childItem, artFile(QStringLiteral("alpha")),
+                                artFile(QStringLiteral("beta"))}) {
+      if (!writeFile(file)) return false;
+    }
+
+    CollectionConfig parent;
+    parent.name = QStringLiteral("Links Parent");
+    parent.mediaDirectory = base + QStringLiteral("/media");
+    parent.artworkDirectory = base + QStringLiteral("/artwork");
+    parent.extensions = QStringList{QStringLiteral("rom")};
+    CollectionConfig child;
+    child.name = QStringLiteral("Links Child");
+    child.mediaDirectory = base + QStringLiteral("/media/child");
+    child.extensions = parent.extensions;
+    child.isSubcollection = true;
+    child.parentCollectionIndex = 0;
+    collections = {parent, child};
+    parentUuid = uuidOf(parent);
+    childUuid = uuidOf(child);
+
+    fixture = std::make_unique<KartendTest::MainWindowFixture>([this]() {
+      ApplicationContext seedCtx; // saveCollections never reads ctx
+      SettingsManager seedSettings(&seedCtx);
+      if (seedSettings.saveCollections(collections).isError()) {
+        qFatal("failed to seed the sandbox collection INI");
+      }
+    });
+    db = fixture->window()->getApplicationManager()->getDatabaseManager();
+    if (!db || !QFileInfo::exists(db->databaseFilePath())) return false;
+
+    DetailsPaneManagerSetup setup;
+    setup.ctx = &fixture->window()->getAppContext();
+    setup.sidebar = &pane;
+    setup.collections = &collections;
+    setup.runArtworkLinksDialog = [this](const ItemArtworkLinksInput &in) -> std::optional<Links> {
+      ++dialogRuns;
+      return dialog(in);
+    };
+    manager.setupReferences(setup);
+    manager.applySidebarStateForCollection(0);
+    return true;
+  }
+
+  static QString uuidOf(const CollectionConfig &cfg) {
+    return CollectionUtils::computeCollectionUuid(
+        cfg.name, PathUtils::validateAndExpandPath(cfg.mediaDirectory, cfg.name));
+  }
+
+  /// The auto-discovered screenshot of an item in the parent collection.
+  [[nodiscard]] QString artFile(const QString &baseName) const {
+    return base + QStringLiteral("/artwork/screenshot/") + baseName + QStringLiteral(".png");
+  }
+
+  /// Creates an image a link can point at; empty when it could not be written.
+  [[nodiscard]] QString makeLinkTarget(const QString &name) const {
+    const QString path = base + QStringLiteral("/links/") + name + QStringLiteral(".png");
+    return writeFile(path) ? path : QString();
+  }
+
+  static bool writeFile(const QString &path) {
+    if (!QDir().mkpath(QFileInfo(path).absolutePath())) return false;
+    if (path.endsWith(QLatin1String(".png"))) {
+      QImage image(4, 4, QImage::Format_RGB32);
+      image.fill(Qt::red);
+      return image.save(path, "PNG");
+    }
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write("x") == 1;
+  }
+
+  bool addLink(const QString &uuid, const QString &path, const QString &type,
+               const QString &target) {
+    ItemArtworkStore::ItemArtwork row;
+    row.collectionUuid = uuid;
+    row.path = path;
+    row.artworkType = type;
+    row.manualPath = target;
+    return !target.isEmpty() && db->saveItemArtwork(row);
+  }
+
+  [[nodiscard]] Links links(const QString &uuid, const QString &path) const {
+    Links out;
+    for (const auto &row : db->loadItemArtwork(uuid, path)) out[row.artworkType] = row.manualPath;
+    return out;
+  }
+
+  /// Displays an item the way a finished reload does, without the debounce.
+  void select(const QString &path) {
+    manager.updateSidebarMetadata(path, QFileInfo(path).completeBaseName());
+    manager.refreshSidebarMetadataImmediate();
+  }
+
+  /// Opens the dialog through the signal the pane's edit button sends.
+  void openDialog() { emit pane.editArtworkRequested(); }
+
+  [[nodiscard]] QStringList galleryPaths() const {
+    QStringList paths;
+    for (const auto &entry : pane.currentGalleryEntries()) paths.append(entry.path);
+    return paths;
+  }
+
+  /// Counts item_artwork rows in the database file over a second connection,
+  /// so rows no item lookup would find are seen too. -1 on any failure.
+  [[nodiscard]] int countRows(const QString &where) const {
+    KartendTest::InspectorDb inspector(db->databaseFilePath(), QStringLiteral("artwork-links"));
+    if (!inspector.isOpen()) return -1;
+    QSqlQuery query(inspector.db());
+    if (!query.exec(QStringLiteral("SELECT COUNT(*) FROM item_artwork WHERE ") + where) ||
+        !query.next()) {
+      return -1;
+    }
+    return query.value(0).toInt();
+  }
+};
+} // namespace
+
+void TestDetailsPaneManager::testArtworkLinksSaveToEditedItemWhenSelectionChanges() {
+  ArtworkLinksHarness h;
+  QVERIFY(h.init());
+  const QString link = h.makeLinkTarget(QStringLiteral("alpha-logo"));
+  QVERIFY(!link.isEmpty());
+  h.select(h.itemA);
+  QCOMPARE(h.manager.currentItemContext().filePath, h.itemA);
+  QCOMPARE(h.manager.currentItemContext().uuid, h.parentUuid);
+
+  // A scrape ends while the dialog is open and the reload puts another item at
+  // the selected index.
+  QStringList galleryOfB;
+  h.dialog = [&](const ItemArtworkLinksInput &in) {
+    h.select(h.itemB);
+    galleryOfB = h.galleryPaths();
+    ArtworkLinksHarness::Links edited = in.overrides;
+    edited[kLogo] = link;
+    return edited;
+  };
+  h.openDialog();
+
+  QCOMPARE(h.dialogRuns, 1);
+  QCOMPARE(h.links(h.parentUuid, h.itemA), (ArtworkLinksHarness::Links{{kLogo, link}}));
+  QVERIFY(h.links(h.parentUuid, h.itemB).isEmpty());
+  QCOMPARE(h.countRows(QStringLiteral("1")), 1);
+  // B is the displayed item now, so its gallery stays as it was.
+  QCOMPARE(h.manager.currentItemContext().filePath, h.itemB);
+  QVERIFY(galleryOfB.contains(h.artFile(QStringLiteral("beta"))));
+  QCOMPARE(h.galleryPaths(), galleryOfB);
+}
+
+void TestDetailsPaneManager::testArtworkLinksRemoveFromEditedItemWhenSelectionChanges() {
+  ArtworkLinksHarness h;
+  QVERIFY(h.init());
+  const QString frontOfA = h.makeLinkTarget(QStringLiteral("alpha-front"));
+  const QString boxOfA = h.makeLinkTarget(QStringLiteral("alpha-box"));
+  const QString newBoxOfA = h.makeLinkTarget(QStringLiteral("alpha-box-new"));
+  const QString frontOfB = h.makeLinkTarget(QStringLiteral("beta-front"));
+  const QString frontOfChild = h.makeLinkTarget(QStringLiteral("gamma-front"));
+  QVERIFY(!newBoxOfA.isEmpty());
+  // B shares A's collection. The child item has another collection uuid, which
+  // is what an aggregated view puts next to A.
+  const ArtworkLinksHarness::Links ownB{{kFront, frontOfB}, {kBox, frontOfB}};
+  const ArtworkLinksHarness::Links ownChild{{kFront, frontOfChild}, {kBox, frontOfChild}};
+
+  const QList<QPair<QString, QString>> others{{h.parentUuid, h.itemB}, {h.childUuid, h.childItem}};
+  for (const auto &other : others) {
+    QVERIFY(h.addLink(h.parentUuid, h.itemA, kFront, frontOfA));
+    QVERIFY(h.addLink(h.parentUuid, h.itemA, kBox, boxOfA));
+    for (const QString &type : {kFront, kBox}) {
+      QVERIFY(h.addLink(h.parentUuid, h.itemB, type, frontOfB));
+      QVERIFY(h.addLink(h.childUuid, h.childItem, type, frontOfChild));
+    }
+    h.select(h.itemA);
+
+    QStringList galleryOfOther;
+    h.dialog = [&](const ItemArtworkLinksInput &in) {
+      h.select(other.second);
+      galleryOfOther = h.galleryPaths();
+      ArtworkLinksHarness::Links edited = in.overrides;
+      edited.remove(kFront);
+      edited[kBox] = newBoxOfA;
+      return edited;
+    };
+    h.openDialog();
+
+    QCOMPARE(h.manager.currentItemContext().filePath, other.second);
+    QCOMPARE(h.manager.currentItemContext().uuid, other.first);
+    // One link removed and one replaced, both for A and for nobody else.
+    QCOMPARE(h.links(h.parentUuid, h.itemA), (ArtworkLinksHarness::Links{{kBox, newBoxOfA}}));
+    QCOMPARE(h.links(h.parentUuid, h.itemB), ownB);
+    QCOMPARE(h.links(h.childUuid, h.childItem), ownChild);
+    QCOMPARE(h.countRows(QStringLiteral("1")), 5);
+    QCOMPARE(h.galleryPaths(), galleryOfOther);
+  }
+  QCOMPARE(h.dialogRuns, 2);
+}
+
+void TestDetailsPaneManager::testArtworkLinksSaveToEditedItemWhenSubcollectionSelected() {
+  ArtworkLinksHarness h;
+  QVERIFY(h.init());
+  const QString front = h.makeLinkTarget(QStringLiteral("alpha-front"));
+  const QString logo = h.makeLinkTarget(QStringLiteral("alpha-logo"));
+  QVERIFY(h.addLink(h.parentUuid, h.itemA, kFront, front));
+  QVERIFY(!logo.isEmpty());
+  h.select(h.itemA);
+
+  // The reload puts a subcollection tile at the selected index.
+  QStringList galleryOfTile;
+  h.dialog = [&](const ItemArtworkLinksInput &in) {
+    h.manager.showSubcollectionSummary(1);
+    galleryOfTile = h.galleryPaths();
+    ArtworkLinksHarness::Links edited = in.overrides;
+    edited.remove(kFront);
+    edited[kLogo] = logo;
+    return edited;
+  };
+  h.openDialog();
+
+  QCOMPARE(h.dialogRuns, 1);
+  QCOMPARE(h.links(h.parentUuid, h.itemA), (ArtworkLinksHarness::Links{{kLogo, logo}}));
+  QCOMPARE(h.countRows(QStringLiteral("path IS NULL OR path = ''")), 0);
+  QCOMPARE(h.countRows(QStringLiteral("1")), 1);
+  // No item is displayed, so the item's gallery must not come back.
+  QVERIFY(h.manager.currentItemContext().filePath.isEmpty());
+  QCOMPARE(h.galleryPaths(), galleryOfTile);
+}
+
+void TestDetailsPaneManager::testArtworkLinksSaveToEditedItemWhenDeselected() {
+  ArtworkLinksHarness h;
+  QVERIFY(h.init());
+  const QString link = h.makeLinkTarget(QStringLiteral("alpha-logo"));
+  QVERIFY(!link.isEmpty());
+  h.select(h.itemA);
+
+  // The end of a scrape clears the pane when the selected tile has no widget.
+  QStringList galleryAfterClear;
+  h.dialog = [&](const ItemArtworkLinksInput &in) {
+    h.manager.updateSidebarMetadata(QString(), QString());
+    galleryAfterClear = h.galleryPaths();
+    ArtworkLinksHarness::Links edited = in.overrides;
+    edited[kLogo] = link;
+    return edited;
+  };
+  h.openDialog();
+
+  QCOMPARE(h.dialogRuns, 1);
+  QCOMPARE(h.links(h.parentUuid, h.itemA), (ArtworkLinksHarness::Links{{kLogo, link}}));
+  QCOMPARE(h.countRows(QStringLiteral("1")), 1);
+  QVERIFY(!galleryAfterClear.contains(link));
+  QCOMPARE(h.galleryPaths(), galleryAfterClear);
+}
+
+void TestDetailsPaneManager::testArtworkLinksCancelledAfterSelectionChangeWritesNothing() {
+  ArtworkLinksHarness h;
+  QVERIFY(h.init());
+  const QString front = h.makeLinkTarget(QStringLiteral("alpha-front"));
+  QVERIFY(h.addLink(h.parentUuid, h.itemA, kFront, front));
+  h.select(h.itemA);
+
+  QStringList galleryOfB;
+  h.dialog = [&](const ItemArtworkLinksInput &) -> std::optional<ArtworkLinksHarness::Links> {
+    h.select(h.itemB);
+    galleryOfB = h.galleryPaths();
+    return std::nullopt;
+  };
+  h.openDialog();
+
+  QCOMPARE(h.dialogRuns, 1);
+  QCOMPARE(h.links(h.parentUuid, h.itemA), (ArtworkLinksHarness::Links{{kFront, front}}));
+  QCOMPARE(h.countRows(QStringLiteral("1")), 1);
+  QCOMPARE(h.galleryPaths(), galleryOfB);
+}
+
+void TestDetailsPaneManager::testArtworkLinksRefreshGalleryWhenItemUnchanged() {
+  ArtworkLinksHarness h;
+  QVERIFY(h.init());
+  const QString front = h.makeLinkTarget(QStringLiteral("alpha-front"));
+  const QString logo = h.makeLinkTarget(QStringLiteral("alpha-logo"));
+  QVERIFY(!front.isEmpty() && !logo.isEmpty());
+
+  // Nothing happens behind the dialog: the new link shows at once.
+  h.select(h.itemA);
+  h.dialog = [&](const ItemArtworkLinksInput &in) {
+    ArtworkLinksHarness::Links edited = in.overrides;
+    edited[kFront] = front;
+    return edited;
+  };
+  h.openDialog();
+  QCOMPARE(h.links(h.parentUuid, h.itemA), (ArtworkLinksHarness::Links{{kFront, front}}));
+  QStringList gallery = h.galleryPaths();
+  QVERIFY(gallery.contains(front));
+  QVERIFY(gallery.contains(h.artFile(QStringLiteral("alpha"))));
+
+  // A first scrape creates the artwork folder behind the dialog, and the reload
+  // displays the same item again. The refresh must show what the scrape found,
+  // although the folder was not there when the dialog opened.
+  const QString scraped = h.base + QStringLiteral("/scraped");
+  const QString scrapedShot = scraped + QStringLiteral("/screenshot/alpha.png");
+  h.collections[0].artworkDirectory = scraped;
+  h.select(h.itemA);
+  QVERIFY(h.manager.currentItemContext().artworkDir.isEmpty());
+  bool scrapeWritten = false;
+  h.dialog = [&](const ItemArtworkLinksInput &in) {
+    scrapeWritten = ArtworkLinksHarness::writeFile(scrapedShot);
+    h.select(h.itemA);
+    ArtworkLinksHarness::Links edited = in.overrides;
+    edited[kLogo] = logo;
+    return edited;
+  };
+  h.openDialog();
+  QCOMPARE(h.dialogRuns, 2);
+  QVERIFY(scrapeWritten);
+  QCOMPARE(h.links(h.parentUuid, h.itemA),
+           (ArtworkLinksHarness::Links{{kFront, front}, {kLogo, logo}}));
+  gallery = h.galleryPaths();
+  QVERIFY(gallery.contains(front));
+  QVERIFY(gallery.contains(scrapedShot));
+  QVERIFY(gallery.contains(logo));
 }

@@ -158,6 +158,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   brings back its normal look and tooltip.
 - Saving **Edit metadata** without changing the tags no longer splits a tag that
   contains a comma, such as “Rock, Pop”, into two tags.
+- If the selection changes while the **Artwork links** window is open, for example
+  because the Scraper finishes, your links are now saved to the item you opened the
+  window for instead of the newly selected one.
 
 ## [0.0.30] - 2026-12-18
 
