@@ -5,9 +5,8 @@
 // scrollEnded signal contract (Kartend audit 4yktu).
 //
 // applySelectionDelta is pure index arithmetic over CollectionConfig +
-// GeneralSettings + stubbed totalItems/currentSelection with NO scrollbar /
-// viewport geometry on its own code path — geometry only enters via
-// computeTargetScroll on the handleEvent path, which stays in the manual tier.
+// GeneralSettings + stubbed grid metrics, totalItems and currentSelection.
+// Computing the scroll target from viewport geometry stays in the manual tier.
 // The handler's selection-math + cleanup methods are private; this test is a
 // declared friend (see wheeleventhandler.h) so it drives them directly,
 // mirroring the friend-access pattern test_mousemanager uses.
@@ -39,9 +38,7 @@ using KartendTest::StubSelectionManager;
 
 namespace {
 
-/// Effective grid width for the deterministic Grid cases, computed the same way
-/// the handler does (effectiveGridWidth on the active collection) so the
-/// assertions track the algorithm rather than a hard-coded layout.
+/// Fallback width for Grid cases without live metrics.
 int gridWidthFor(const CollectionConfig &config) {
   return CollectionUtils::effectiveGridWidth(config, /*sidebarShrinkingActive=*/false);
 }
@@ -75,6 +72,11 @@ private slots:
 
   void deltaZeroStepsIsNoOpReturnsFalse();
   void deltaGridMovesByRowStrideWheelSteps();
+  void deltaGridStepsByRenderedRow_data();
+  void deltaGridStepsByRenderedRow();
+  void deltaHomeStepsByRenderedRowWithoutPersisting();
+  void deltaNonGridStep_data();
+  void deltaNonGridStep();
   void deltaVerticalAppliesMouseWheelRowsAndVelocityMultiplier();
   void deltaListViewMovesSingleItemPerNotch();
   void deltaHorizontalClampsMagnitudeToOneColumn();
@@ -94,9 +96,7 @@ private slots:
   void eventBelongsToSidebarBailsOnNullAndHiddenPane();
 
 private:
-  /// Wire the handler against a fresh ctx for a Grid home view (-1 sentinel)
-  /// or a single-collection list with viewIndex=0. Pass an empty list +
-  /// viewIndex=-1 for the Grid/home cases.
+  /// Wire the handler for the active collection or the home view (-1).
   void wire(int viewIndex);
 
   GeneralSettings m_settings;
@@ -178,6 +178,103 @@ void TestWheelEventHandler::deltaGridMovesByRowStrideWheelSteps() {
   QCOMPARE(m_sel.setSelectedIndexCalls, 1);
   QCOMPARE(m_sel.lastSetIndex, 20 - gw);
   QVERIFY(m_sel.notified);
+}
+
+void TestWheelEventHandler::deltaGridStepsByRenderedRow_data() {
+  QTest::addColumn<int>("itemsPerRow");
+  QTest::addColumn<int>("startIndex");
+  QTest::addColumn<int>("afterDown");
+  QTest::addColumn<int>("afterUp");
+
+  QTest::newRow("three-columns") << 3 << 1 << 4 << 1;
+  QTest::newRow("partial-last-row") << 3 << 17 << 19 << 16;
+  QTest::newRow("one-column") << 1 << 1 << 2 << 1;
+  QTest::newRow("metrics-unavailable") << 0 << 1 << 7 << 1;
+  QTest::newRow("negative-count") << -1 << 1 << 7 << 1;
+}
+
+void TestWheelEventHandler::deltaGridStepsByRenderedRow() {
+  QFETCH(int, itemsPerRow);
+  QFETCH(int, startIndex);
+  QFETCH(int, afterDown);
+  QFETCH(int, afterUp);
+
+  CollectionConfig grid;
+  grid.viewType = ViewType::Grid;
+  grid.gridLayout.gridWidth = 6;
+  grid.gridLayout.horizontalGridHeight = 5;
+  m_collections = {CollectionConfig{}, grid};
+  wire(/*viewIndex=*/1);
+  m_scroll.metrics.itemsPerRow = itemsPerRow;
+  m_scroll.totalItems = 20;
+  m_sel.index = startIndex;
+  m_settings.input.mouseWheelRows = 1;
+  m_settings.input.scrollVelocityMultiplier = 1.0;
+  m_settings.input.wrapNavigation = false;
+
+  QVERIFY(!m_handler.applySelectionDelta(-1));
+  QCOMPARE(m_sel.lastSetIndex, afterDown);
+  QCOMPARE(m_sel.persistSelectionForIndexCalls, 1);
+  QCOMPARE(m_sel.lastPersistedColl, 1);
+  QCOMPARE(m_sel.lastPersistedIndex, afterDown);
+
+  QVERIFY(!m_handler.applySelectionDelta(1));
+  QCOMPARE(m_sel.lastSetIndex, afterUp);
+  QCOMPARE(m_sel.persistSelectionForIndexCalls, 2);
+  QCOMPARE(m_sel.lastPersistedColl, 1);
+  QCOMPARE(m_sel.lastPersistedIndex, afterUp);
+}
+
+void TestWheelEventHandler::deltaHomeStepsByRenderedRowWithoutPersisting() {
+  wire(/*viewIndex=*/-1);
+  m_scroll.metrics.itemsPerRow = 3;
+  m_scroll.totalItems = 20;
+  m_sel.index = 1;
+  m_settings.input.mouseWheelRows = 1;
+  m_settings.input.scrollVelocityMultiplier = 1.0;
+
+  QVERIFY(!m_handler.applySelectionDelta(-1));
+  QCOMPARE(m_sel.lastSetIndex, 4);
+  QCOMPARE(m_sel.persistSelectionForIndexCalls, 0);
+}
+
+void TestWheelEventHandler::deltaNonGridStep_data() {
+  QTest::addColumn<ViewType>("viewType");
+  QTest::addColumn<int>("gridWidth");
+  QTest::addColumn<int>("horizontalHeight");
+  QTest::addColumn<int>("itemsPerRow");
+  QTest::addColumn<int>("expectedIndex");
+
+  QTest::newRow("horizontal-live") << ViewType::Horizontal << 6 << 5 << 3 << 4;
+  QTest::newRow("horizontal-height-fallback") << ViewType::Horizontal << 6 << 5 << 0 << 6;
+  QTest::newRow("horizontal-width-fallback") << ViewType::Horizontal << 6 << 0 << 0 << 7;
+  QTest::newRow("list-ignores-grid") << ViewType::List << 0 << 5 << 3 << 2;
+  QTest::newRow("cover-flow-ignores-grid") << ViewType::CoverFlow << 0 << 5 << 3 << 2;
+  QTest::newRow("list-no-grid") << ViewType::List << 0 << 0 << 0 << 2;
+  QTest::newRow("cover-flow-no-grid") << ViewType::CoverFlow << 0 << 0 << 0 << 2;
+}
+
+void TestWheelEventHandler::deltaNonGridStep() {
+  QFETCH(ViewType, viewType);
+  QFETCH(int, gridWidth);
+  QFETCH(int, horizontalHeight);
+  QFETCH(int, itemsPerRow);
+  QFETCH(int, expectedIndex);
+
+  CollectionConfig config;
+  config.viewType = viewType;
+  config.gridLayout.gridWidth = gridWidth;
+  config.gridLayout.horizontalGridHeight = horizontalHeight;
+  m_collections = {config};
+  wire(/*viewIndex=*/0);
+  m_scroll.metrics.itemsPerRow = itemsPerRow;
+  m_scroll.totalItems = 20;
+  m_sel.index = 1;
+  m_settings.input.mouseWheelRows = 1;
+  m_settings.input.scrollVelocityMultiplier = 1.0;
+
+  QVERIFY(!m_handler.applySelectionDelta(-1));
+  QCOMPARE(m_sel.lastSetIndex, expectedIndex);
 }
 
 void TestWheelEventHandler::deltaVerticalAppliesMouseWheelRowsAndVelocityMultiplier() {
