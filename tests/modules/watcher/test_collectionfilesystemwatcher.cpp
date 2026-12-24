@@ -1,7 +1,10 @@
 #include <QDir>
 #include <QFile>
+#include <QFutureWatcher>
+#include <QRegularExpression>
 #include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QThreadPool>
 #include <QtTest/QtTest>
 
 #include "collectionfilesystemwatcher.h"
@@ -33,6 +36,11 @@ private slots:
   void configure_enabledCollection_watchesEveryDir();
   void configure_reconfigure_removesStaleWatches();
   void configure_supersededConfigure_onlyNewestDirsWatched();
+  void sharedRoot_data();
+  void sharedRoot();
+  void nestedRoots_data();
+  void nestedRoots();
+  void nestedRoots_failedRegistrationIsRetried();
   void directoryChanged_burstCoalescesIntoSingleRescan();
   void directoryChanged_newNestedSubdirsBecomeWatched();
 };
@@ -178,6 +186,119 @@ void TestCollectionFilesystemWatcher::configure_supersededConfigure_onlyNewestDi
     QVERIFY2(d.startsWith(rootB),
              qPrintable(QStringLiteral("dir from superseded configure still watched: %1").arg(d)));
   }
+}
+
+void checkSharedDirectory(bool nested, bool reverse) {
+  QTemporaryDir td;
+  QVERIFY(td.isValid());
+  const QString root = makeDir(td.path(), "games");
+  const QString overlap = nested ? makeDir(root, "arcade") : root;
+  const QString unrelated = makeDir(td.path(), "games-extra");
+
+  CollectionConfig first;
+  first.name = "Games";
+  first.mediaDirectory = root;
+  first.watchFilesystem = true;
+  CollectionConfig second = first;
+  second.name = "Games copy";
+  second.mediaDirectory = overlap;
+  CollectionConfig other = first;
+  other.name = "Other";
+  other.mediaDirectory = unrelated;
+  QList<CollectionConfig> collections{first, second, other};
+  if (reverse) collections.swapItemsAt(0, 1);
+
+  constexpr int debounceMs = 200;
+  QSet<int> rescanned;
+  CollectionFilesystemWatcher w;
+  w.setDebounceMs(debounceMs);
+  w.setRescanCallback([&](int index) { rescanned.insert(index); });
+  QTest::failOnWarning(QRegularExpression("Failed to watch"));
+  w.configure(collections);
+
+  // Roots register synchronously. Each walk's child watcher is deleted after
+  // its result is applied, so this also waits for the parent to join the
+  // nested watch even when the nested root was already in watchedPaths().
+  QTRY_VERIFY_WITH_TIMEOUT(!w.findChild<QFutureWatcherBase *>(), 15000);
+  QCOMPARE(w.watchedPaths().size(), nested ? 3 : 2);
+  QVERIFY(rescanned.isEmpty());
+
+  touch(overlap + "/first.txt");
+  const QSet<int> both{0, 1};
+  QTRY_COMPARE(rescanned, both);
+  QTest::qWait(3 * debounceMs);
+  QCOMPARE(rescanned, both);
+
+  // Swapping the order also exercises each collection as the sole survivor.
+  collections[0].watchFilesystem = false;
+  rescanned.clear();
+  w.configure(collections);
+  QTRY_VERIFY_WITH_TIMEOUT(!w.findChild<QFutureWatcherBase *>(), 15000);
+  QCOMPARE(w.watchedPaths().size(), nested && reverse ? 3 : 2);
+  QVERIFY(rescanned.isEmpty());
+
+  touch(overlap + "/second.txt");
+  const QSet<int> remaining{1};
+  QTRY_COMPARE(rescanned, remaining);
+  QTest::qWait(3 * debounceMs);
+  QCOMPARE(rescanned, remaining);
+}
+
+void TestCollectionFilesystemWatcher::sharedRoot_data() {
+  QTest::addColumn<bool>("reverse");
+  QTest::newRow("original-first") << false;
+  QTest::newRow("copy-first") << true;
+}
+
+void TestCollectionFilesystemWatcher::sharedRoot() {
+  QFETCH(bool, reverse);
+  checkSharedDirectory(false, reverse);
+}
+
+void TestCollectionFilesystemWatcher::nestedRoots_data() {
+  QTest::addColumn<bool>("reverse");
+  QTest::newRow("parent-first") << false;
+  QTest::newRow("nested-first") << true;
+}
+
+void TestCollectionFilesystemWatcher::nestedRoots() {
+  QFETCH(bool, reverse);
+  checkSharedDirectory(true, reverse);
+}
+
+void TestCollectionFilesystemWatcher::nestedRoots_failedRegistrationIsRetried() {
+  QTemporaryDir td;
+  QVERIFY(td.isValid());
+  CollectionConfig parent;
+  parent.name = "Games";
+  parent.mediaDirectory = makeDir(td.path(), "games");
+  parent.watchFilesystem = true;
+  CollectionConfig nested = parent;
+  nested.name = "Arcade";
+  nested.mediaDirectory = makeDir(parent.mediaDirectory, "arcade");
+  makeDir(parent.mediaDirectory, "sports");
+  const QString incoming = makeDir(parent.mediaDirectory, "incoming");
+  const QString parked = td.filePath("parked");
+
+  CollectionFilesystemWatcher w;
+  w.setDebounceMs(200);
+  w.configure({parent, nested});
+  // Finish enumeration without processing the queued results. Move the
+  // unwatched directory away before Qt tries to register it for the first time.
+  QVERIFY(QThreadPool::globalInstance()->waitForDone(15000));
+  QVERIFY(QDir().rename(incoming, parked));
+  // Only sports and incoming need watches. Arcade already has one.
+  QTest::ignoreMessage(QtWarningMsg,
+                       QRegularExpression("Failed to watch 1 of 2 directories.*incoming"));
+  QTRY_VERIFY_WITH_TIMEOUT(!w.findChild<QFutureWatcherBase *>(), 15000);
+  QCOMPARE(w.watchedPaths().size(), 3);
+
+  QTest::failOnWarning(QRegularExpression("Failed to watch"));
+  QVERIFY(QDir().rename(parked, incoming));
+  touch(parent.mediaDirectory + "/new.txt");
+  QTRY_VERIFY_WITH_TIMEOUT(w.watchedPaths().contains(QFileInfo(incoming).absoluteFilePath()),
+                           15000);
+  QCOMPARE(w.watchedPaths().size(), 4);
 }
 
 // Kartend-309nh.2: the reconcile tree walk moved off the per-event GUI-thread
