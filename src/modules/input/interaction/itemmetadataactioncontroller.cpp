@@ -1,12 +1,12 @@
 // Item-metadata mutation handlers extracted verbatim from
 // interactionmanager_contextactions.cpp (Kartend-5lmt7). Each method is a
 // discrete user action reachable from the right-click context menu (and, for
-// editItemMetadata, from MainWindow's edit entry points via
-// InteractionManager's delegating wrapper): modal curation edit, manual-path
-// and launcher-override setters, pin / hide / continue-later toggles. All
-// share the same shape — resolve the item's owning collection uuid, load the
-// item_metadata row, mutate, stamp source="user", save, refresh the sidebar
-// immediately.
+// editItemMetadata, from MainWindow's edit entry points, which reach this
+// controller directly through InteractionManager::itemMetadataActions()): modal
+// curation edit, manual-path and launcher-override setters, pin / hide /
+// continue-later toggles. All share the same shape — resolve the item's owning
+// collection uuid, load the item_metadata row, mutate, stamp source="user",
+// save, refresh the sidebar immediately.
 
 #include "itemmetadataactioncontroller.h"
 
