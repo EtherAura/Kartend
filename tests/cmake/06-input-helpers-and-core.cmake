@@ -286,9 +286,11 @@ if (TARGET kartend_core)
            COMMAND test_integration TestNavigationManager testBackgroundCountSuperseded)
   add_test(NAME NavigationFolderOnlyStaleCount
            COMMAND test_integration TestNavigationManager testFolderOnlyStaleCount)
+  add_test(NAME InteractionFolderSelection
+           COMMAND test_integration TestInteractionManager testFolderSelection)
   set_tests_properties(SearchClearOverlay SearchModeRescan NavigationHomeSearch
                        NavigationRangeOwnership NavigationBackgroundCountSuperseded
-                       NavigationFolderOnlyStaleCount
+                       NavigationFolderOnlyStaleCount InteractionFolderSelection
                        PROPERTIES TIMEOUT 900)
 endif()
 

@@ -424,13 +424,13 @@ void InteractionManager::selectItemByIndex(int index, bool allowHorizontalScroll
     return;
   }
 
-  const QStringList &filePaths = scrollMgr()->getFilePaths();
-  QList<int> subcollections = getSubcollections(*m_currentCollectionIndex);
-  int totalItems = subcollections.size() + filePaths.size();
+  // Visual indices include virtual folders and exclude rows hidden by search or type filters.
+  const int totalItems = scrollMgr()->getTotalItems();
   if (index < 0 || index >= totalItems) {
     return;
   }
 
+  QList<int> subcollections = getSubcollections(*m_currentCollectionIndex);
   bool selectionChangedLocal = (index != currentSelectedIndex());
   if (m_selectionManager) {
     m_selectionManager->setSelectedIndex(index);

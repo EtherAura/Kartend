@@ -32,6 +32,8 @@ private slots:
   void testJumpToEdgePublishesSelectionNotJustTheRing();
   void testHomeResultMenu_data();
   void testHomeResultMenu();
+  void testFolderSelection_data();
+  void testFolderSelection();
 };
 
 #endif // KARTEND_TESTS_TEST_INTERACTIONMANAGER_H
