@@ -48,7 +48,9 @@ public:
 /// In-memory item_metadata store: loadItemMetadata replays previously-saved
 /// rows (so toggle-flips and merge-with-existing work), saveItemMetadata
 /// captures, and getCollectionIndexForFile is caller-controllable so both the
-/// owning-collection and the current-collection fallback can be driven.
+/// owning-collection and the current-collection fallback can be driven. It has
+/// no cache, so loads and cache invalidations are recorded in call order for
+/// the tests that need the invalidation to come before a reload.
 class FakeMetadataDb : public KartendTest::MockDatabaseManager {
 public:
   [[nodiscard]] int getCollectionIndexForFile(const QString &filePath) const override {
@@ -56,7 +58,11 @@ public:
   }
   [[nodiscard]] ItemMetadataStore::ItemMetadata
   loadItemMetadata(const QString &uuid, const QString &path) const override {
+    cacheCalls.append(loadCall(uuid, path));
     return rows.value(rowKey(uuid, path));
+  }
+  void invalidateMetadataCacheItem(const QString &uuid, const QString &path) override {
+    cacheCalls.append(invalidateCall(uuid, path));
   }
   bool saveItemMetadata(const ItemMetadataStore::ItemMetadata &md) override {
     rows.insert(rowKey(md.collectionUuid, md.path), md);
@@ -67,10 +73,17 @@ public:
   static QString rowKey(const QString &uuid, const QString &path) {
     return uuid + QLatin1Char('\x1f') + path;
   }
+  static QString loadCall(const QString &uuid, const QString &path) {
+    return QStringLiteral("load ") + rowKey(uuid, path);
+  }
+  static QString invalidateCall(const QString &uuid, const QString &path) {
+    return QStringLiteral("invalidate ") + rowKey(uuid, path);
+  }
 
   QHash<QString, ItemMetadataStore::ItemMetadata> rows;
   QHash<QString, int> forcedIndex; // filePath -> owning collection index
   QList<ItemMetadataStore::ItemMetadata> saves;
+  mutable QStringList cacheCalls; // loadCall / invalidateCall entries, in order
   bool saveResult = true;
 };
 
@@ -115,6 +128,16 @@ struct Harness {
         c.name, PathUtils::validateAndExpandPath(c.mediaDirectory, c.name));
   }
   [[nodiscard]] QString currentUuid() const { return uuidFor(currentIndex); }
+
+  /// The stored row of `path` in the current collection, created with its keys
+  /// when missing. Writing through it stands in for the scraper's own
+  /// connection: it changes the row without counting as a controller save.
+  ItemMetadataStore::ItemMetadata &storedRow(const QString &path) {
+    ItemMetadataStore::ItemMetadata &row = db.rows[FakeMetadataDb::rowKey(currentUuid(), path)];
+    row.collectionUuid = currentUuid();
+    row.path = path;
+    return row;
+  }
 };
 
 } // namespace
@@ -132,6 +155,14 @@ private slots:
   void fallsBackToCurrentCollectionWhenFileUnknown();
   void editMetadataAppliesDialogPayloadAndStampsUser();
   void editMetadataCancelledLeavesNoSaveAndNoRefresh();
+  void editMetadataKeepsFieldsScrapedWhileDialogOpen();
+  void editMetadataKeepsUntouchedTagsAndCustomFieldsScrapedWhileDialogOpen();
+  void editMetadataUserTagsWinOverTagsStoredWhileDialogOpen();
+  void editMetadataSavesToOriginalPathWhenCallerStringChanges();
+  void editMetadataCancelledAfterRowChangedSavesNothing();
+  void editMetadataClearedFieldsWinOverValuesStoredWhileDialogOpen();
+  void editMetadataBlankCustomFieldRowIsNotAnEdit();
+  void editMetadataFailedReloadKeepsRowLoadedBeforeDialog();
   void saveFailureSkipsSidebarRefresh();
   void noOpWhenResolvedCollectionIndexInvalid();
 };
@@ -259,6 +290,223 @@ void TestItemMetadataActionController::editMetadataCancelledLeavesNoSaveAndNoRef
   h.controller.editItemMetadata(QStringLiteral("/media/game.rom"), QStringLiteral("Game"));
   QCOMPARE(h.db.saves.size(), 0);
   QCOMPARE(h.pane.refreshCount, 0);
+}
+
+// The scraper keeps running behind the modal edit dialog and writes the same
+// row through its own connection (Kartend-8h5xi). In the slots below the dialog
+// closure plays both parts: it changes the stored row as the scraper would, then
+// returns the initial payload with only the user's edits applied.
+
+void TestItemMetadataActionController::editMetadataKeepsFieldsScrapedWhileDialogOpen() {
+  const QString file = QStringLiteral("/media/game.rom");
+  Harness h([&](const QString &,
+                const EditMetadataPayload &initial) -> std::optional<EditMetadataPayload> {
+    auto &row = h.storedRow(file);
+    row.title = QStringLiteral("Scraped title");
+    row.description = QStringLiteral("Scraped description");
+    row.mediaAbsent = {QStringLiteral("video")};
+    row.source = QStringLiteral("screenscraper");
+    EditMetadataPayload edited = initial;
+    edited.notes = QStringLiteral("my notes");
+    return edited;
+  });
+  auto &before = h.storedRow(file);
+  before.title = QStringLiteral("Old title");
+  before.notes = QStringLiteral("old notes");
+  before.rating = 7;
+  before.isPinned = true;
+
+  h.controller.editItemMetadata(file, QStringLiteral("Game"));
+
+  QCOMPARE(h.db.saves.size(), 1);
+  const auto &saved = h.db.saves.last();
+  QCOMPARE(saved.title, QStringLiteral("Scraped title"));
+  QCOMPARE(saved.description, QStringLiteral("Scraped description"));
+  QCOMPARE(saved.mediaAbsent, QStringList({QStringLiteral("video")}));
+  QCOMPARE(saved.notes, QStringLiteral("my notes"));
+  QCOMPARE(saved.rating, 7);
+  QVERIFY(saved.isPinned);
+  QCOMPARE(saved.source, QStringLiteral("user"));
+  QCOMPARE(saved.collectionUuid, h.currentUuid());
+  QCOMPARE(saved.path, file);
+  QCOMPARE(h.pane.refreshCount, 1);
+  // The scraper bypasses the metadata cache, so the entry has to be dropped
+  // before the reload or the real manager would answer with the old row.
+  QCOMPARE(h.db.cacheCalls, QStringList({FakeMetadataDb::loadCall(h.currentUuid(), file),
+                                         FakeMetadataDb::invalidateCall(h.currentUuid(), file),
+                                         FakeMetadataDb::loadCall(h.currentUuid(), file)}));
+}
+
+void TestItemMetadataActionController::
+    editMetadataKeepsUntouchedTagsAndCustomFieldsScrapedWhileDialogOpen() {
+  const QString file = QStringLiteral("/media/game.rom");
+  const QString scrapedTags = QStringLiteral(R"(["co-op","arcade"])");
+  const QString scrapedFields = QStringLiteral(R"({"Region":"EU"})");
+  Harness h([&](const QString &,
+                const EditMetadataPayload &initial) -> std::optional<EditMetadataPayload> {
+    // First scrape of this item: there was no row when the dialog opened.
+    auto &row = h.storedRow(file);
+    row.tags = scrapedTags;
+    row.customFields = scrapedFields;
+    EditMetadataPayload edited = initial;
+    edited.rating = 8;
+    return edited;
+  });
+
+  h.controller.editItemMetadata(file, QStringLiteral("Game"));
+
+  QCOMPARE(h.db.saves.size(), 1);
+  const auto &saved = h.db.saves.last();
+  QCOMPARE(saved.tags, scrapedTags);
+  QCOMPARE(saved.customFields, scrapedFields);
+  QCOMPARE(saved.rating, 8);
+  QCOMPARE(saved.source, QStringLiteral("user"));
+}
+
+void TestItemMetadataActionController::editMetadataUserTagsWinOverTagsStoredWhileDialogOpen() {
+  const QString file = QStringLiteral("/media/game.rom");
+  Harness h([&](const QString &,
+                const EditMetadataPayload &initial) -> std::optional<EditMetadataPayload> {
+    auto &row = h.storedRow(file);
+    row.title = QStringLiteral("Scraped title");
+    row.tags = QStringLiteral(R"(["scraped"])");
+    EditMetadataPayload edited = initial;
+    edited.tags.append(QStringLiteral("mine"));
+    return edited;
+  });
+  h.storedRow(file).tags = QStringLiteral(R"(["old"])");
+
+  h.controller.editItemMetadata(file, QStringLiteral("Game"));
+
+  QCOMPARE(h.db.saves.size(), 1);
+  const auto &saved = h.db.saves.last();
+  QCOMPARE(ItemMetadataStore::parseTags(saved.tags),
+           QStringList({QStringLiteral("old"), QStringLiteral("mine")}));
+  QCOMPARE(saved.title, QStringLiteral("Scraped title"));
+}
+
+void TestItemMetadataActionController::editMetadataSavesToOriginalPathWhenCallerStringChanges() {
+  // From the details pane, filePath is a reference to the pane's current-item
+  // path, which follows the selection while the dialog is open.
+  const QString original = QStringLiteral("/media/game.rom");
+  const QString other = QStringLiteral("/media/other.rom");
+  QString callerPath = original;
+  Harness h([&](const QString &,
+                const EditMetadataPayload &initial) -> std::optional<EditMetadataPayload> {
+    callerPath = other;
+    EditMetadataPayload edited = initial;
+    edited.notes = QStringLiteral("my notes");
+    return edited;
+  });
+  h.storedRow(original).title = QStringLiteral("Original title");
+  h.storedRow(other).title = QStringLiteral("Other title");
+
+  h.controller.editItemMetadata(callerPath, QStringLiteral("Game"));
+
+  QCOMPARE(callerPath, other); // sanity: the caller's string really changed
+  QCOMPARE(h.db.saves.size(), 1);
+  const auto &saved = h.db.saves.last();
+  QCOMPARE(saved.collectionUuid, h.currentUuid());
+  QCOMPARE(saved.path, original);
+  QCOMPARE(saved.title, QStringLiteral("Original title"));
+  QCOMPARE(saved.notes, QStringLiteral("my notes"));
+  QVERIFY(h.storedRow(other).notes.isEmpty());
+  QCOMPARE(h.db.cacheCalls, QStringList({FakeMetadataDb::loadCall(h.currentUuid(), original),
+                                         FakeMetadataDb::invalidateCall(h.currentUuid(), original),
+                                         FakeMetadataDb::loadCall(h.currentUuid(), original)}));
+}
+
+void TestItemMetadataActionController::editMetadataCancelledAfterRowChangedSavesNothing() {
+  const QString file = QStringLiteral("/media/game.rom");
+  Harness h(
+      [&](const QString &, const EditMetadataPayload &) -> std::optional<EditMetadataPayload> {
+        h.storedRow(file).title = QStringLiteral("Scraped title");
+        return std::nullopt;
+      });
+  h.storedRow(file).title = QStringLiteral("Old title");
+
+  h.controller.editItemMetadata(file, QStringLiteral("Game"));
+
+  QCOMPARE(h.db.saves.size(), 0);
+  QCOMPARE(h.pane.refreshCount, 0);
+  QCOMPARE(h.storedRow(file).title, QStringLiteral("Scraped title"));
+}
+
+void TestItemMetadataActionController::
+    editMetadataClearedFieldsWinOverValuesStoredWhileDialogOpen() {
+  const QString file = QStringLiteral("/media/game.rom");
+  const auto fill = [](ItemMetadataStore::ItemMetadata &row, const QString &text, int rating) {
+    row.notes = text;
+    row.tags = ItemMetadataStore::serializeTags({text});
+    row.rating = rating;
+    row.sourceUrl = QStringLiteral("https://example.com/") + text;
+    row.customFields = ItemMetadataStore::serializeCustomFields({{QStringLiteral("Key"), text}});
+  };
+  Harness h(
+      [&](const QString &, const EditMetadataPayload &) -> std::optional<EditMetadataPayload> {
+        fill(h.storedRow(file), QStringLiteral("new"), 9);
+        return EditMetadataPayload{}; // the user emptied every field
+      });
+  fill(h.storedRow(file), QStringLiteral("old"), 3);
+
+  h.controller.editItemMetadata(file, QStringLiteral("Game"));
+
+  QCOMPARE(h.db.saves.size(), 1);
+  const auto &saved = h.db.saves.last();
+  QCOMPARE(saved.notes, QString());
+  QCOMPARE(saved.tags, QString());
+  QCOMPARE(saved.rating, -1);
+  QCOMPARE(saved.sourceUrl, QString());
+  QCOMPARE(saved.customFields, QString());
+}
+
+void TestItemMetadataActionController::editMetadataBlankCustomFieldRowIsNotAnEdit() {
+  // "Add row" left blank comes back as an empty pair. It is never stored, so it
+  // must not make the old custom fields replace the scraped ones.
+  const QString file = QStringLiteral("/media/game.rom");
+  const QString scrapedFields = QStringLiteral(R"({"Region":"EU"})");
+  Harness h([&](const QString &,
+                const EditMetadataPayload &initial) -> std::optional<EditMetadataPayload> {
+    h.storedRow(file).customFields = scrapedFields;
+    EditMetadataPayload edited = initial;
+    edited.customFields.append({QString(), QString()});
+    return edited;
+  });
+  h.storedRow(file).customFields = QStringLiteral(R"({"Region":"US"})");
+
+  h.controller.editItemMetadata(file, QStringLiteral("Game"));
+
+  QCOMPARE(h.db.saves.size(), 1);
+  QCOMPARE(h.db.saves.last().customFields, scrapedFields);
+  QCOMPARE(h.db.saves.last().source, QStringLiteral("user"));
+}
+
+void TestItemMetadataActionController::editMetadataFailedReloadKeepsRowLoadedBeforeDialog() {
+  // DatabaseManager::loadItemMetadata answers a failed read with an empty row,
+  // the same as a missing one. Saving the edits on top of that would wipe the
+  // item, so the row loaded before the dialog is used instead.
+  const QString file = QStringLiteral("/media/game.rom");
+  Harness h([&](const QString &,
+                const EditMetadataPayload &initial) -> std::optional<EditMetadataPayload> {
+    h.db.rows.clear();
+    EditMetadataPayload edited = initial;
+    edited.notes = QStringLiteral("my notes");
+    return edited;
+  });
+  auto &before = h.storedRow(file);
+  before.title = QStringLiteral("Old title");
+  before.tags = QStringLiteral(R"(["old"])");
+  before.isHidden = true;
+
+  h.controller.editItemMetadata(file, QStringLiteral("Game"));
+
+  QCOMPARE(h.db.saves.size(), 1);
+  const auto &saved = h.db.saves.last();
+  QCOMPARE(saved.title, QStringLiteral("Old title"));
+  QCOMPARE(saved.tags, QStringLiteral(R"(["old"])"));
+  QVERIFY(saved.isHidden);
+  QCOMPARE(saved.notes, QStringLiteral("my notes"));
+  QCOMPARE(saved.path, file);
 }
 
 void TestItemMetadataActionController::saveFailureSkipsSidebarRefresh() {
