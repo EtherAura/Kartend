@@ -38,6 +38,15 @@ private slots:
   void testFixtureExposesDetailsPaneManagerViaApplicationManager();
   void testCollectionSummaryUsesLaunchTimeLauncherVerdict();
   void testCollectionSummaryShowsCollectionRowCpu();
+
+  // The artwork-links dialog is modal, but the selection can still change
+  // behind it. Its edits belong to the item it was opened for.
+  void testArtworkLinksSaveToEditedItemWhenSelectionChanges();
+  void testArtworkLinksRemoveFromEditedItemWhenSelectionChanges();
+  void testArtworkLinksSaveToEditedItemWhenSubcollectionSelected();
+  void testArtworkLinksSaveToEditedItemWhenDeselected();
+  void testArtworkLinksCancelledAfterSelectionChangeWritesNothing();
+  void testArtworkLinksRefreshGalleryWhenItemUnchanged();
 };
 
 #endif // KARTEND_TESTS_TEST_DETAILSPANEMANAGER_H

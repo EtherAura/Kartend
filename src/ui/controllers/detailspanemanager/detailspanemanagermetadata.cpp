@@ -543,6 +543,14 @@ void DetailsPaneManager::openArtworkLinksDialog() {
     return;
   }
 
+  // The dialog is modal but its event loop keeps running, so a scrape or a scan
+  // that ends meanwhile reloads the grid and can publish another item into the
+  // m_currentItem* members. The edits belong to the item the dialog was opened
+  // for: work on copies from here on.
+  const QString itemUuid = m_currentItemUuid;
+  const QString itemFilePath = m_currentItemFilePath;
+  const QString itemArtworkDir = m_currentItemArtworkDir;
+
   // Resolve the custom-types list from the owning collection (which can
   // differ from the currently-displayed collection in
   // showAllSubcollectionItems mode). Falls back to an empty list if the
@@ -552,7 +560,7 @@ void DetailsPaneManager::openArtworkLinksDialog() {
     customTypes = (*m_collections)[m_currentItemOwningIndex].customArtworkTypes;
   }
 
-  const QString baseName = QFileInfo(m_currentItemFilePath).completeBaseName();
+  const QString baseName = QFileInfo(itemFilePath).completeBaseName();
 
   // Snapshot the current overrides so we can compute insert/update/delete
   // diffs after the dialog is accepted. Also include any custom-type rows
@@ -561,7 +569,7 @@ void DetailsPaneManager::openArtworkLinksDialog() {
   // unable to see them. We render those as extra "custom" rows.
   QHash<QString, QString> originalOverrides;
   QStringList allCustomTypes = customTypes;
-  const auto rows = db->loadItemArtwork(m_currentItemUuid, m_currentItemFilePath);
+  const auto rows = db->loadItemArtwork(itemUuid, itemFilePath);
   for (const auto &row : rows) {
     originalOverrides.insert(row.artworkType, row.manualPath);
     if (!ItemArtworkStore::isStandardType(row.artworkType) &&
@@ -584,13 +592,13 @@ void DetailsPaneManager::openArtworkLinksDialog() {
   // making the scrape look only half-mapped. Compute the auto-resolved
   // path for every row that lacks a DB override and pass it through so
   // the dialog can render it as an "auto" hint in the path column.
-  if (!m_currentItemArtworkDir.trimmed().isEmpty()) {
+  if (!itemArtworkDir.trimmed().isEmpty()) {
     const auto addAuto = [&](const QString &type) {
       if (originalOverrides.contains(type)) {
         return; // override wins, no auto hint needed
       }
       const QString resolved =
-          ItemArtworkStore::resolveArtworkPath(QString(), baseName, m_currentItemArtworkDir, type);
+          ItemArtworkStore::resolveArtworkPath(QString(), baseName, itemArtworkDir, type);
       if (!resolved.isEmpty()) {
         input.autoResolvedPaths.insert(type, resolved);
       }
@@ -601,7 +609,7 @@ void DetailsPaneManager::openArtworkLinksDialog() {
     for (const QString &type : allCustomTypes) {
       addAuto(type);
     }
-    input.browseStartDir = m_currentItemArtworkDir;
+    input.browseStartDir = itemArtworkDir;
   }
 
   auto edited = m_runArtworkLinksDialog(input);
@@ -624,8 +632,8 @@ void DetailsPaneManager::openArtworkLinksDialog() {
       continue;
     }
     ItemArtworkStore::ItemArtwork artwork;
-    artwork.collectionUuid = m_currentItemUuid;
-    artwork.path = m_currentItemFilePath;
+    artwork.collectionUuid = itemUuid;
+    artwork.path = itemFilePath;
     artwork.artworkType = it.key();
     artwork.manualPath = it.value();
     db->saveItemArtwork(artwork);
@@ -635,17 +643,26 @@ void DetailsPaneManager::openArtworkLinksDialog() {
       continue;
     }
     // Was set, now cleared.
-    db->removeItemArtwork(m_currentItemUuid, m_currentItemFilePath, it.key());
+    db->removeItemArtwork(itemUuid, itemFilePath, it.key());
   }
 
   // Refresh the gallery inline using the cached owner context — we don't
   // hold a pointer to the selected ItemWidget here, so we can't re-run
   // updateSidebarMetadata. The logic mirrors that method's gallery build.
-  if (m_DetailsPane && !m_currentItemUuid.isEmpty()) {
+  //
+  // Only while the edited item is still the displayed one; otherwise its
+  // gallery would cover the one of the item selected meanwhile. Ask
+  // m_currentItemContext: a deselect and a selected subcollection tile both
+  // reset it but leave m_currentItemUuid behind. The artwork directory is the
+  // live one on purpose: a first scrape may have created it since the dialog
+  // was opened.
+  const bool stillDisplayed =
+      m_currentItemContext.filePath == itemFilePath && m_currentItemContext.uuid == itemUuid;
+  if (m_DetailsPane && stillDisplayed) {
     QList<DetailsPane::GalleryEntry> galleryEntries;
     QHash<QString, QString> overridesByType;
     QStringList customOrder;
-    const auto refreshedRows = db->loadItemArtwork(m_currentItemUuid, m_currentItemFilePath);
+    const auto refreshedRows = db->loadItemArtwork(itemUuid, itemFilePath);
     for (const auto &row : refreshedRows) {
       overridesByType.insert(row.artworkType, row.manualPath);
       if (!ItemArtworkStore::isStandardType(row.artworkType)) {
