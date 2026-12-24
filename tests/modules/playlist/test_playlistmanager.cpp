@@ -60,9 +60,12 @@ private slots:
   void favoritesMembership_survivesReopen();
   void exportToJson_writesAllItemsAndRoundTrips();
   void exportToJson_emptyPlaylistWritesEmptyArray();
+  void exportToJson_deletedPlaylistPreservesDestination();
   void exportToM3U_writesExtendedFormatWithBasenameTitles();
   void exportToM3U_deletedPlaylistPreservesDestination();
   void exportToM3U_emptyPlaylistWritesExtendedHeader();
+  void export_playlistLookupFailurePreservesDestination_data();
+  void export_playlistLookupFailurePreservesDestination();
   void export_itemReadFailurePreservesDestination_data();
   void export_itemReadFailurePreservesDestination();
   void importFromM3U_skipsUnresolvableEntries();
@@ -660,6 +663,36 @@ void TestPlaylistManager::exportToJson_emptyPlaylistWritesEmptyArray() {
   QVERIFY(doc.value("items").toArray().isEmpty());
 }
 
+void TestPlaylistManager::exportToJson_deletedPlaylistPreservesDestination() {
+  const auto created = m_pm->createPlaylist("Deleted playlist");
+  QVERIFY(created.isOk());
+  const QString id = created.value();
+  QVERIFY(m_pm->deletePlaylist(id));
+
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  QFile file(tmp.filePath("existing.json"));
+  const QByteArray original = "{\"name\":\"Original\"}\r\n";
+  QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+  QCOMPARE(file.write(original), original.size());
+  QVERIFY(file.flush());
+  file.close();
+
+  const auto result = m_pm->exportToJson(id, file.fileName());
+  QVERIFY(result.isError());
+  QCOMPARE(result.error().code, ErrorUtils::ErrorCode::InvalidArgument);
+  QCOMPARE(result.error().message, QString("Playlist not found"));
+  QVERIFY(file.open(QIODevice::ReadOnly));
+  QCOMPARE(file.readAll(), original);
+
+  const QString fresh = tmp.filePath("fresh.json");
+  QVERIFY(!QFile::exists(fresh));
+  const auto create = m_pm->exportToJson(id, fresh);
+  QVERIFY(create.hasErrorCode(ErrorUtils::ErrorCode::InvalidArgument));
+  QCOMPARE(create.error().message, QString("Playlist not found"));
+  QVERIFY(!QFile::exists(fresh));
+}
+
 void TestPlaylistManager::exportToM3U_writesExtendedFormatWithBasenameTitles() {
   auto created = m_pm->createPlaylist("Mix");
   const QString id = created.value();
@@ -704,8 +737,16 @@ void TestPlaylistManager::exportToM3U_deletedPlaylistPreservesDestination() {
   auto result = m_pm->exportToM3U(id, m3uPath);
   QVERIFY(!result.isOk());
   QCOMPARE(result.error().code, ErrorUtils::ErrorCode::InvalidArgument);
+  QCOMPARE(result.error().message, QString("Playlist not found"));
   QVERIFY(file.open(QIODevice::ReadOnly));
   QCOMPARE(file.readAll(), original);
+
+  const QString fresh = tmp.filePath("fresh.m3u");
+  QVERIFY(!QFile::exists(fresh));
+  const auto create = m_pm->exportToM3U(id, fresh);
+  QVERIFY(create.hasErrorCode(ErrorUtils::ErrorCode::InvalidArgument));
+  QCOMPARE(create.error().message, QString("Playlist not found"));
+  QVERIFY(!QFile::exists(fresh));
 }
 
 void TestPlaylistManager::exportToM3U_emptyPlaylistWritesExtendedHeader() {
@@ -723,6 +764,79 @@ void TestPlaylistManager::exportToM3U_emptyPlaylistWritesExtendedHeader() {
   QVERIFY(file.open(QIODevice::ReadOnly | QIODevice::Text));
   QCOMPARE(file.readLine(), QByteArray("#EXTM3U\n"));
   QVERIFY(file.atEnd());
+}
+
+void TestPlaylistManager::export_playlistLookupFailurePreservesDestination_data() {
+  QTest::addColumn<bool>("asJson");
+  QTest::addColumn<bool>("failAtExec");
+  QTest::newRow("json-missing-column") << true << false;
+  QTest::newRow("m3u-missing-column") << false << false;
+  QTest::newRow("json-exec-error") << true << true;
+  QTest::newRow("m3u-exec-error") << false << true;
+}
+
+void TestPlaylistManager::export_playlistLookupFailurePreservesDestination() {
+  QFETCH(bool, asJson);
+  QFETCH(bool, failAtExec);
+  const auto created = m_pm->createPlaylist("Lookup failure");
+  QVERIFY(created.isOk());
+  const QString id = created.value();
+  QVERIFY(m_pm->addItem(id, "u", "/first.rom"));
+
+  // Shadow only the manager's playlists table. Omit smart_filter or make reading it overflow.
+  QSqlQuery q(openSharedConnection());
+  const QString filterColumn = failAtExec ? ", abs(-9223372036854775808) AS smart_filter" : "";
+  QVERIFY2(q.exec(QStringLiteral("CREATE TEMP VIEW playlists AS SELECT id, name, icon, "
+                                 "parent_collection_uuid, reserved_kind, created_at, updated_at, "
+                                 "is_smart%1 FROM main.playlists")
+                      .arg(filterColumn)),
+           qPrintable(q.lastError().text()));
+  const auto dropView = qScopeGuard(
+      [&] { QVERIFY2(q.exec("DROP VIEW temp.playlists"), qPrintable(q.lastError().text())); });
+
+  const auto items = m_pm->loadItems(id);
+  QCOMPARE(items.size(), 1);
+  QCOMPARE(items.first().sourcePath, QString("/first.rom"));
+  const QString lookup = "SELECT smart_filter FROM playlists WHERE id = ?";
+  if (failAtExec) {
+    QVERIFY(q.prepare(lookup));
+    q.addBindValue(id);
+    QVERIFY(!q.exec());
+  } else {
+    QVERIFY(!q.prepare(lookup));
+  }
+  QVERIFY(q.lastError().isValid());
+  const QString diagnostic = q.lastError().databaseText();
+  QVERIFY(!diagnostic.isEmpty());
+  q.finish();
+
+  const auto exportPlaylist = [&](const QString &path) {
+    return asJson ? m_pm->exportToJson(id, path) : m_pm->exportToM3U(id, path);
+  };
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  const QString suffix = asJson ? ".json" : ".m3u";
+  QFile existing(tmp.filePath("existing" + suffix));
+  const QByteArray original = QByteArrayLiteral("original\0bytes\r\n");
+  QVERIFY(existing.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+  QCOMPARE(existing.write(original), original.size());
+  QVERIFY(existing.flush());
+  existing.close();
+
+  const auto overwrite = exportPlaylist(existing.fileName());
+  QVERIFY(overwrite.isError());
+  QCOMPARE(overwrite.error().code, ErrorUtils::ErrorCode::DatabaseQueryFailed);
+  QVERIFY(overwrite.error().details.contains(diagnostic));
+  QVERIFY(existing.open(QIODevice::ReadOnly));
+  QCOMPARE(existing.readAll(), original);
+
+  const QString fresh = tmp.filePath("fresh" + suffix);
+  QVERIFY(!QFile::exists(fresh));
+  const auto create = exportPlaylist(fresh);
+  QVERIFY(create.isError());
+  QCOMPARE(create.error().code, ErrorUtils::ErrorCode::DatabaseQueryFailed);
+  QVERIFY(create.error().details.contains(diagnostic));
+  QVERIFY(!QFile::exists(fresh));
 }
 
 void TestPlaylistManager::export_itemReadFailurePreservesDestination_data() {

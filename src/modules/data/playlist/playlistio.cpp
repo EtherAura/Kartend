@@ -67,13 +67,26 @@ void bindPlaylistItemRow(QSqlQuery &q, const QString &playlistId, int position,
   q.bindValue(4, addedAt);
 }
 
-PlaylistRow loadPlaylistRow(const QSqlDatabase &db, const QString &id) {
-  PlaylistRow row;
+ErrorUtils::Result<PlaylistRow> loadPlaylistRow(const QSqlDatabase &db, const QString &id) {
   QSqlQuery q(db);
-  q.prepare("SELECT id, name, icon, parent_collection_uuid, reserved_kind, "
-            "created_at, updated_at, is_smart, smart_filter FROM playlists WHERE id = ?");
+  const auto lookupError = [&q]() {
+    auto err = ErrorContext::error(ErrorCode::DatabaseQueryFailed,
+                                   "Failed to read playlist details from the database",
+                                   "PlaylistIo::loadPlaylistRow")
+                   .withDetails(q.lastError().text());
+    ErrorUtils::logError(err);
+    return err;
+  };
+  if (!q.prepare("SELECT id, name, icon, parent_collection_uuid, reserved_kind, "
+                 "created_at, updated_at, is_smart, smart_filter FROM playlists WHERE id = ?")) {
+    return lookupError();
+  }
   q.addBindValue(id);
-  if (q.exec() && q.next()) {
+  if (!q.exec()) {
+    return lookupError();
+  }
+  PlaylistRow row;
+  if (q.next()) {
     row.id = q.value(0).toString();
     row.name = q.value(1).toString();
     row.icon = q.value(2).toString();
@@ -83,6 +96,8 @@ PlaylistRow loadPlaylistRow(const QSqlDatabase &db, const QString &id) {
     row.updatedAt = q.value(6).toString();
     row.isSmart = q.value(7).toInt() != 0;
     row.smartFilterJson = q.value(8).toString();
+  } else if (q.lastError().isValid()) {
+    return lookupError();
   }
   return row;
 }
@@ -97,14 +112,17 @@ ErrorUtils::Result<int> exportToJson(const QSqlDatabase &db, const QString &play
     return ErrorContext::error(ErrorCode::InvalidArgument, "playlistId and outPath are required",
                                "PlaylistIo::exportToJson");
   }
-  PlaylistRow row = loadPlaylistRow(db, playlistId);
-  if (row.id.isEmpty()) {
+  const auto row = loadPlaylistRow(db, playlistId);
+  if (row.isError()) {
+    return row.error();
+  }
+  if (row.value().id.isEmpty()) {
     return ErrorContext::error(ErrorCode::InvalidArgument, "Playlist not found",
                                "PlaylistIo::exportToJson");
   }
   // Format + file I/O live in PlaylistSerializer (Kartend-k4alv); this
   // function keeps only the DB reads feeding it.
-  return PlaylistSerializer::exportJson(row, items, outPath);
+  return PlaylistSerializer::exportJson(row.value(), items, outPath);
 }
 
 ErrorUtils::Result<int> exportToM3U(const QSqlDatabase &db, const QString &playlistId,
@@ -117,8 +135,11 @@ ErrorUtils::Result<int> exportToM3U(const QSqlDatabase &db, const QString &playl
     return ErrorContext::error(ErrorCode::InvalidArgument, "playlistId and outPath are required",
                                "PlaylistIo::exportToM3U");
   }
-  const PlaylistRow row = loadPlaylistRow(db, playlistId);
-  if (row.id.isEmpty()) {
+  const auto row = loadPlaylistRow(db, playlistId);
+  if (row.isError()) {
+    return row.error();
+  }
+  if (row.value().id.isEmpty()) {
     return ErrorContext::error(ErrorCode::InvalidArgument, "Playlist not found",
                                "PlaylistIo::exportToM3U");
   }
