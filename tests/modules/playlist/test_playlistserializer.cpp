@@ -43,6 +43,9 @@ private slots:
 
   // M3U ----------------------------------------------------------------------
   void testM3URoundTrip_pathsInOrder();
+  void testExportM3U_skipsPathsWithLineBreaks_data();
+  void testExportM3U_skipsPathsWithLineBreaks();
+  void testExportM3U_allPathsRejected();
   void testReadM3UPaths_skipsCommentsAndBlanks();
   void testReadM3UPaths_missingFileIsError();
 
@@ -422,6 +425,61 @@ void TestPlaylistSerializer::testM3URoundTrip_pathsInOrder() {
   const QString content = QString::fromUtf8(f.readAll());
   QVERIFY(content.startsWith(QStringLiteral("#EXTM3U\n")));
   QCOMPARE(content.count(QStringLiteral("#EXTINF:-1,")), 2);
+}
+
+void TestPlaylistSerializer::testExportM3U_skipsPathsWithLineBreaks_data() {
+  QTest::addColumn<QString>("rejectedPath");
+
+  QTest::newRow("cr") << QStringLiteral("/media/videos/bad\rpath.mkv");
+  QTest::newRow("lf") << QStringLiteral("/media/videos/bad\npath.mkv");
+  QTest::newRow("crlf") << QStringLiteral("/media/videos/bad\r\npath.mkv");
+}
+
+void TestPlaylistSerializer::testExportM3U_skipsPathsWithLineBreaks() {
+  QFETCH(QString, rejectedPath);
+
+  const QString out = path(QStringLiteral("mixed.m3u"));
+  QList<PlaylistItemRef> items = makeItems();
+  items[0].sourcePath = QStringLiteral("/media/videos/trailer.v2.mkv");
+  PlaylistItemRef middle = items[1];
+  middle.sourcePath = rejectedPath;
+  items.insert(1, middle);
+  items[2].position = 2;
+
+  const auto exported = PlaylistSerializer::exportM3U(items, out);
+  QVERIFY(!exported.isError());
+  QCOMPARE(exported.value(), 2);
+
+  QFile f(out);
+  QVERIFY(f.open(QIODevice::ReadOnly));
+  QCOMPARE(f.readAll(), QByteArrayLiteral("#EXTM3U\n"
+                                          "#EXTINF:-1,trailer.v2\n"
+                                          "/media/videos/trailer.v2.mkv\n"
+                                          "#EXTINF:-1,second\n"
+                                          "/media/videos/second.mkv\n"));
+
+  const auto paths = PlaylistSerializer::readM3UPaths(out);
+  QVERIFY(!paths.isError());
+  QCOMPARE(paths.value(), (QStringList{items[0].sourcePath, items[2].sourcePath}));
+}
+
+void TestPlaylistSerializer::testExportM3U_allPathsRejected() {
+  const QString out = path(QStringLiteral("rejected.m3u"));
+  QList<PlaylistItemRef> items = makeItems();
+  items[0].sourcePath = QStringLiteral("/media/videos/first\rpart.mkv");
+  items[1].sourcePath = QStringLiteral("/media/videos/second\npart.mkv");
+  PlaylistItemRef third = items[1];
+  third.position = 2;
+  third.sourcePath = QStringLiteral("/media/videos/third\r\npart.mkv");
+  items.append(third);
+
+  const auto exported = PlaylistSerializer::exportM3U(items, out);
+  QVERIFY(!exported.isError());
+  QCOMPARE(exported.value(), 0);
+
+  QFile f(out);
+  QVERIFY(f.open(QIODevice::ReadOnly));
+  QCOMPARE(f.readAll(), QByteArrayLiteral("#EXTM3U\n"));
 }
 
 void TestPlaylistSerializer::testReadM3UPaths_skipsCommentsAndBlanks() {
