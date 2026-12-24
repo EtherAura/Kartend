@@ -1,11 +1,9 @@
 // Collection lifecycle persistence methods extracted from querymanager.cpp:
 //   - loadItemsFromDatabaseByUuid (~30 LOC)
-//   - invalidateCollectionCache (~13 LOC)
+//   - invalidateCollectionCache
 // All remain QueryManager members and access existing class state.
 //
 // saveItemsToDatabase moved into ScanService (scanservice.{h,cpp}).
-// clearCollectionFromDatabaseByUuid became a free function in
-// querymanagerhelpers.h::QueryManagerInternal.
 #include "querymanager.h"
 
 #include <QDateTime>
@@ -19,8 +17,8 @@
 #include <QThread>
 #include <QTimer>
 
+#include "dbtxn.h"
 #include "errorutils.h"
-#include "querymanagerhelpers.h"
 #include "querymanagersql.h"
 
 Q_DECLARE_LOGGING_CATEGORY(lcQueryManager)
@@ -131,13 +129,36 @@ void QueryManager::invalidateQueryCaches() {
 
 void QueryManager::invalidateCollectionCache(const QString &collectionUuid) {
   assertOwnerThread();
-  // Cancel any ongoing scan before clearing cache to prevent lock conflicts
-  requestCancelScan();
-
-  // Drop the query caches (uuid temp table, sorted-items, playlist scope).
+  // Release cached readers before writing, as in runWrite. A pinned WAL snapshot
+  // cannot be upgraded after another connection has committed.
+  m_statementCache.finishAll();
   invalidateQueryCaches();
 
-  QueryManagerInternal::clearCollectionFromDatabaseByUuid(m_db, m_statementCache, collectionUuid);
+  // The scan worker reads this marker on a separate connection. One atomic
+  // UPDATE keeps the items for the scan to reconcile. A missing row already
+  // triggers a scan.
+  if (ensureDatabaseAvailable("QueryManager::invalidateCollectionCache")) {
+    constexpr int MAX_ATTEMPTS = 5;
+    constexpr int BASE_DELAY_MS = 100;
+    for (int attempt = 1; attempt <= MAX_ATTEMPTS; ++attempt) {
+      QSqlQuery &mark = getPreparedStatement(QuerySQL::MARK_COLLECTION_FOR_RESCAN);
+      mark.bindValue(0, collectionUuid);
+      if (mark.exec()) {
+        break;
+      }
+      const auto err = ErrorContext::error(ErrorCode::DatabaseQueryFailed,
+                                           "Failed to mark collection for rescan",
+                                           "QueryManager::invalidateCollectionCache")
+                           .withDetails(mark.lastError().text());
+      if (!KartendDb::isLockContentionError(err) || attempt == MAX_ATTEMPTS ||
+          teardownRequested()) {
+        ErrorUtils::logError(err);
+        break;
+      }
+      QThread::msleep(BASE_DELAY_MS << (attempt - 1));
+    }
+  }
+  // Navigation waits for this UUID even if the write failed.
   emit cacheInvalidated(collectionUuid);
 }
 

@@ -26,6 +26,8 @@
 #include "mocks/mockedmainwindowfixture.h"
 #include "navigationmanager.h"
 #include "navigationstackmanager.h"
+#include "preparedstatementcache.h"
+#include "scanservice.h"
 #include "scrollmanager.h"
 #include "searchloadingoverlay.h"
 #include "searchmanager.h"
@@ -35,6 +37,7 @@
 #include "settingsutils.h"
 
 #include <algorithm>
+#include <filesystem>
 #include <QAction>
 #include <QCoreApplication>
 #include <QDir>
@@ -49,6 +52,7 @@
 #include <QPointer>
 #include <QScopeGuard>
 #include <QSignalSpy>
+#include <QSqlError>
 #include <QSqlQuery>
 #include <QStatusBar>
 #include <QString>
@@ -87,6 +91,15 @@ void seedSearchCollections(const QList<CollectionConfig> &collections) {
   if (settings.saveCollections(collections).isError()) {
     qFatal("Failed to seed search collections");
   }
+}
+
+bool needsRescan(const KartendTest::InspectorDb &inspector, const CollectionConfig &cfg) {
+  auto connection = inspector.db();
+  PreparedStatementCache cache;
+  cache.setDatabase(connection);
+  int depth = 0;
+  ScanService service(connection, cache, depth);
+  return service.needsRescan(0, cfg);
 }
 
 } // namespace
@@ -1080,6 +1093,176 @@ void TestNavigationManager::testForceRescanWaitsForItsOwnCacheInvalidation() {
       cfg.name, SettingsUtils::expandConfigVariables(cfg.mediaDirectory, cfg.name));
   emit db->cacheInvalidated(uuid);
   QCOMPARE(nav->pendingRescanCollectionIndexForTesting(), -1);
+}
+
+void TestNavigationManager::testWatchedRescanKeepsUsage() {
+  QTemporaryDir media;
+  QVERIFY(media.isValid());
+  const QString alpha = media.filePath(QStringLiteral("Alpha.mp4"));
+  const QString beta = media.filePath(QStringLiteral("Beta.mp4"));
+  const QString added = media.filePath(QStringLiteral("Gamma.mp4"));
+  const auto createFile = [](const QString &path) {
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly | QIODevice::NewOnly) && file.write("clip") == 4;
+  };
+  QVERIFY(createFile(alpha));
+  QVERIFY(createFile(beta));
+  const std::filesystem::path directory(media.path().toStdU16String());
+  const auto originalMtime = std::filesystem::last_write_time(directory);
+
+  auto cfg = searchCollection(QStringLiteral("Watched"), media);
+  cfg.watchFilesystem = true;
+  const QString uuid = CollectionUtils::computeCollectionUuid(cfg.name, cfg.mediaDirectory);
+  KartendTest::MainWindowFixture fixture([&]() { seedSearchCollections({cfg}); });
+  auto *db = fixture.window()->getApplicationManager()->getDatabaseManager();
+  QVERIFY(db);
+  QSignalSpy summaries(db, &IDatabaseManager::collectionScanSummary);
+  QVERIFY(summaries.isValid());
+  const auto sawSuccessfulScan = [&]() {
+    return std::ranges::any_of(summaries, [&](const auto &summary) {
+      return summary.at(0).toString() == uuid && summary.at(3).toBool();
+    });
+  };
+  QTRY_VERIFY_WITH_TIMEOUT(sawSuccessfulScan(), 10000);
+
+  KartendTest::InspectorDb inspector(db->databaseFilePath(), QStringLiteral("watched-rescan"));
+  QVERIFY(inspector.isOpen());
+  QSqlQuery query(inspector.db());
+  QVERIFY(query.exec(QStringLiteral("PRAGMA busy_timeout=5000")));
+  QSqlQuery read(inspector.db());
+  QVERIFY(
+      read.prepare(QStringLiteral("SELECT path FROM items WHERE collection_uuid=? ORDER BY path")));
+  read.addBindValue(uuid);
+  const auto paths = [&]() {
+    QStringList result;
+    if (read.exec()) {
+      while (read.next()) {
+        result.append(read.value(0).toString());
+      }
+    }
+    return read.lastError().isValid() ? QStringList{} : result;
+  };
+  QCOMPARE(paths(), QStringList({alpha, beta}));
+
+  // Keep the path needsRescan samples, so its missing-file check cannot force the scan.
+  QVERIFY(query.prepare(QStringLiteral("SELECT path FROM items WHERE collection_uuid=? LIMIT 1")));
+  query.addBindValue(uuid);
+  QVERIFY(query.exec() && query.next());
+  const QString retained = query.value(0).toString();
+  const QString removed = retained == alpha ? beta : alpha;
+  query.finish();
+  QVERIFY(query.prepare(QStringLiteral("UPDATE items SET play_count=7, total_play_seconds=90 "
+                                       "WHERE collection_uuid=? AND path=?")));
+  query.addBindValue(uuid);
+  query.addBindValue(retained);
+  QVERIFY(query.exec());
+  QCOMPARE(query.numRowsAffected(), 1);
+
+  summaries.clear();
+  QSignalSpy invalidations(db, &IDatabaseManager::cacheInvalidated);
+  QVERIFY(createFile(added));
+  QVERIFY(QFile::remove(removed));
+  std::filesystem::last_write_time(directory, originalMtime);
+  QVERIFY(std::filesystem::last_write_time(directory) == originalMtime);
+
+  // Before the watcher gets its event-loop turn, the normal freshness checks still pass.
+  QVERIFY(!needsRescan(inspector, cfg));
+  QTRY_VERIFY_WITH_TIMEOUT(
+      std::ranges::any_of(invalidations,
+                          [&](const auto &reply) { return reply.at(0).toString() == uuid; }),
+      10000);
+  QTRY_VERIFY_WITH_TIMEOUT(sawSuccessfulScan(), 10000);
+  QTRY_COMPARE_WITH_TIMEOUT(paths(), QStringList({retained, added}), 10000);
+  QVERIFY(query.prepare(QStringLiteral("SELECT play_count, total_play_seconds FROM items "
+                                       "WHERE collection_uuid=? AND path=?")));
+  query.addBindValue(uuid);
+  query.addBindValue(retained);
+  QVERIFY(query.exec() && query.next());
+  QCOMPARE(query.value(0).toInt(), 7);
+  QCOMPARE(query.value(1).toInt(), 90);
+  query.finish();
+  QVERIFY(!needsRescan(inspector, cfg));
+}
+
+void TestNavigationManager::testManualRescan_data() {
+  QTest::addColumn<bool>("lockMarker");
+  QTest::addColumn<bool>("rejectStamp");
+  QTest::newRow("locked-marker") << true << false;
+  QTest::newRow("rejected-apply") << false << true;
+  QTest::newRow("remove-last-file") << false << false;
+}
+
+void TestNavigationManager::testManualRescan() {
+  QFETCH(bool, lockMarker);
+  QFETCH(bool, rejectStamp);
+  QTemporaryDir media;
+  QVERIFY(media.isValid());
+  const QString path = media.filePath(QStringLiteral("Original.mp4"));
+  QFile file(path);
+  QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+  QCOMPARE(file.write("clip"), 4);
+  file.close();
+  const auto cfg = searchCollection(QStringLiteral("Manual"), media);
+  const QString uuid = CollectionUtils::computeCollectionUuid(cfg.name, cfg.mediaDirectory);
+  KartendTest::MainWindowFixture fixture([&]() { seedSearchCollections({cfg}); });
+  auto *app = fixture.window()->getApplicationManager();
+  auto *db = app->getDatabaseManager();
+  auto *nav = app->getNavigationManager();
+  QTRY_COMPARE_WITH_TIMEOUT(app->getScrollManager()->getFilePaths(), QStringList{path}, 10000);
+
+  KartendTest::InspectorDb inspector(db->databaseFilePath(), QStringLiteral("manual-rescan"));
+  QVERIFY(inspector.isOpen());
+  QSqlQuery query(inspector.db());
+  QVERIFY(query.exec(QStringLiteral("PRAGMA busy_timeout=5000")));
+  QVERIFY(query.exec(QStringLiteral("UPDATE items SET play_count=7, total_play_seconds=90")));
+  QCOMPARE(query.numRowsAffected(), 1);
+  if (rejectStamp) {
+    // Reject the final stamp after the apply has pruned the missing file. The independent
+    // collection preparation transaction must leave the force marker intact.
+    QVERIFY(query.exec(QStringLiteral(
+        "CREATE TRIGGER fail_stamp BEFORE UPDATE OF last_scanned ON collections "
+        "WHEN NEW.last_scanned <> '' BEGIN SELECT RAISE(ABORT, 'reject scan stamp'); END")));
+  }
+  if (lockMarker) {
+    // Hold the writer lock through the entire retry budget. Navigation must still get its reply.
+    QVERIFY(query.exec(QStringLiteral("BEGIN IMMEDIATE")));
+  } else {
+    QVERIFY(QFile::remove(path));
+  }
+
+  QSignalSpy invalidations(db, &IDatabaseManager::cacheInvalidated);
+  QSignalSpy summaries(db, &IDatabaseManager::collectionScanSummary);
+  nav->forceRescanCollection(0);
+  QTRY_COMPARE_WITH_TIMEOUT(invalidations.size(), 1, 10000);
+  QCOMPARE(invalidations.first().at(0).toString(), uuid);
+  QCOMPARE(nav->pendingRescanCollectionIndexForTesting(), -1);
+  if (lockMarker) {
+    QVERIFY(query.exec(QStringLiteral("ROLLBACK")));
+  } else {
+    QTRY_VERIFY_WITH_TIMEOUT(!summaries.isEmpty(), 10000);
+    QCOMPARE(summaries.size(), 1);
+    QCOMPARE(summaries.first().at(0).toString(), uuid);
+    QCOMPARE(summaries.first().at(3).toBool(), !rejectStamp);
+    if (!rejectStamp) {
+      QVERIFY(query.exec(QStringLiteral("SELECT COUNT(*) FROM items")));
+      QVERIFY(query.next());
+      QCOMPARE(query.value(0).toInt(), 0);
+      query.finish();
+      QVERIFY(!needsRescan(inspector, cfg));
+      return;
+    }
+  }
+
+  QVERIFY(query.prepare(QStringLiteral("SELECT c.last_scanned, i.path, i.play_count, "
+                                       "i.total_play_seconds FROM collections c JOIN items i "
+                                       "ON i.collection_uuid=c.uuid WHERE c.uuid=?")));
+  query.addBindValue(uuid);
+  QVERIFY(query.exec() && query.next());
+  QCOMPARE(query.value(0).toString().isEmpty(), !lockMarker);
+  QCOMPARE(query.value(1).toString(), path);
+  QCOMPARE(query.value(2).toInt(), 7);
+  QCOMPARE(query.value(3).toInt(), 90);
+  QVERIFY(!query.next());
 }
 
 // Kartend-rxaru: closing with the fifth of six items selected saves index 4,

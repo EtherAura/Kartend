@@ -67,6 +67,9 @@ private slots:
   // must ignore OTHER collections' invalidations (routine background noise
   // since Kartend-xkdxn) and fire only on its own uuid's echo.
   void testForceRescanWaitsForItsOwnCacheInvalidation();
+  void testWatchedRescanKeepsUsage();
+  void testManualRescan_data();
+  void testManualRescan();
 
   // Kartend-rxaru: the start-up load (cached-viewport fast path) must hand the
   // session's remembered selection to the restore, not the viewport's first
