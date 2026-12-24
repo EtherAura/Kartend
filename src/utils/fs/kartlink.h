@@ -30,6 +30,12 @@
 /// (`bottles-cli run -p <program> -b <bottle> --`), and a template can only
 /// substitute one target. The key is omitted entirely when the list is empty,
 /// so every other source's stubs keep their exact previous bytes.
+///
+/// A Bottles stub also carries `bottleDirectory` (Kartend-smnfq) — the
+/// canonical folder of the bottle it was made from. Bottle names can be shared
+/// and changed, so the name in `args` alone cannot tell whether it still means
+/// that bottle. Omitted when empty, like `args`, and never passed to the
+/// launcher: it only lets LaunchCommandBuilder refuse an outdated stub.
 namespace KartLink {
 
 /// Bare lowercase extension, no dot — the same form CollectionConfig's
@@ -55,10 +61,14 @@ struct LinkData {
   /// Each is one argument, passed literally — never re-split, never shell
   /// interpreted. Usually empty.
   QStringList args;
+  /// Canonical folder of the bottle the stub was made from. Never passed to
+  /// the launcher. Empty for every source but Bottles, in Bottles stubs written
+  /// before the field existed, and when the stored value is not a string.
+  QString bottleDirectory;
 
   bool operator==(const LinkData &other) const {
     return version == other.version && source == other.source && target == other.target &&
-           title == other.title && args == other.args;
+           title == other.title && args == other.args && bottleDirectory == other.bottleDirectory;
   }
 };
 

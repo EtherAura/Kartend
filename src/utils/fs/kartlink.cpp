@@ -85,6 +85,8 @@ auto read(const QString &filePath) -> ErrorUtils::Result<LinkData> {
       data.args.append(arg.toString());
     }
   }
+  // Optional too (Kartend-smnfq); anything but a string reads as empty.
+  data.bottleDirectory = o["bottleDirectory"].toString();
 
   if (data.target.isEmpty()) {
     return ErrorContext::error(ErrorCode::InvalidConfigValue, "Shortcut stub has no launch target",
@@ -108,6 +110,9 @@ auto write(const QString &filePath, const LinkData &data) -> bool {
       args.append(arg);
     }
     o["args"] = args;
+  }
+  if (!data.bottleDirectory.isEmpty()) {
+    o["bottleDirectory"] = data.bottleDirectory;
   }
   return PathUtils::atomicWriteFile(filePath,
                                     QJsonDocument(o).toJson(QJsonDocument::Compact) + '\n');

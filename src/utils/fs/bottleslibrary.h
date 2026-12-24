@@ -59,6 +59,15 @@ struct Bottle {
 /// that lists no programs. False for an empty name or data dir.
 [[nodiscard]] bool isBottleNameAmbiguous(const QString &dataDir, const QString &bottleName);
 
+/// True when the bottle in @p directory no longer has the display name
+/// @p bottleName and another bottle under `<dataDir>/bottles/` does, so a
+/// shortcut made from @p directory under that name would now start a program
+/// of the other bottle (Kartend-smnfq). Folders are compared by canonical path.
+/// False when @p directory is empty, relative, gone or holds no readable
+/// config, when the bottle still has the name, and when no other bottle has it.
+[[nodiscard]] bool isBottleNameTakenOver(const QString &dataDir, const QString &directory,
+                                         const QString &bottleName);
+
 /// The fields this reader needs from one `bottle.yml`. Exposed for tests.
 /// Returns an empty name when the file is missing or its shape is not the one
 /// documented above.
