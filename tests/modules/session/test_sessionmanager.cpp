@@ -29,6 +29,9 @@ private slots:
   void testSetLastSelected_basic();
   void testGetLastSelectedIndex_notFound();
   void testGetLastSelectedIndex_suffixMatch();
+  void selectionNameCollisions_data();
+  void selectionNameCollisions();
+  void selectionSuffixBoundaries();
   void testSetLastSelected_updateExisting();
 
   // Global item count tests
@@ -117,6 +120,64 @@ void TestSessionManager::testGetLastSelectedIndex_suffixMatch() {
   // Should find by suffix match
   int index = m_sessionManager->getLastSelectedIndex("Child");
   QCOMPARE(index, 10);
+}
+
+void TestSessionManager::selectionNameCollisions_data() {
+  QTest::addColumn<bool>("reverse");
+  QTest::newRow("A-first") << false;
+  QTest::newRow("Longer-first") << true;
+}
+
+void TestSessionManager::selectionNameCollisions() {
+  QFETCH(bool, reverse);
+  auto &session = *m_sessionManager;
+  if (reverse) {
+    session.setLastSelected("Longer/Games", 7, "Second");
+    session.setLastSelected("A/Games", 3, "First");
+  } else {
+    session.setLastSelected("A/Games", 3, "First");
+    session.setLastSelected("Longer/Games", 7, "Second");
+  }
+  QCOMPARE(session.getLastSelectedIndex("A/Games"), 3);
+  QCOMPARE(session.getLastSelectedIndex("Longer/Games"), 7);
+  QCOMPARE(session.getLastSelectedIndex("Games"), -1);
+
+  session.setLastSelected("Games", 0, "Root");
+  QCOMPARE(session.getLastSelectedIndex("Games"), 0);
+  QCOMPARE(session.getLastSelectedIndex("A/Games"), 3);
+  QCOMPARE(session.getLastSelectedIndex("Longer/Games"), 7);
+
+  const QList<CollectionConfig> collections{
+      createTestCollection("A"), createTestCollection("Longer"),
+      createTestCollection("Games", 0, true), createTestCollection("Games", 1, true)};
+  session.setCollectionCounts(collections[2], collections, 10, 10);
+  session.setCollectionCounts(collections[3], collections, 20, 20);
+  session.setLastSelected("Games", 5, "Updated root");
+  QCOMPARE(session.getLastSelectedIndex("Games"), 5);
+  QCOMPARE(session.getLastSelectedIndex("A/Games"), 3);
+  QCOMPARE(session.getLastSelectedIndex("Longer/Games"), 7);
+}
+
+void TestSessionManager::selectionSuffixBoundaries() {
+  auto &session = *m_sessionManager;
+  const QString folder = QStringLiteral("Library|subfolder=RPG/Games");
+  session.setLastSelected(folder, 6, "In a folder");
+  QCOMPARE(session.getLastSelectedIndex("Games"), -1);
+  QCOMPARE(session.getLastSelectedIndex(folder), 6);
+
+  session.setLastSelected("A/BoardGames", 4, {});
+  session.setLastSelected("A/Games Extra", 5, {});
+  session.setLastSelected("A/Games\nExtra", 8, {});
+  QCOMPARE(session.getLastSelectedIndex("Games\nExtra"), 8);
+  QCOMPARE(session.getLastSelectedIndex("Games"), -1);
+  session.setLastSelected("A/Games", 0, {});
+  QCOMPARE(session.getLastSelectedIndex("Games"), 0);
+
+  // A second key is ambiguous even if its saved index is missing.
+  session.setLastSelected("B/Games", -1, {});
+  QCOMPARE(session.getLastSelectedIndex("Games"), -1);
+  session.setLastSelected("Games", 2, {});
+  QCOMPARE(session.getLastSelectedIndex(folder), 6);
 }
 
 void TestSessionManager::testSetLastSelected_updateExisting() {

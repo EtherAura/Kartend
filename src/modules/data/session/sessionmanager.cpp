@@ -255,47 +255,12 @@ void SessionManager::saveToDiskForShutdown() {
 void SessionManager::setLastSelected(const QString &collectionName, int index,
                                      const QString &title) {
   QMutexLocker locker(&m_mutex);
+  lastSelectedByName[collectionName] = {.index = index, .title = title};
+}
 
-  QString key = collectionName;
-  const QString suffix = "/" + collectionName;
-
-  auto longestMatchFrom = [&](const QHash<QString, qint64> &map) -> QString {
-    QString best;
-    for (auto it = map.constBegin(); it != map.constEnd(); ++it) {
-      const QString &keyName = it.key();
-      if (keyName.endsWith(suffix)) {
-        if (best.isEmpty() || keyName.length() > best.length()) {
-          best = keyName;
-        }
-      }
-    }
-    return best;
-  };
-
-  QString candidate = longestMatchFrom(collectionNameItemCountCache);
-  if (candidate.isEmpty()) {
-    candidate = longestMatchFrom(collectionNameRecursiveCountCache);
-  }
-  if (candidate.isEmpty()) {
-    for (auto it = lastSelectedByName.constBegin(); it != lastSelectedByName.constEnd(); ++it) {
-      const QString &keyName = it.key();
-      if (keyName.endsWith(suffix)) {
-        if (candidate.isEmpty() || keyName.length() > candidate.length()) {
-          candidate = keyName;
-        }
-      }
-    }
-  }
-  if (!candidate.isEmpty()) {
-    key = candidate;
-  }
-
-  LastSelectedInfo info{.index = index, .title = title};
-  lastSelectedByName.insert(key, info);
-
-  if (key != collectionName) {
-    lastSelectedByName.remove(collectionName);
-  }
+int SessionManager::getExactLastSelectedIndex(const QString &collectionName) const {
+  QMutexLocker locker(&m_mutex);
+  return lastSelectedByName.value(collectionName).index;
 }
 
 // Returns the raw persisted index for the collection, or -1. Kartend-6in98:
@@ -307,17 +272,23 @@ void SessionManager::setLastSelected(const QString &collectionName, int index,
 // to [0, totalItems-1] / -1). Do not apply this index to a widget directly.
 int SessionManager::getLastSelectedIndex(const QString &collectionName) const {
   QMutexLocker locker(&m_mutex);
-  if (lastSelectedByName.contains(collectionName)) {
-    return lastSelectedByName[collectionName].index;
+  const auto end = lastSelectedByName.constEnd();
+  const auto exact = lastSelectedByName.constFind(collectionName);
+  if (exact != end) {
+    return exact->index;
   }
-  // Try suffix match
+  // A legacy name can identify one saved collection path. A subfolder path
+  // can end in the same name and is only meaningful as an exact key.
   const QString suffix = "/" + collectionName;
-  for (auto it = lastSelectedByName.constBegin(); it != lastSelectedByName.constEnd(); ++it) {
-    if (it.key().endsWith(suffix)) {
-      return it.value().index;
+  auto match = end;
+  for (auto it = lastSelectedByName.constBegin(); it != end; ++it) {
+    if (!it.key().endsWith(suffix) || it.key().contains(QStringLiteral("|subfolder="))) {
+      continue;
     }
+    if (match != end) return -1;
+    match = it;
   }
-  return -1;
+  return match == end ? -1 : match->index;
 }
 
 void SessionManager::setGlobalItemCount(qint64 count) {

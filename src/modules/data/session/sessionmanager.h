@@ -40,6 +40,8 @@ public:
   // Session State
   void setLastSelected(const QString &collectionName, int index, const QString &title) override;
   [[nodiscard]] int getLastSelectedIndex(const QString &collectionName) const override;
+  // Use when several configured collections share a leaf name.
+  [[nodiscard]] int getExactLastSelectedIndex(const QString &collectionName) const;
   [[nodiscard]] qint64 getGlobalItemCount() const override { return globalItemCount; }
 
   // Collection Counts
