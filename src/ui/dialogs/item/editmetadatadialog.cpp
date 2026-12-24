@@ -128,6 +128,10 @@ void EditMetadataDialog::setItemTitle(const QString &title) {
 void EditMetadataDialog::setPayload(const EditMetadataPayload &payload) {
   m_notesEdit->setPlainText(payload.notes);
   m_tagsEdit->setText(payload.tags.join(QStringLiteral(", ")));
+  // Read the text back rather than keeping the joined string: the line edit
+  // may alter what it is given (it cuts off at maxLength()).
+  m_loadedTags = payload.tags;
+  m_loadedTagsText = m_tagsEdit->text();
   m_ratingWidget->setRating(payload.rating);
   m_ratingValueLabel->setText(formatRatingForLabel(payload.rating));
   m_sourceUrlEdit->setText(payload.sourceUrl);
@@ -141,13 +145,20 @@ void EditMetadataDialog::setPayload(const EditMetadataPayload &payload) {
 EditMetadataPayload EditMetadataDialog::payload() const {
   EditMetadataPayload out;
   out.notes = m_notesEdit->toPlainText();
-  // Split on commas, trim, drop empties. Dedup is left to the store's
-  // serializeTags() so the user's casing wins (first-seen).
-  const QStringList rawTags = m_tagsEdit->text().split(QLatin1Char(','), Qt::SkipEmptyParts);
-  for (const QString &tag : rawTags) {
-    const QString trimmed = tag.trimmed();
-    if (!trimmed.isEmpty()) {
-      out.tags.append(trimmed);
+  const QString tagsText = m_tagsEdit->text();
+  if (tagsText == m_loadedTagsText) {
+    // Untouched: hand back the loaded tags, since a stored tag may itself
+    // contain a comma that splitting would break it at (Kartend-8s7ch).
+    out.tags = m_loadedTags;
+  } else {
+    // Split on commas, trim, drop empties. Dedup is left to the store's
+    // serializeTags() so the user's casing wins (first-seen).
+    const QStringList rawTags = tagsText.split(QLatin1Char(','), Qt::SkipEmptyParts);
+    for (const QString &tag : rawTags) {
+      const QString trimmed = tag.trimmed();
+      if (!trimmed.isEmpty()) {
+        out.tags.append(trimmed);
+      }
     }
   }
   out.rating = m_ratingWidget->rating();

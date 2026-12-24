@@ -78,6 +78,13 @@ private slots:
   void defaultPayloadIsEmpty();
   void payloadRoundTripsThroughTheForm();
   void tagsAreSplitTrimmedAndEmptiesDropped();
+  void untouchedTagWithCommaSurvivesOtherEdits();
+  void editedTagLineIsSplitOnCommas();
+  void restoredTagLineReturnsLoadedTags();
+  void secondPayloadReplacesLoadedTags();
+  void clearedTagLineReturnsNoTags();
+  void untouchedTagAlteredByLineEditSurvives_data();
+  void untouchedTagAlteredByLineEditSurvives();
   void sourceUrlIsTrimmed();
   void clearButtonResetsRatingToUnset();
   void loadedZeroRatingCanBeCleared();
@@ -116,6 +123,98 @@ void TestEditMetadataDialog::tagsAreSplitTrimmedAndEmptiesDropped() {
   tags->setText(QStringLiteral("  live ,, jazz ,archive,  ,"));
   QCOMPARE(dlg.payload().tags, (QStringList{QStringLiteral("live"), QStringLiteral("jazz"),
                                             QStringLiteral("archive")}));
+}
+
+// Kartend-8s7ch: a stored tag may itself contain a comma (Bulk edit's Add tag,
+// Kart imports). Saving without touching the tag line must keep it whole.
+void TestEditMetadataDialog::untouchedTagWithCommaSurvivesOtherEdits() {
+  EditMetadataDialog dlg;
+  EditMetadataPayload p;
+  p.tags = {QStringLiteral("Rock, Pop"), QStringLiteral("live")};
+  dlg.setPayload(p);
+
+  auto *notes = dlg.findChild<QPlainTextEdit *>();
+  QVERIFY(notes);
+  notes->setPlainText(QStringLiteral("new note"));
+
+  const EditMetadataPayload out = dlg.payload();
+  QCOMPARE(out.notes, QStringLiteral("new note"));
+  QCOMPARE(out.tags, p.tags);
+}
+
+void TestEditMetadataDialog::editedTagLineIsSplitOnCommas() {
+  EditMetadataDialog dlg;
+  EditMetadataPayload p;
+  p.tags = {QStringLiteral("Rock, Pop"), QStringLiteral("live")};
+  dlg.setPayload(p);
+
+  QLineEdit *tags = tagsEdit(dlg);
+  QVERIFY(tags);
+  tags->setText(tags->text() + QStringLiteral(" ,, jazz "));
+  QCOMPARE(dlg.payload().tags, (QStringList{QStringLiteral("Rock"), QStringLiteral("Pop"),
+                                            QStringLiteral("live"), QStringLiteral("jazz")}));
+}
+
+void TestEditMetadataDialog::restoredTagLineReturnsLoadedTags() {
+  EditMetadataDialog dlg;
+  EditMetadataPayload p;
+  p.tags = {QStringLiteral("Rock, Pop"), QStringLiteral("live")};
+  dlg.setPayload(p);
+
+  QLineEdit *tags = tagsEdit(dlg);
+  QVERIFY(tags);
+  const QString loadedText = tags->text();
+  tags->setText(QStringLiteral("jazz"));
+  QCOMPARE(dlg.payload().tags, QStringList{QStringLiteral("jazz")});
+  tags->setText(loadedText);
+  QCOMPARE(dlg.payload().tags, p.tags);
+}
+
+void TestEditMetadataDialog::secondPayloadReplacesLoadedTags() {
+  EditMetadataDialog dlg;
+  EditMetadataPayload first;
+  first.tags = {QStringLiteral("Rock, Pop"), QStringLiteral("live")};
+  dlg.setPayload(first);
+
+  EditMetadataPayload second;
+  second.tags = {QStringLiteral("Drum, Bass"), QStringLiteral("archive")};
+  dlg.setPayload(second);
+  QCOMPARE(dlg.payload().tags, second.tags);
+
+  dlg.setPayload(EditMetadataPayload{});
+  QCOMPARE(dlg.payload().tags, QStringList{});
+}
+
+void TestEditMetadataDialog::clearedTagLineReturnsNoTags() {
+  EditMetadataDialog dlg;
+  EditMetadataPayload p;
+  p.tags = {QStringLiteral("Rock, Pop"), QStringLiteral("live")};
+  dlg.setPayload(p);
+
+  QLineEdit *tags = tagsEdit(dlg);
+  QVERIFY(tags);
+  tags->clear();
+  QCOMPARE(dlg.payload().tags, QStringList{});
+}
+
+void TestEditMetadataDialog::untouchedTagAlteredByLineEditSurvives_data() {
+  QTest::addColumn<QStringList>("loaded");
+  QTest::newRow("line break in a tag")
+      << QStringList{QStringLiteral("Rock,\nPop"), QStringLiteral("live")};
+  // QLineEdit cuts its text off at maxLength(), 32767 by default.
+  QTest::newRow("longer than the line edit")
+      << QStringList{QString(40000, QLatin1Char('x')), QStringLiteral("live")};
+}
+
+// The line edit may not hold the joined tags verbatim, so "untouched" has to be
+// judged by the text it reported after loading.
+void TestEditMetadataDialog::untouchedTagAlteredByLineEditSurvives() {
+  QFETCH(QStringList, loaded);
+  EditMetadataDialog dlg;
+  EditMetadataPayload p;
+  p.tags = loaded;
+  dlg.setPayload(p);
+  QCOMPARE(dlg.payload().tags, loaded);
 }
 
 void TestEditMetadataDialog::sourceUrlIsTrimmed() {
