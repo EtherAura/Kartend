@@ -70,6 +70,12 @@ void DetailPageManager::onItemDetailLoaded(const ItemDetailData &data, int reque
   if (requestToken != m_detailLoadToken || !m_overlay || !data.valid) {
     return;
   }
+  // Kartend-b2ty6: drop a result for a page the user already closed. The close
+  // button and a click outside the card hide the overlay directly, so they never
+  // reach hideOverlay() below and the token still matches.
+  if (!m_overlay->isActive()) {
+    return;
+  }
 
   IDetailPageOverlay::Payload payload;
   payload.filePath = m_pendingFilePath;
