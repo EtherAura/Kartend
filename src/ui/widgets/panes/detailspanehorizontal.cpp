@@ -238,8 +238,8 @@ void DetailsPane::updateHorizontalView() {
   // tab-driven visibility — each tab now owns a distinct payload.
   // Item: video preview, name, gallery (no path / size / modified rows).
   // File: name + path + size / modified / type rows (no preview / gallery).
-  // Collection: collection name only (summary text rows belong to the
-  //   vertical view's m_detailsContainer; the horizontal strip stays terse).
+  // Collection: collection name + its gallery (summary text rows belong to
+  //   the vertical view's m_detailsContainer; the horizontal strip stays terse).
   const bool isItemTab = (m_activeTab == DetailsPaneTab::Item);
   const bool isFileTab = (m_activeTab == DetailsPaneTab::File);
 
@@ -296,9 +296,10 @@ void DetailsPane::updateHorizontalView() {
         m_videoPlayback.videoPreview && !m_videoPlayback.pendingVideoPath.isEmpty();
     m_hPreviewArea->setVisible(isItemTab && hasVideo);
   }
-  // Gallery thumbs are item-only too. Hide the host on other tabs;
-  // rebuildHorizontalGallery handles the populated case.
-  if (isItemTab) {
+  // Gallery thumbs mirror the vertical strip on the Item and Collection tabs.
+  // Hide the host on the File tab; rebuildHorizontalGallery handles the
+  // populated case.
+  if (!isFileTab) {
     rebuildHorizontalGallery();
   } else if (m_hGalleryHost) {
     m_hGalleryHost->hide();
