@@ -6,6 +6,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileDialog>
+#include <QHash>
 #include <QInputDialog>
 #include <QKeyEvent>
 #include <QMessageBox>
@@ -854,18 +855,25 @@ void MainWindow::setupArtworkManager() {
 }
 
 void MainWindow::setupLastSelectedIndices() {
-  if (!m_appManager->getSessionManager()) return;
+  const auto *session = m_appManager->getSessionManager();
+  if (!session) return;
 
-  for (int i = 0; i < m_collections.size(); ++i) {
-    int sel = m_appManager->getSessionManager()->getLastSelectedIndex(m_collections[i].name);
-    if (sel < 0) {
-      QString hierarchical = CollectionUtils::hierarchicalNameFor(m_collections[i], m_collections);
-      if (!hierarchical.isEmpty() && hierarchical != m_collections[i].name) {
-        int hSel = m_appManager->getSessionManager()->getLastSelectedIndex(hierarchical);
-        if (hSel >= 0) {
-          sel = hSel;
-        }
-      }
+  const auto &collections = m_collections;
+  QHash<QString, int> leafCounts;
+  for (const auto &collection : collections) {
+    ++leafCounts[collection.name];
+  }
+
+  for (int i = 0; i < collections.size(); ++i) {
+    const auto &collection = collections[i];
+    const QString fullName = CollectionUtils::hierarchicalNameFor(collection, collections);
+    // Even a root's full name can match a child's path by suffix. Only a
+    // unique leaf can safely use suffix matching or a legacy bare key.
+    const bool uniqueLeaf = leafCounts.value(collection.name) == 1;
+    int sel = uniqueLeaf ? session->getLastSelectedIndex(fullName)
+                         : session->getExactLastSelectedIndex(fullName);
+    if (sel < 0 && uniqueLeaf && fullName != collection.name) {
+      sel = session->getLastSelectedIndex(collection.name);
     }
     if (sel >= 0) {
       m_appManager->getSettingsManager()->setLastSelectedItem(i, sel);

@@ -18,7 +18,7 @@
 #include "launcherimportservice.h"
 #include "loadingoverlay.h"
 #include "mainwindow.h"
-// Tests that wait for database replies use the real on-disk SQLite fixture.
+// Tests that load persisted settings or wait for database replies use the real fixture.
 #include "mainwindowfixture.h"
 // Kartend-xrj9r: the rest of this suite asserts only on in-memory coordinator
 // state (never on persisted rows/INI), so it runs against the mocked fixture —
@@ -54,6 +54,7 @@
 #include <QSignalSpy>
 #include <QSqlError>
 #include <QSqlQuery>
+#include <QStandardPaths>
 #include <QStatusBar>
 #include <QString>
 #include <QStringList>
@@ -1318,6 +1319,69 @@ void TestNavigationManager::testStartupLoadSchedulesSavedSelectionRestore() {
   // The fast path really ran (the mock DB never answers the count query).
   QCOMPARE(appMgr->getScrollManager()->getTotalItems(), kItemCount);
   QCOMPARE(nav->startupSelectionRestoreIndexForTesting(), kSavedIndex);
+}
+
+void TestNavigationManager::startupSelectionByHierarchy_data() {
+  QTest::addColumn<int>("root");
+  QTest::addColumn<int>("firstChild");
+  QTest::addColumn<int>("secondChild");
+  QTest::newRow("all-saved") << 2 << 4 << 7;
+  QTest::newRow("root-only") << 2 << -1 << -1;
+  QTest::newRow("one-child-only") << -1 << 4 << -1;
+}
+
+void TestNavigationManager::startupSelectionByHierarchy() {
+  QFETCH(int, root);
+  QFETCH(int, firstChild);
+  QFETCH(int, secondChild);
+
+  QTemporaryDir media;
+  QVERIFY(media.isValid());
+  QList<CollectionConfig> collections{
+      makeCollectionStub("Games"),    makeCollectionStub("A"),
+      makeCollectionStub("Games", 1), makeCollectionStub("Longer"),
+      makeCollectionStub("Games", 3), makeCollectionStub("Legacy", 1)};
+  // Distinct media directories give the three Games collections distinct database IDs.
+  for (auto &collection : collections) {
+    collection.mediaDirectory =
+        media.filePath(CollectionUtils::hierarchicalNameFor(collection, collections));
+    QVERIFY(QDir().mkpath(collection.mediaDirectory));
+  }
+
+  KartendTest::MainWindowFixture fixture([&] {
+    const QString cache = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation);
+    QVERIFY(QStandardPaths::isTestModeEnabled());
+    QVERIFY(cache.contains(QStringLiteral("qttest")));
+    QVERIFY(KartendTest::MainWindowFixture::sandboxConfigPath().contains(QStringLiteral("qttest")));
+    ApplicationContext ctx;
+    SettingsManager settings(&ctx);
+    QVERIFY(!settings.saveCollections(collections).isError());
+
+    SessionManager session;
+    session.setLastSelected("A", 1, "Legacy");
+    session.setLastSelected("Longer", 0, "Games");
+    if (root >= 0) session.setLastSelected("Games", root, "Root");
+    if (firstChild >= 0) session.setLastSelected("A/Games", firstChild, "First");
+    if (secondChild >= 0) session.setLastSelected("Longer/Games", secondChild, "Second");
+    session.setLastSelected("Legacy", 3, "Old bare key");
+    session.saveToDisk();
+    QVERIFY(QFileInfo(cache + QStringLiteral("/kartend/metadata/session.json")).isFile());
+  });
+
+  const auto &loaded = fixture.window()->m_collections;
+  const auto *settings = fixture.window()->getApplicationManager()->getSettingsManager();
+  QHash<QString, int> selected;
+  for (int i = 0; i < loaded.size(); ++i) {
+    selected[CollectionUtils::hierarchicalNameFor(loaded[i], loaded)] =
+        settings->getLastSelectedItem(i);
+  }
+  QCOMPARE(selected.size(), collections.size());
+  QCOMPARE(selected.value("A"), 1);
+  QCOMPARE(selected.value("Longer", -1), 0);
+  QCOMPARE(selected.value("Games"), root);
+  QCOMPARE(selected.value("A/Games"), firstChild);
+  QCOMPARE(selected.value("Longer/Games"), secondChild);
+  QCOMPARE(selected.value("A/Legacy"), 3);
 }
 
 // Kartend-rxaru follow-up: the handoff test above stops at the value given to

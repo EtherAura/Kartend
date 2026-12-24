@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   items. If Kartend can't read the entire list, the list stays unchanged.
 - In **Usage Statistics**, sorting by **Last played** now orders items by
   date and time, oldest or newest first.
+- Collections with the same name under different parents now each remember
+  their own selected item.
 - Adding or removing a favorite now keeps your newly created library open
   instead of switching to Favorites.
 - If **Launch Extension** contains only spaces or tabs, Kartend now passes
