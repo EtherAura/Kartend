@@ -6,6 +6,7 @@
 #include "pathutils.h"
 #include "uiconstants/launch.h"
 
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
@@ -194,11 +195,8 @@ auto LaunchManager::extractArchiveToTemp(const QString &archivePath, const QStri
   // private to us. A hijacked base falls back to an unguessable per-run
   // QTemporaryDir — we still launch, and never serve another user's content.
   //
-  // The cache-hit branch below is now a narrow one: Kartend-2ygme reclaims each
-  // launch's extraction when its child exits, so a hit only occurs where a
-  // previous reclaim did not complete. It is retained because that window is
-  // exactly when serving the wrong archive's content (Kartend-nrykk) would be
-  // possible, and the marker is what rules it out.
+  // A playlist can repeat an archive, and retained extractions can outlive
+  // a launch. In both cases the source marker below guards cache hits.
   constexpr QFileDevice::Permissions kOwnerOnly =
       QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner;
 
@@ -277,13 +275,10 @@ auto LaunchManager::extractArchiveToTemp(const QString &archivePath, const QStri
     }
   }
 
-  // Per-archive extraction dir, keyed on completeBaseName(). Two distinct
-  // archives that share a base name (RomsA/game.zip vs RomsB/game.zip, or
-  // game.zip vs game.7z) map to the SAME dir, so a naive cache hit would launch
-  // the wrong extracted media (Kartend-nrykk). Guard the hit with a source
-  // marker: only reuse the cache when it records THIS exact archive (absolute
-  // path + size + mtime); otherwise treat it as a collision/stale and
-  // re-extract. Also catches in-place replacement of the same path.
+  // Within one extraction base, archives that share a completeBaseName()
+  // (RomsA/game.zip vs RomsB/game.zip, or game.zip vs game.7z) map to the
+  // same directory. Check the absolute path, size and mtime in the source
+  // marker to catch both collisions and in-place replacements (Kartend-nrykk).
   QFileInfo archiveInfo(archivePath);
   QString archiveBaseName = archiveInfo.completeBaseName();
   QString uniqueDir = extractDir + "/" + archiveBaseName;
@@ -787,7 +782,7 @@ auto LaunchManager::resolvePlaylistForLaunch(const QString &playlistPath,
   const QString base = resolveExtractionBase(extractionBaseDir);
   const QString releaseName = QFileInfo(playlistPath).completeBaseName();
   const QString releaseDir = base + QStringLiteral("/kartend_playlists/") + releaseName;
-  const QString memberBase = releaseDir + QStringLiteral("/discs");
+  const QString discsDir = releaseDir + QStringLiteral("/discs");
 
   QStringList resolved;
   resolved.reserve(entries.size());
@@ -802,9 +797,19 @@ auto LaunchManager::resolvePlaylistForLaunch(const QString &playlistPath,
       resolved.append(entry);
       continue;
     }
-    // Each member goes through the normal extraction path, so it inherits the
-    // per-archive cache, the safety scan and the free-space bound. Re-launching
-    // a collapsed release therefore does not re-extract every disc.
+    // readPlaylistEntries supplies cleaned absolute paths. Give each one a
+    // stable base so two game.zip files cannot evict each other, while repeat
+    // entries and later launches still use the extractor's source marker.
+    const QByteArray digest = QCryptographicHash::hash(entry.toUtf8(), QCryptographicHash::Sha256);
+    const QString memberBase =
+        discsDir + QLatin1Char('/') + QString::fromLatin1(digest.toHex().left(16));
+    // A link in either directory could redirect the private cache outside the release.
+    if (QFileInfo(discsDir).isSymLink() || QFileInfo(memberBase).isSymLink()) {
+      return ErrorContext::error(ErrorCode::InvalidFilePath,
+                                 "Playlist member directory is a symbolic link",
+                                 "LaunchManager::resolvePlaylistForLaunch")
+          .withDetails(memberBase);
+    }
     auto extracted = extractArchiveToTemp(entry, memberExtension, cancelRequested, -1, memberBase);
     if (extracted.isError()) {
       return extracted.error();

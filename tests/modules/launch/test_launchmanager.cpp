@@ -193,6 +193,10 @@ private slots:
   // Kartend-ab8ri: multi-disc playlists listing archived members.
   void testPlaylist_needsExtractionOnlyForArchivedMembers();
   void testPlaylist_resolvesArchivedMembersToExtractedDiscs();
+  void testPlaylist_sameNamedArchives_data();
+  void testPlaylist_sameNamedArchives();
+  void testPlaylist_blockedMemberDirectory_data();
+  void testPlaylist_blockedMemberDirectory();
   void testPlaylist_plainMembersPassThroughUnchanged();
   void testPlaylist_resolvedPlaylistGetsItsOwnDirectory();
 
@@ -2834,6 +2838,132 @@ bool writeTextFile(const QString &path, const QByteArray &body) {
 }
 
 } // namespace
+
+void TestLaunchManager::testPlaylist_sameNamedArchives_data() {
+  QTest::addColumn<QString>("secondDisc");
+  QTest::addColumn<bool>("repeatFirst");
+  QTest::newRow("same-inner-name") << QStringLiteral("disc.iso") << false;
+  QTest::newRow("different-inner-names") << QStringLiteral("second disc.iso") << false;
+  QTest::newRow("repeated-archive") << QStringLiteral("disc.iso") << true;
+}
+
+void TestLaunchManager::testPlaylist_sameNamedArchives() {
+#if defined(__SANITIZE_THREAD__) || (defined(__has_feature) && __has_feature(thread_sanitizer))
+  QSKIP("This real-extractor test forks external tools synchronously on the test thread.");
+#endif
+  if (!extractorAvailable()) {
+    KARTEND_ARCHIVE_TOOL_SKIP("No archive extractor (7z/unzip/bsdtar) on PATH");
+  }
+  QFETCH(QString, secondDisc);
+  QFETCH(bool, repeatFirst);
+  QTemporaryDir root;
+  QVERIFY(root.isValid());
+
+  const QList<QByteArray> contents{QByteArrayLiteral("AAA"), QByteArrayLiteral("BBB")};
+  const QString first =
+      makeZipFixture(QStringLiteral("game"), {{QStringLiteral("disc.iso"), contents.at(0)}});
+  const QString second = makeZipFixture(QStringLiteral("game"), {{secondDisc, contents.at(1)}});
+  if (first.isEmpty() || second.isEmpty()) {
+    KARTEND_ARCHIVE_TOOL_SKIP("No archive-creation tool (zip/bsdtar/7z) on PATH");
+  }
+  QVERIFY(first != second);
+  QStringList members{first, second};
+  if (repeatFirst) {
+    members.append(QDir(root.path()).relativeFilePath(first));
+  }
+  const QString playlist = root.filePath(QStringLiteral("Release.m3u"));
+  QVERIFY(writeTextFile(playlist, members.join(QLatin1Char('\n')).toUtf8() + '\n'));
+
+  QStringList firstPaths;
+  for (int pass = 0; pass < 2; ++pass) {
+    const auto result =
+        LaunchManager::resolvePlaylistForLaunch(playlist, QString(), nullptr, root.path());
+    QVERIFY2(result.isOk(), qPrintable(result.isError() ? result.error().message : QString()));
+    const QString release = LaunchManager::ownedExtractionDir(result.value(), root.path());
+    QVERIFY(!release.isEmpty());
+    const auto entries = LaunchManager::readPlaylistEntries(result.value());
+    QVERIFY(entries.isOk());
+    const QStringList &paths = entries.value();
+    QCOMPARE(paths.size(), members.size());
+    QVERIFY2(paths.at(0) != paths.at(1), "both entries point to the same disc");
+    if (repeatFirst) {
+      QCOMPARE(paths.at(2), paths.at(0));
+    }
+    if (pass == 0) {
+      firstPaths = paths;
+    } else {
+      QCOMPARE(paths, firstPaths);
+    }
+
+    for (int i = 0; i < contents.size(); ++i) {
+      const QFileInfo info(paths.at(i));
+      QVERIFY2(info.isFile(), qPrintable(paths.at(i)));
+      QVERIFY(info.canonicalFilePath().startsWith(release + QStringLiteral("/discs/")));
+      QFile disc(paths.at(i));
+      QVERIFY(disc.open(QIODevice::ReadOnly));
+      QCOMPARE(disc.readAll(), contents.at(i));
+
+      // A fresh extraction would wipe this extra file even if the disc path stayed the same.
+      QFile sentinel(paths.at(i) + QStringLiteral(".keep"));
+      if (pass == 0) {
+        QVERIFY(sentinel.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+      } else {
+        QVERIFY(sentinel.exists());
+      }
+    }
+    QVERIFY(QFileInfo(paths.at(0)).canonicalPath() != QFileInfo(paths.at(1)).canonicalPath());
+  }
+}
+
+void TestLaunchManager::testPlaylist_blockedMemberDirectory_data() {
+  QTest::addColumn<bool>("symlink");
+  QTest::addColumn<bool>("replaceParent");
+  QTest::newRow("file") << false << false;
+#ifdef Q_OS_UNIX
+  QTest::newRow("symlink") << true << false;
+  QTest::newRow("discs-symlink") << true << true;
+#endif
+}
+
+void TestLaunchManager::testPlaylist_blockedMemberDirectory() {
+#if defined(__SANITIZE_THREAD__) || (defined(__has_feature) && __has_feature(thread_sanitizer))
+  QSKIP("This real-extractor test forks external tools synchronously on the test thread.");
+#endif
+  if (!extractorAvailable()) {
+    KARTEND_ARCHIVE_TOOL_SKIP("No archive extractor (7z/unzip/bsdtar) on PATH");
+  }
+  QFETCH(bool, symlink);
+  QFETCH(bool, replaceParent);
+  QTemporaryDir root;
+  QTemporaryDir outside;
+  QVERIFY(root.isValid() && outside.isValid());
+  const QString zip = makeZipFixture(QStringLiteral("game"),
+                                     {{QStringLiteral("disc.iso"), QByteArrayLiteral("ISO")}});
+  if (zip.isEmpty()) {
+    KARTEND_ARCHIVE_TOOL_SKIP("No archive-creation tool (zip/bsdtar/7z) on PATH");
+  }
+  const QString playlist = root.filePath(QStringLiteral("Release.m3u"));
+  QVERIFY(writeTextFile(playlist, zip.toUtf8() + '\n'));
+  const auto resolve = [&]() {
+    return LaunchManager::resolvePlaylistForLaunch(playlist, QString(), nullptr, root.path());
+  };
+  const auto first = resolve();
+  QVERIFY(first.isOk());
+
+  // Discover the member's directory without depending on the choice of path hash.
+  const QDir discs(QFileInfo(first.value()).dir().filePath(QStringLiteral("discs")));
+  const QStringList members = discs.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+  QCOMPARE(members.size(), 1);
+  const QString blocked = replaceParent ? discs.path() : discs.filePath(members.first());
+  QVERIFY(QDir(blocked).removeRecursively());
+  if (symlink) {
+    QVERIFY(QFile::link(outside.path(), blocked));
+  } else {
+    QVERIFY(writeTextFile(blocked, "occupied"));
+  }
+  QVERIFY(resolve().isError());
+  QVERIFY(QDir(outside.path()).isEmpty(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot));
+}
 
 void TestLaunchManager::testOwnedExtractionDir_mapsOnlyWhatTheExtractionCreated() {
   // Kartend-dmg5y: every reclaim path removeRecursively()s this answer, so it
