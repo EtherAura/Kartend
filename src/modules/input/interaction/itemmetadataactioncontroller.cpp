@@ -11,6 +11,7 @@
 #include "itemmetadataactioncontroller.h"
 
 #include <algorithm>
+#include <utility>
 
 #include "applicationcontext.h"
 #include "collection/collectionconfig.h"
@@ -103,11 +104,44 @@ void ItemMetadataActionController::editItemMetadata(const QString &filePath,
     return;
   }
 
-  metadata.notes = edited->notes;
-  metadata.tags = ItemMetadataStore::serializeTags(edited->tags);
-  metadata.rating = edited->rating;
-  metadata.sourceUrl = edited->sourceUrl;
-  metadata.customFields = ItemMetadataStore::serializeCustomFields(edited->customFields);
+  // A scrape keeps running behind the modal dialog and may have stored this row
+  // since it was loaded, so the edits go onto a fresh copy (Kartend-8h5xi). Its
+  // worker writes through its own connection, past the metadata cache: drop the
+  // cached entry first. Key on metadata.path, not filePath — the details pane
+  // passes a reference to its current-item path, which can change meanwhile.
+  databaseMgr()->invalidateMetadataCacheItem(uuid, metadata.path);
+  ItemMetadataStore::ItemMetadata current = databaseMgr()->loadItemMetadata(uuid, metadata.path);
+  current.collectionUuid = uuid;
+  current.path = metadata.path;
+  // A failed read comes back as an empty row. Saving onto that would wipe the
+  // item, so keep the copy from before the dialog in that case.
+  ItemMetadataStore::ItemMetadata noRow;
+  noRow.collectionUuid = uuid;
+  noRow.path = metadata.path;
+  if (current != noRow) {
+    metadata = std::move(current);
+  }
+
+  // Apply only what the user changed; a scrape also writes tags and custom
+  // fields. Those two compare in their stored form, so an entry that is never
+  // stored (a blank custom-field row, a repeated tag) does not count as an edit.
+  if (edited->notes != initial.notes) {
+    metadata.notes = edited->notes;
+  }
+  const QString editedTags = ItemMetadataStore::serializeTags(edited->tags);
+  if (editedTags != ItemMetadataStore::serializeTags(initial.tags)) {
+    metadata.tags = editedTags;
+  }
+  if (edited->rating != initial.rating) {
+    metadata.rating = edited->rating;
+  }
+  if (edited->sourceUrl != initial.sourceUrl) {
+    metadata.sourceUrl = edited->sourceUrl;
+  }
+  const QString editedFields = ItemMetadataStore::serializeCustomFields(edited->customFields);
+  if (editedFields != ItemMetadataStore::serializeCustomFields(initial.customFields)) {
+    metadata.customFields = editedFields;
+  }
   // Mark the row as user-edited so future scraper integrations can decide
   // whether to overwrite. Existing rows from a scraper keep their source
   // until the user touches them via this dialog.
