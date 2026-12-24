@@ -118,6 +118,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Saving a collection's settings no longer clears the **System** chosen for its sidebar
   icon when the selected icon set has no icon for that system. The system also stays
   chosen while you switch between icon sets.
+- With runtime detection on, Kartend now counts play time for items launched
+  from an archive or a multi-disc playlist with archived discs.
 
 ## [0.0.30] - 2026-12-18
 

@@ -55,16 +55,24 @@ QByteArray noopLauncherScript() {
 }
 // `ping -n 3 127.0.0.1` blocks ~2s (three pings, ~1s apart) — the batch
 // stand-in for `sleep 2`, leaving the tracked-launch timing headroom.
-QByteArray sleepingLauncherScript() {
-  return QByteArrayLiteral("@echo off\r\nping -n 3 127.0.0.1 > nul\r\nexit /b 0\r\n");
+QByteArray sleepingLauncherScript(bool recordArgument = false) {
+  QByteArray script = QByteArrayLiteral("@echo off\r\n");
+  if (recordArgument) {
+    script += QByteArrayLiteral(">argument.txt <nul set /p \"=%~1\"\r\n");
+  }
+  return script + QByteArrayLiteral("ping -n 3 127.0.0.1 > nul\r\nexit /b 0\r\n");
 }
 #else
 constexpr const char *kLauncherFileName = "noop-player.sh";
 QByteArray noopLauncherScript() {
   return QByteArrayLiteral("#!/bin/sh\nexit 0\n");
 }
-QByteArray sleepingLauncherScript() {
-  return QByteArrayLiteral("#!/bin/sh\nsleep 2\nexit 0\n");
+QByteArray sleepingLauncherScript(bool recordArgument = false) {
+  QByteArray script = QByteArrayLiteral("#!/bin/sh\n");
+  if (recordArgument) {
+    script += QByteArrayLiteral("printf '%s' \"$1\" >argument.txt\n");
+  }
+  return script + QByteArrayLiteral("sleep 2\nexit 0\n");
 }
 #endif
 
@@ -85,12 +93,13 @@ bool writeFile(const QString &path, const QByteArray &bytes, bool executable) {
   return true;
 }
 
-LaunchScenario makeScenario(const QByteArray &launcherScript) {
+LaunchScenario makeScenario(const QByteArray &launcherScript,
+                            const QString &itemName = QStringLiteral("nature-documentary.mp4")) {
   LaunchScenario s;
   if (!s.mediaDir.isValid() || !s.launcherDir.isValid()) {
     return s;
   }
-  s.itemPath = QDir(s.mediaDir.path()).filePath(QStringLiteral("nature-documentary.mp4"));
+  s.itemPath = s.mediaDir.filePath(itemName);
   s.launcherPath = QDir(s.launcherDir.path()).filePath(QString::fromLatin1(kLauncherFileName));
   s.valid = writeFile(s.itemPath, QByteArrayLiteral("fake video bytes"), /*executable=*/false) &&
             writeFile(s.launcherPath, launcherScript, /*executable=*/true);
@@ -819,6 +828,98 @@ void TestLaunchFlow::testTrackedLaunchRecordsPlaySession() {
   // The script sleeps ~1s; wait for the child to exit and the queued
   // play-session write to land.
   QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 15000);
+  QTRY_VERIFY_WITH_TIMEOUT(db->loadItemUsageStats(uuid, scannedPath).totalPlaySeconds >= 1,
+                           WORKER_WRITE_SETTLE_TIMEOUT_MS);
+}
+
+void TestLaunchFlow::testTrackedExtractedLaunchRecordsPlaySession_data() {
+  QTest::addColumn<bool>("playlist");
+  QTest::newRow("archive") << false;
+  QTest::newRow("archived-multi-disc-playlist") << true;
+}
+
+void TestLaunchFlow::testTrackedExtractedLaunchRecordsPlaySession() {
+  QFETCH(bool, playlist);
+  LaunchScenario scenario =
+      makeScenario(sleepingLauncherScript(/*recordArgument=*/true), QStringLiteral("Disc 1.zip"));
+  QVERIFY(scenario.valid);
+  CollectionConfig cfg = makeCollection(scenario);
+
+  // Keep the extraction root separate from both the library and the launcher's working directory.
+  QTemporaryDir extracted;
+  QVERIFY(extracted.isValid());
+  QString originalPath = scenario.itemPath;
+  QString launchPath = extracted.filePath(QStringLiteral("Disc 1.iso"));
+  QVERIFY(writeFile(launchPath, QByteArrayLiteral("ISO"), false));
+  if (playlist) {
+    originalPath = scenario.mediaDir.filePath(QStringLiteral("Game.m3u"));
+    QVERIFY(writeFile(scenario.mediaDir.filePath(QStringLiteral("Disc 2.zip")),
+                      QByteArrayLiteral("ZIP"), false));
+    QVERIFY(writeFile(originalPath, QByteArrayLiteral("Disc 1.zip\nDisc 2.zip\n"), false));
+    QVERIFY(LaunchManager::playlistNeedsExtraction(originalPath));
+
+    launchPath = extracted.filePath(QStringLiteral("Rewritten Game.m3u"));
+    QVERIFY(writeFile(extracted.filePath(QStringLiteral("Disc 2.iso")), QByteArrayLiteral("ISO"),
+                      false));
+    QVERIFY(writeFile(launchPath, QByteArrayLiteral("Disc 1.iso\nDisc 2.iso\n"), false));
+  } else {
+    cfg.archive.extractArchives = true;
+    cfg.archive.extractedExtension = QStringLiteral(".iso");
+  }
+  // Scan only the playlist in the multi-disc case, so its members cannot be selected instead.
+  cfg.extensions = QStringList{QFileInfo(originalPath).suffix()};
+  const QString uuid = collectionUuidFor(cfg);
+  KartendTest::MainWindowFixture fixture([&cfg]() { seedCollectionIntoSandbox(cfg); });
+  MainWindow *win = fixture.window();
+  QCOMPARE(win->m_collections.size(), 1);
+  const QString scannedPath = scanAndResolveItemPath(win, uuid);
+  QCOMPARE(QFileInfo(scannedPath), QFileInfo(originalPath));
+
+  IDatabaseManager *db = win->getApplicationManager()->getDatabaseManager();
+  LaunchManager *lm = win->getApplicationManager()->getInteractionManager()->launchManager();
+  QVERIFY(lm);
+  win->m_generalSettings.runtimeDetection.runtimeDetectionEnabled = true;
+  win->m_generalSettings.history.historyEnabled = true;
+  win->m_generalSettings.history.historyMaxEntries = 50;
+  win->m_generalSettings.launchers.extractionDirectory = extracted.path();
+  lm->setArchiveExtractorForTesting(
+      [launchPath](const QString &, const QString &,
+                   const std::atomic_bool *) -> ErrorUtils::Result<QString> { return launchPath; });
+
+#if defined(__SANITIZE_THREAD__) || (defined(__has_feature) && __has_feature(thread_sanitizer))
+  QStringList launcherArgs;
+  lm->setLauncherSpawnerForTesting(
+      [&launcherArgs, spawn = KartendTest::fakeLauncherSpawner(/*runtimeMs=*/2000)](
+          QProcess *child, const QString &program, const QStringList &args) {
+        launcherArgs = args;
+        spawn(child, program, args);
+      });
+#endif
+
+  QSignalSpy started(lm, &LaunchManager::runtimeStarted);
+  QSignalSpy finished(lm, &LaunchManager::runtimeFinished);
+  lm->launchItem(scannedPath, /*collectionIndex=*/0);
+  QTRY_COMPARE_WITH_TIMEOUT(started.count(), 1, 10000);
+  QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 15000);
+  QCOMPARE(started.first().at(0).toString(), launchPath);
+  QCOMPARE(started.first().at(1).toString(), QFileInfo(launchPath).completeBaseName());
+  QCOMPARE(finished.first().at(0).toString(), launchPath);
+#if defined(__SANITIZE_THREAD__) || (defined(__has_feature) && __has_feature(thread_sanitizer))
+  QCOMPARE(launcherArgs, QStringList{launchPath});
+#else
+  QFile argument(scenario.launcherDir.filePath(QStringLiteral("argument.txt")));
+  QVERIFY(argument.open(QIODevice::ReadOnly));
+  QCOMPARE(argument.readAll(), launchPath.toUtf8());
+#endif
+
+  QVERIFY(QFileInfo::exists(scannedPath));
+  QTRY_COMPARE_WITH_TIMEOUT(db->loadItemUsageStats(uuid, scannedPath).playCount, qint64(1),
+                            WORKER_WRITE_SETTLE_TIMEOUT_MS);
+  QTRY_COMPARE_WITH_TIMEOUT(db->historyEntryCount(), qint64(1), WORKER_WRITE_SETTLE_TIMEOUT_MS);
+  const auto history = db->loadRecentHistory(10);
+  QCOMPARE(history.size(), 1);
+  QCOMPARE(history.first().path, scannedPath);
+  QCOMPARE(history.first().collectionUuid, uuid);
   QTRY_VERIFY_WITH_TIMEOUT(db->loadItemUsageStats(uuid, scannedPath).totalPlaySeconds >= 1,
                            WORKER_WRITE_SETTLE_TIMEOUT_MS);
 }

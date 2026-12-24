@@ -396,7 +396,7 @@ bool LaunchManager::launchTracked(const QString &launcherPath, const LaunchComma
   // lambda so the UI always sees a balanced started/finished pair.
   const int retentionHours =
       m_generalSettings ? m_generalSettings->launchers.extractionRetentionHours : 0;
-  auto cleanup = [this, child, filePath, extractedDir, retentionHours]() {
+  auto cleanup = [this, child, filePath, originalFilePath, extractedDir, retentionHours]() {
     if (m_trackedChild != child) {
       return; // Already cleaned up.
     }
@@ -425,7 +425,8 @@ bool LaunchManager::launchTracked(const QString &launcherPath, const LaunchComma
         m_onPlaySessionEnded) {
       const qint64 elapsed = m_trackedStartTime.secsTo(QDateTime::currentDateTimeUtc());
       if (elapsed > 0) {
-        m_onPlaySessionEnded(m_trackedCollectionUuid, filePath, elapsed);
+        // Match the library key used by recordSuccessfulLaunch even after extraction.
+        m_onPlaySessionEnded(m_trackedCollectionUuid, originalFilePath, elapsed);
       }
     }
     m_trackedChild.clear();
