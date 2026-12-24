@@ -43,6 +43,8 @@ namespace LaunchCommandBuilder {
 /// count as placing the media argument.
 /// `collectionName` is used solely for diagnostics and `%collection%`
 /// substitution.
+/// An imported Bottles shortcut is refused while several bottles share the
+/// name it launches with; only such shortcuts read the bottles' config files.
 [[nodiscard]] ErrorUtils::Result<LaunchCommand> buildLaunchCommand(const LauncherConfig &launcher,
                                                                    const QString &collectionName,
                                                                    const QString &filePath);
