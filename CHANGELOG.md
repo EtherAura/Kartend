@@ -161,6 +161,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - If the selection changes while the **Artwork links** window is open, for example
   because the Scraper finishes, your links are now saved to the item you opened the
   window for instead of the newly selected one.
+- An item's detail page now shows **Open Manual** for a manual the Scraper saved.
+  Before, only the details pane found it.
 
 ## [0.0.30] - 2026-12-18
 
