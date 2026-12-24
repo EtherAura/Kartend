@@ -166,6 +166,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   window for instead of the newly selected one.
 - An item's detail page now shows **Open Manual** for a manual the Scraper saved.
   Before, only the details pane found it.
+- Saving the **Artwork links** window no longer hides the item's video and its shared
+  publisher or theme artwork in the details pane until you select the item again.
 
 ## [0.0.30] - 2026-12-18
 

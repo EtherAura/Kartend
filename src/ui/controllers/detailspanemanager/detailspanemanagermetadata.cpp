@@ -646,42 +646,19 @@ void DetailsPaneManager::openArtworkLinksDialog() {
     db->removeItemArtwork(itemUuid, itemFilePath, it.key());
   }
 
-  // Refresh the gallery inline using the cached owner context — we don't
-  // hold a pointer to the selected ItemWidget here, so we can't re-run
-  // updateSidebarMetadata. The logic mirrors that method's gallery build.
+  // Rebuild the pane the way a selection does, so the gallery keeps the tiles
+  // that have no artwork link: the video and the shared group/company artwork.
+  // refreshSidebarMetadataImmediate() needs no ItemWidget for that.
   //
-  // Only while the edited item is still the displayed one; otherwise its
-  // gallery would cover the one of the item selected meanwhile. Ask
+  // Only while the edited item is still the displayed one; otherwise the pane
+  // belongs to the item selected meanwhile and stays as it is. Ask
   // m_currentItemContext: a deselect and a selected subcollection tile both
-  // reset it but leave m_currentItemUuid behind. The artwork directory is the
-  // live one on purpose: a first scrape may have created it since the dialog
-  // was opened.
+  // reset it but leave m_currentItemUuid behind. The refresh resolves the
+  // artwork directory again, so a folder that a first scrape created since the
+  // dialog was opened is found too.
   const bool stillDisplayed =
       m_currentItemContext.filePath == itemFilePath && m_currentItemContext.uuid == itemUuid;
   if (m_DetailsPane && stillDisplayed) {
-    QList<DetailsPane::GalleryEntry> galleryEntries;
-    QHash<QString, QString> overridesByType;
-    QStringList customOrder;
-    const auto refreshedRows = db->loadItemArtwork(itemUuid, itemFilePath);
-    for (const auto &row : refreshedRows) {
-      overridesByType.insert(row.artworkType, row.manualPath);
-      if (!ItemArtworkStore::isStandardType(row.artworkType)) {
-        customOrder.append(row.artworkType);
-      }
-    }
-    auto pushEntry = [&](const QString &type, const QString &label) {
-      const QString resolved = ItemArtworkStore::resolveArtworkPath(
-          overridesByType.value(type), baseName, m_currentItemArtworkDir, type);
-      if (!resolved.isEmpty()) {
-        galleryEntries.append({label, resolved, /*isVideo=*/false});
-      }
-    };
-    for (const QString &type : ItemArtworkStore::standardTypes()) {
-      pushEntry(type, ItemArtworkStore::standardTypeDisplayName(type));
-    }
-    for (const QString &type : customOrder) {
-      pushEntry(type, type);
-    }
-    m_DetailsPane->setArtworkGallery(galleryEntries);
+    refreshSidebarMetadataImmediate();
   }
 }

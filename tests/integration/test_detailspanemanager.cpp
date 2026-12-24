@@ -20,6 +20,7 @@
 #include "entitymetadata.h"
 #include "idatabasemanager.h"
 #include "itemartwork.h"
+#include "itemmetadata.h"
 #include "mainwindowfixture.h"
 #include "pathutils.h"
 #include "settingsmanager.h"
@@ -658,4 +659,56 @@ void TestDetailsPaneManager::testArtworkLinksRefreshGalleryWhenItemUnchanged() {
   QVERIFY(gallery.contains(front));
   QVERIFY(gallery.contains(scrapedShot));
   QVERIFY(gallery.contains(logo));
+}
+
+void TestDetailsPaneManager::testArtworkLinksKeepVideoAndSharedArtworkTiles() {
+  ArtworkLinksHarness h;
+  QVERIFY(h.init());
+  const QString front = h.makeLinkTarget(QStringLiteral("alpha-front"));
+  QVERIFY(!front.isEmpty());
+
+  // Two tiles the dialog has no row for: the video is found by its file name,
+  // the publisher's wheel through the company id in the item's metadata.
+  const QString video = h.base + QStringLiteral("/artwork/video/alpha.mp4");
+  const QString wheel = h.base + QStringLiteral("/artwork/_shared/company-wheel/company_42.png");
+  QVERIFY(ArtworkLinksHarness::writeFile(video));
+  QVERIFY(ArtworkLinksHarness::writeFile(wheel));
+  ItemMetadataStore::ItemMetadata metadata;
+  metadata.collectionUuid = h.parentUuid;
+  metadata.path = h.itemA;
+  metadata.customFields = ItemMetadataStore::serializeCustomFields(
+      {{QStringLiteral("screenscraper_companyid"), QStringLiteral("42")}});
+  QVERIFY(h.db->saveItemMetadata(metadata));
+
+  h.select(h.itemA);
+  const QStringList before = h.galleryPaths();
+  QCOMPARE(before.value(0), video);
+  QVERIFY(h.pane.currentGalleryEntries().constFirst().isVideo);
+  QVERIFY(before.contains(wheel));
+  QVERIFY(!before.contains(front));
+
+  h.dialog = [&](const ItemArtworkLinksInput &in) {
+    ArtworkLinksHarness::Links edited = in.overrides;
+    edited[kFront] = front;
+    return edited;
+  };
+  h.openDialog();
+  QCOMPARE(h.dialogRuns, 1);
+  QCOMPARE(h.links(h.parentUuid, h.itemA), (ArtworkLinksHarness::Links{{kFront, front}}));
+  const QStringList afterLink = h.galleryPaths();
+  QCOMPARE(afterLink.value(0), video);
+  QVERIFY(h.pane.currentGalleryEntries().constFirst().isVideo);
+  QVERIFY(afterLink.contains(wheel));
+  QVERIFY(afterLink.contains(front));
+
+  // Clearing the link again takes away its own tile and no other.
+  h.dialog = [&](const ItemArtworkLinksInput &in) {
+    ArtworkLinksHarness::Links edited = in.overrides;
+    edited.remove(kFront);
+    return edited;
+  };
+  h.openDialog();
+  QCOMPARE(h.dialogRuns, 2);
+  QVERIFY(h.links(h.parentUuid, h.itemA).isEmpty());
+  QCOMPARE(h.galleryPaths(), before);
 }

@@ -47,6 +47,7 @@ private slots:
   void testArtworkLinksSaveToEditedItemWhenDeselected();
   void testArtworkLinksCancelledAfterSelectionChangeWritesNothing();
   void testArtworkLinksRefreshGalleryWhenItemUnchanged();
+  void testArtworkLinksKeepVideoAndSharedArtworkTiles();
 };
 
 #endif // KARTEND_TESTS_TEST_DETAILSPANEMANAGER_H
