@@ -235,8 +235,8 @@ void ArrowNavigationHandler::handleRepeatStep() {
           ? KeyboardManager::hasRowChanged(gridWidth, currentSelection, newSelection)
           : false;
 
-  // Set pending selection for suppressed updates
-  if ((horizontal || rowChanged) && state()) {
+  // A vertical repeat can clamp to the last item without changing rows.
+  if (state()) {
     state()->beginSelectionSuppression(newSelection);
   }
 

@@ -6,13 +6,17 @@
 // scroll-data source, the wrap flag from GeneralSettings, and emits
 // requestFullSelectionUpdate with the computed index (Kartend audit 0ta4e).
 #include <QHash>
+#include <QKeyEvent>
 #include <QSignalSpy>
+#include <QStackedWidget>
 #include <QStringList>
 #include <QTest>
 
 #include "applicationcontext.h"
 #include "arrownavigationhandler.h"
+#include "collection/collectionconfig.h"
 #include "collection/generalsettings.h"
+#include "interactionstateholder.h"
 #include "iscrolldatasource.h"
 #include "keyboardmanager.h"
 
@@ -97,6 +101,8 @@ private slots:
   void horizontalMoveEmitsAdjacentSelection();
   void offscreenCallbackQueriedWithCurrentSelection();
   void noScrollDataSourceIsNoOp();
+  void downRepeatKeepsLastSelection_data();
+  void downRepeatKeepsLastSelection();
 };
 
 void TestArrowNavigationHandler::verticalMoveEmitsRowStrideSelection() {
@@ -148,5 +154,72 @@ void TestArrowNavigationHandler::noScrollDataSourceIsNoOp() {
   QCOMPARE(spy.count(), 0);
 }
 
-QTEST_GUILESS_MAIN(TestArrowNavigationHandler)
+void TestArrowNavigationHandler::downRepeatKeepsLastSelection_data() {
+  QTest::addColumn<int>("totalItems");
+  QTest::addColumn<int>("expectedIndex");
+  QTest::newRow("incomplete-last-row") << 7 << 6;
+  QTest::newRow("full-rows") << 12 << 8;
+  QTest::newRow("already-at-last-item") << 5 << 4;
+}
+
+void TestArrowNavigationHandler::downRepeatKeepsLastSelection() {
+  QFETCH(int, totalItems);
+  QFETCH(int, expectedIndex);
+
+  constexpr int gridWidth = 4;
+  StubScrollData scroll;
+  scroll.total = totalItems;
+  GeneralSettings settings;
+  settings.input.wrapNavigation = false;
+  QList<CollectionConfig> collections(1);
+  collections[0].gridLayout.gridWidth = gridWidth;
+  int collectionIndex = 0;
+  QStackedWidget stack;
+  QWidget itemsPage;
+  stack.addWidget(&itemsPage);
+
+  ApplicationContext ctx;
+  InteractionStateHolder state;
+  KeyboardManager keyboard;
+  ctx.collection.collections = &collections;
+  ctx.collection.currentCollectionIndex = &collectionIndex;
+  ctx.collection.generalSettings = &settings;
+  ctx.ui.stackedWidget = &stack;
+  ctx.ui.itemsPage = &itemsPage;
+  ctx.managers.scrollData = &scroll;
+  ctx.managers.interactionState = &state;
+  ctx.managers.seedKeyboardRoles(&keyboard);
+  keyboard.setupReferences({.ctx = &ctx, .generalSettings = &settings});
+
+  int selection = 0;
+  ArrowNavigationHandler handler;
+  handler.setupReferences({.ctx = &ctx});
+  handler.setGetCurrentSelection([&selection]() { return selection; });
+  connect(&handler, &ArrowNavigationHandler::requestFullSelectionUpdate, &handler,
+          [&selection](int index) { selection = index; });
+  connect(&keyboard, &KeyboardManager::stopRepeatRequested, &handler,
+          &ArrowNavigationHandler::handleStopRepeat);
+
+  handler.handleArrowKeyNavigation(gridWidth, /*vertical=*/true);
+  QCOMPARE(selection, 4);
+  QVERIFY(state.isSelectionSuppressed());
+  QCOMPARE(state.pendingSelectionIndex(), 4);
+
+  keyboard.beginHoldRepeat();
+  handler.handleRepeatStep();
+  QCOMPARE(selection, expectedIndex);
+  QVERIFY(state.isSelectionSuppressed());
+  const int pendingDuringHold = state.pendingSelectionIndex();
+
+  QSignalSpy releaseUpdates(&handler, &ArrowNavigationHandler::requestFullSelectionUpdate);
+  QKeyEvent release(QEvent::KeyRelease, Qt::Key_Down, Qt::NoModifier);
+  QVERIFY(keyboard.handleKeyRelease(&release));
+  QCOMPARE(releaseUpdates.count(), 1);
+  QCOMPARE(selection, expectedIndex);
+  QCOMPARE(pendingDuringHold, expectedIndex);
+  QVERIFY(!state.isSelectionSuppressed());
+  QCOMPARE(state.pendingSelectionIndex(), -1);
+}
+
+QTEST_MAIN(TestArrowNavigationHandler)
 #include "test_arrownavigationhandler.moc"
