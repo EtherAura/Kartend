@@ -38,6 +38,7 @@ private slots:
   void testFixtureExposesDetailsPaneManagerViaApplicationManager();
   void testCollectionSummaryUsesLaunchTimeLauncherVerdict();
   void testCollectionSummaryShowsCollectionRowCpu();
+  void testCollectionTabKeepsCollectionGallery();
 };
 
 #endif // KARTEND_TESTS_TEST_DETAILSPANEMANAGER_H

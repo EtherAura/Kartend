@@ -261,11 +261,17 @@ void DetailsPaneGalleryView::applyVisibility(DetailsPaneTab activeTab) {
   // 2026-08-23). Keep the section visible when the user can still edit
   // links so the "Edit" button stays available for items with no current
   // artwork — that's the exact case where adding a manual link matters.
+  // The permission is the selected ITEM's, so on the Collection tab it
+  // neither shows the button nor keeps an empty heading.
+  const bool editShown = m_editEnabled && activeTab != DetailsPaneTab::Collection;
+  if (m_editButton) {
+    m_editButton->setVisible(editShown);
+  }
   if (activeTab == DetailsPaneTab::File) {
     m_container->hide();
     return;
   }
-  if (hasThumbs || m_editEnabled) {
+  if (hasThumbs || editShown) {
     m_container->show();
   } else {
     m_container->hide();
@@ -487,28 +493,31 @@ void DetailsPaneGalleryView::rebuildThumbs(DetailsPaneTab activeTab) {
   }
 }
 
-void DetailsPaneGalleryView::setEntries(const QList<DetailsPane::GalleryEntry> &entries,
-                                        const QString &primaryArtworkPath,
-                                        DetailsPaneTab activeTab) {
-  m_entries = entries;
+QList<DetailsPane::GalleryEntry>
+DetailsPaneGalleryView::withPrimaryArtwork(QList<DetailsPane::GalleryEntry> entries,
+                                           const QString &primaryArtworkPath) {
   // Synthesize a thumb for the primary artwork (legacy
   // "{artworkDirectory}/{baseName}.{ext}" layout) whenever loadArtwork
   // resolved one. Inserted right after any leading video entry so the
   // video stays first; deduped by path so a typed-subdirectory thumb
   // pointing at the same file isn't doubled up.
-  if (!primaryArtworkPath.isEmpty()) {
-    bool alreadyPresent = false;
-    for (const DetailsPane::GalleryEntry &e : m_entries) {
-      if (e.path == primaryArtworkPath) {
-        alreadyPresent = true;
-        break;
-      }
-    }
-    if (!alreadyPresent) {
-      const int insertAt = (!m_entries.isEmpty() && m_entries.first().isVideo) ? 1 : 0;
-      m_entries.insert(insertAt, {tr("Artwork"), primaryArtworkPath, /*isVideo=*/false});
+  if (primaryArtworkPath.isEmpty()) {
+    return entries;
+  }
+  for (const DetailsPane::GalleryEntry &e : entries) {
+    if (e.path == primaryArtworkPath) {
+      return entries;
     }
   }
+  const int insertAt = (!entries.isEmpty() && entries.first().isVideo) ? 1 : 0;
+  entries.insert(insertAt, {tr("Artwork"), primaryArtworkPath, /*isVideo=*/false});
+  return entries;
+}
+
+void DetailsPaneGalleryView::setEntries(const QList<DetailsPane::GalleryEntry> &entries,
+                                        const QString &primaryArtworkPath,
+                                        DetailsPaneTab activeTab) {
+  m_entries = withPrimaryArtwork(entries, primaryArtworkPath);
   if (m_entries.isEmpty()) {
     if (m_container) {
       clearThumbs();
@@ -524,9 +533,6 @@ void DetailsPaneGalleryView::setEditEnabled(bool enabled, DetailsPaneTab activeT
   m_editEnabled = enabled;
   if (enabled) {
     ensureSection();
-  }
-  if (m_editButton) {
-    m_editButton->setVisible(enabled);
   }
   applyVisibility(activeTab);
 }

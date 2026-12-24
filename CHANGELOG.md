@@ -68,6 +68,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now opens the folder you clicked.
 - Right-clicking a Home search result no longer crashes Kartend. **Look up online**
   now shows sites for that item's collection.
+- The details pane's **Collection** tab now shows the collection's own images
+  while a game is selected. Before, its gallery was empty or showed the game's
+  artwork, and the game's cover or video could replace the large picture.
 - Folders now show only their own items when you use Random sort or browse
   very large collections.
 - Searching for a word inside a folder now shows matching items in that folder and its subfolders.

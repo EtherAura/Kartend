@@ -76,6 +76,9 @@ void DetailsPane::applyTabVisibility() {
   // toggle the parts that differ.
   ui->titleLabel->setVisible(true);
   ui->itemNameValue->setVisible(true);
+  if (m_activeTab != DetailsPaneTab::Collection) {
+    m_collectionPreviewPath.clear();
+  }
 
   switch (m_activeTab) {
   case DetailsPaneTab::Item: {
@@ -110,9 +113,18 @@ void DetailsPane::applyTabVisibility() {
   }
   case DetailsPaneTab::Collection:
     // Collection summary — independent of selection. renderCollectionSummary
-    // toggles its own section visibility (hides artwork, file info, gallery)
-    // and populates the Details container with summary rows.
+    // toggles its own section visibility (artwork, file info, gallery) and
+    // populates the Details container with summary rows.
     if (ui->editMetadataButton) ui->editMetadataButton->setVisible(false);
+    // A playing item video owns the artwork slot (setArtworkSectionVisible
+    // keeps the tile hidden under it); here the slot is the collection's.
+    if (m_videoPlayback.videoPreview) m_videoPlayback.videoPreview->hide();
+    // An item cover may still be decoding. Moving the generation on makes
+    // DetailsPaneArtwork::loadArtwork drop that result when it lands, so it
+    // cannot replace the collection's preview. Bumped here, not in
+    // renderCollectionSummary(): that also runs for a mere summary refresh,
+    // which must not drop the collection thumb the user just clicked.
+    ++m_artworkLoadGen;
     renderCollectionSummary();
     break;
   case DetailsPaneTab::File:

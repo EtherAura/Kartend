@@ -65,8 +65,12 @@ public:
   /// wired the overlay keeps its raise() fallback.
   void setLayerManager(OverlayZOrderRegistry *manager);
 
-  /// Replace the gallery contents. Synthesizes a primary-artwork thumb when
-  /// @p primaryArtworkPath is non-empty and not already represented. Pass
+  /// @p entries plus a thumb for @p primaryArtworkPath when that is non-empty
+  /// and not already in the list (after a leading video, else first).
+  [[nodiscard]] static QList<DetailsPane::GalleryEntry>
+  withPrimaryArtwork(QList<DetailsPane::GalleryEntry> entries, const QString &primaryArtworkPath);
+
+  /// Replace the gallery contents, completed by withPrimaryArtwork(). Pass
   /// the active tab so item-only chrome stays hidden on File / Collection
   /// views regardless of contents.
   void setEntries(const QList<DetailsPane::GalleryEntry> &entries,
