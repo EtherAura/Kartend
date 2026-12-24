@@ -27,6 +27,11 @@ private slots:
   // positive total_play_seconds for the item.
   void testTrackedLaunchRecordsPlaySession();
 
+  // Extracted media goes to the launcher, while the scanned archive or
+  // multi-disc playlist receives the launch, history entry and play time.
+  void testTrackedExtractedLaunchRecordsPlaySession_data();
+  void testTrackedExtractedLaunchRecordsPlaySession();
+
   // Kartend-ecjq6 (argv slice): the archive-launch extraction runs the real
   // LaunchManager::extractArchiveToTemp against a stub extractor on an
   // isolated PATH that records every argv it is handed. The listing scan and
