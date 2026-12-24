@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- If you hold the Down arrow to reach the last item in a partially filled
+  grid row, the selection no longer jumps back when you release the key.
 - In collections that show only folders, **Open** in the right-click menu
   now opens the folder you clicked.
 - Right-clicking a Home search result no longer crashes Kartend. **Look up online**

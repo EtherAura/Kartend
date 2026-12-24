@@ -83,6 +83,7 @@ kartend_add_test(NAME ArrowNavigationHandler
   SOURCES modules/interaction/test_arrownavigationhandler.cpp
   LINK kartend_input kartend_data kartend_chrome kartend_api kartend_utils
 )
+set_tests_properties(ArrowNavigationHandler PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
 # EventHelpers tests (pure helpers extracted from EventManager)
 kartend_add_test(NAME EventHelpers
