@@ -8,6 +8,7 @@
 #include <QQueue>
 #include <QtConcurrent/QtConcurrentRun>
 #include <QTimer>
+#include <utility>
 
 #include "settingsutils.h"
 
@@ -104,7 +105,7 @@ void CollectionFilesystemWatcher::configure(const QList<CollectionConfig> &colle
     if (!files.isEmpty()) m_watcher->removePaths(files);
   }
   m_entries.clear();
-  m_pathToCollection.clear();
+  m_pathOwners.clear();
   // Cancel any in-flight debounce timers — their bound collection index may
   // no longer match the new layout.
   for (auto it = m_debounceTimers.begin(); it != m_debounceTimers.end(); ++it) {
@@ -134,40 +135,61 @@ void CollectionFilesystemWatcher::configure(const QList<CollectionConfig> &colle
     // lands, and the generation guard above drops it if a newer configure()
     // superseded this layout in the meantime. No rescan is emitted for these
     // registration walks — no filesystem event happened.
-    WatchEntry entry;
+    WatchEntry &entry = m_entries[i];
     entry.collectionIndex = i;
     entry.rootPath = rootInfo.absoluteFilePath();
-    if (m_watcher) {
-      const QStringList failed = addPathsLogged(m_watcher, {entry.rootPath}, entry.rootPath);
-      if (failed.isEmpty()) {
-        entry.watchedSubdirs.insert(entry.rootPath);
-        m_pathToCollection.insert(entry.rootPath, i);
-      }
-    }
-    m_entries.insert(i, entry);
+    updateWatches(entry, {entry.rootPath});
     startReconcileWalk(i, /*emitRescanWhenDone=*/false);
   }
 }
 
-void CollectionFilesystemWatcher::onDirectoryChanged(const QString &path) {
-  const auto it = m_pathToCollection.constFind(path);
-  if (it == m_pathToCollection.cend()) return;
-  const int collectionIndex = it.value();
-
-  // Debounce the reconcile walk + rescan: bursts of filesystem events (e.g.
-  // copying a folder) should coalesce into a single tree walk and a single
-  // rescan, instead of one O(all-subdirs) walk per mutation on the GUI thread.
-  // QTimer::singleShot won't work because we need to reset the deadline on
-  // each new event for the same collection.
-  QTimer *&timer = m_debounceTimers[collectionIndex];
-  if (!timer) {
-    timer = new QTimer(this);
-    timer->setSingleShot(true);
-    connect(timer, &QTimer::timeout, this, [this, collectionIndex]() {
-      startReconcileWalk(collectionIndex, /*emitRescanWhenDone=*/true);
-    });
+void CollectionFilesystemWatcher::updateWatches(WatchEntry &entry, const QStringList &dirs) {
+  // Qt returns already watched paths as failures. Only the first owner needs
+  // a new watch, whether this is a root or a subdirectory found by a walk.
+  QStringList toAdd;
+  for (const QString &dir : dirs) {
+    if (!m_pathOwners.contains(dir)) toAdd.append(dir);
   }
-  timer->start(m_debounceMs);
+  QSet<QString> watched(dirs.cbegin(), dirs.cend());
+  if (!toAdd.isEmpty()) {
+    const QStringList failed = addPathsLogged(m_watcher, toAdd, entry.rootPath);
+    for (const QString &dir : failed) watched.remove(dir);
+  }
+  for (const QString &dir : std::as_const(watched)) {
+    if (!entry.watchedSubdirs.contains(dir)) m_pathOwners[dir].insert(entry.collectionIndex);
+  }
+
+  QStringList toRemove;
+  for (const QString &dir : std::as_const(entry.watchedSubdirs)) {
+    if (watched.contains(dir)) continue;
+    auto owners = m_pathOwners.find(dir);
+    owners->remove(entry.collectionIndex);
+    if (owners->isEmpty()) {
+      m_pathOwners.erase(owners);
+      toRemove.append(dir);
+    }
+  }
+  if (!toRemove.isEmpty()) m_watcher->removePaths(toRemove);
+  entry.watchedSubdirs = std::move(watched);
+}
+
+void CollectionFilesystemWatcher::onDirectoryChanged(const QString &path) {
+  const auto owners = m_pathOwners.constFind(path);
+  if (owners == m_pathOwners.cend()) return;
+
+  // Coalesce bursts independently for each collection, even when events
+  // arrive from several directories in the same tree.
+  for (const int collectionIndex : *owners) {
+    QTimer *&timer = m_debounceTimers[collectionIndex];
+    if (!timer) {
+      timer = new QTimer(this);
+      timer->setSingleShot(true);
+      connect(timer, &QTimer::timeout, this, [this, collectionIndex]() {
+        startReconcileWalk(collectionIndex, /*emitRescanWhenDone=*/true);
+      });
+    }
+    timer->start(m_debounceMs);
+  }
 }
 
 void CollectionFilesystemWatcher::startReconcileWalk(int collectionIndex, bool emitRescanWhenDone) {
@@ -215,33 +237,7 @@ void CollectionFilesystemWatcher::onWalkFinished(int collectionIndex, int genera
   m_walksInFlight.remove(collectionIndex);
 
   auto entryIt = m_entries.find(collectionIndex);
-  if (entryIt != m_entries.end()) {
-    QSet<QString> freshSet;
-    for (const QString &d : freshDirs) freshSet.insert(d);
-
-    QStringList toAdd;
-    for (const QString &d : freshDirs) {
-      if (!entryIt->watchedSubdirs.contains(d)) toAdd.append(d);
-    }
-    QStringList toRemove;
-    for (const QString &d : entryIt->watchedSubdirs) {
-      if (!freshSet.contains(d)) toRemove.append(d);
-    }
-
-    if (m_watcher) {
-      if (!toAdd.isEmpty()) {
-        const QStringList failed = addPathsLogged(m_watcher, toAdd, entryIt->rootPath);
-        for (const QString &f : failed) {
-          toAdd.removeOne(f);
-          freshSet.remove(f);
-        }
-      }
-      if (!toRemove.isEmpty()) m_watcher->removePaths(toRemove);
-    }
-    for (const QString &d : toRemove) m_pathToCollection.remove(d);
-    for (const QString &d : toAdd) m_pathToCollection.insert(d, collectionIndex);
-    entryIt->watchedSubdirs = freshSet;
-  }
+  if (entryIt != m_entries.end()) updateWatches(*entryIt, freshDirs);
 
   if (emitRescanWhenDone) emitRescan(collectionIndex);
 

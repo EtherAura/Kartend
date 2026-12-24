@@ -19,15 +19,14 @@ QT_END_NAMESPACE
 /// a debounced rescan whenever a watched directory fires a change event.
 ///
 /// QFileSystemWatcher is not recursive on Linux/macOS, so configure()
-/// registers each collection's media-directory root synchronously (cheap) and
-/// dispatches a per-collection tree walk to a QtConcurrent worker that
-/// registers every subdirectory when it lands — the BFS stat of a large or
-/// network-mounted library never runs on the GUI thread. When a
-/// `directoryChanged` event fires, the per-collection debounce timer is
-/// (re)started; when it fires, the collection's tree is re-walked on the same
-/// worker mechanism and the watch set reconciled (on this object's thread) so
-/// newly-created subdirectories are picked up automatically — one walk per
-/// event burst, off the GUI thread.
+/// registers each media-directory root synchronously and dispatches the
+/// per-collection tree walk to a QtConcurrent worker. Only this object's
+/// thread applies the results. Collections share one Qt watch per directory
+/// until the last owner leaves.
+///
+/// A directory change restarts each owner's debounce timer. When it fires,
+/// that collection's tree is walked again off the GUI thread to pick up
+/// newly created subdirectories, coalescing bursts of changes.
 ///
 /// The rescan callback runs on the GUI thread (the watcher's QObject lives on
 /// it), after the reconcile walk for that burst has been applied. Callers are
@@ -50,9 +49,9 @@ public:
   /// Reconciles the watch set with the supplied collections list. Collections
   /// whose `watchFilesystem` flag is false are unwatched; the remaining
   /// collections get their media-directory root registered synchronously and
-  /// the rest of the tree walked + registered asynchronously on a QtConcurrent
-  /// worker (guarded by the config generation, so a superseding configure()
-  /// drops any in-flight walk results when they land). Safe to call
+  /// the rest of the tree walked asynchronously. Registration on this object's
+  /// thread is guarded by the config generation, so a superseding configure()
+  /// drops any in-flight walk results when they land. Safe to call
   /// repeatedly — used at startup, after settings save, and on collection
   /// add/remove.
   void configure(const QList<CollectionConfig> &collections);
@@ -80,6 +79,7 @@ private:
     QSet<QString> watchedSubdirs;
   };
 
+  void updateWatches(WatchEntry &entry, const QStringList &dirs);
   void onDirectoryChanged(const QString &path);
   /// @p emitRescanWhenDone distinguishes debounce-driven walks (a filesystem
   /// event is pending, so the rescan callback must fire once the reconciled
@@ -93,7 +93,7 @@ private:
 
   QFileSystemWatcher *m_watcher = nullptr;
   QHash<int, WatchEntry> m_entries;
-  QHash<QString, int> m_pathToCollection;
+  QHash<QString, QSet<int>> m_pathOwners;
   QHash<int, QTimer *> m_debounceTimers;
   RescanCallback m_callback;
   int m_debounceMs = 2000;
