@@ -153,6 +153,11 @@ void SelectionManager::clearSelection(bool isShuttingDown) {
     return;
   }
 
+  if (state()) {
+    state()->setHorizAnimActive(false);
+    state()->nextHorizAnimGen();
+  }
+
   clearWidgetSelectionStates();
 
   m_selectedFilePath.clear();

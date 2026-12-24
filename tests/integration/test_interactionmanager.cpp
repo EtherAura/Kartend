@@ -15,6 +15,7 @@
 #include "navigationmanager.h"
 #include "scrollmanager.h"
 #include "selectionmanager.h"
+#include "sessionmanager.h"
 #include "settingsmanager.h"
 
 #include <QAction>
@@ -505,4 +506,121 @@ void TestInteractionManager::testFolderSelection() {
   QVERIFY(triggered);
   QCOMPARE(win->collections().first().folderBrowsing.currentSubfolder, expected);
   QCOMPARE(selectedAtOpen, targetIndex);
+}
+
+void TestInteractionManager::testClearedClick_data() {
+  QTest::addColumn<int>("replacementCount");
+  QTest::newRow("single-item") << 1;
+  QTest::newRow("empty") << 0;
+  QTest::newRow("different-items-at-same-indices") << 4;
+  QTest::newRow("uninterrupted") << -1;
+}
+
+void TestInteractionManager::testClearedClick() {
+  QFETCH(int, replacementCount);
+  QTemporaryDir sourceDir;
+  QTemporaryDir otherDir;
+  QVERIFY(sourceDir.isValid() && otherDir.isValid());
+  QStringList paths;
+  CollectionContext replacement;
+  replacement.currentIndex = 1;
+  for (int i = 0; i < 4; ++i) {
+    paths.append(sourceDir.filePath(QStringLiteral("Game %1.rom").arg(i)));
+    if (i < replacementCount) {
+      const QString name = QStringLiteral("Other %1").arg(i);
+      const QString path = otherDir.filePath(name + QStringLiteral(".rom"));
+      replacement.filePaths.append(path);
+      replacement.fileNames.insert(path, name);
+    }
+  }
+  for (const auto &path : paths + replacement.filePaths) {
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    QCOMPARE(file.write("game"), 4);
+  }
+
+  CollectionConfig source;
+  source.name = QStringLiteral("Games");
+  source.type = QStringLiteral("games");
+  source.mediaDirectory = sourceDir.path();
+  source.extensions = {QStringLiteral("rom")};
+  source.folderBrowsing.includeContentSubfolders = true;
+  source.gridLayout.gridWidth = 4;
+  source.gridLayout.itemWidth = 100;
+  replacement.config = source;
+  replacement.config.name = QStringLiteral("Other");
+  replacement.config.mediaDirectory = otherDir.path();
+  KartendTest::MainWindowFixture fixture([&] {
+    ApplicationContext ctx;
+    SettingsManager settings(&ctx);
+    if (settings.saveCollections({source, replacement.config}).isError()) {
+      qFatal("Failed to seed click selection collections");
+    }
+  });
+  auto *win = fixture.window();
+  auto *app = win->getApplicationManager();
+  auto *scroll = app->getScrollManager();
+  auto *im = app->getInteractionManager();
+  auto *settings = app->getSettingsManager();
+  auto *session = app->getSessionManager();
+  QVERIFY(scroll && im && im->eventManager() && settings && session);
+  win->resize(1200, 800);
+  win->show();
+  QTRY_COMPARE_WITH_TIMEOUT(scroll->getFilePaths(), paths, 30000);
+  const auto ready = [&] {
+    for (int i = 0; i < paths.size(); ++i) {
+      auto *tile = scroll->getActiveWidgets().value(i);
+      if (!tile || !tile->isVisible() || tile->getFilePath() != paths.at(i)) return false;
+    }
+    return !im->isRestoringSelection();
+  };
+  QTRY_VERIFY_WITH_TIMEOUT(ready(), 10000);
+  im->cancelPendingSelectionRestore();
+  QCOMPARE(win->m_currentCollectionIndex, 0);
+  QCOMPARE(scroll->getTotalItems(), 4);
+  QCOMPARE(scroll->getCurrentGridWidth(), 4);
+
+  im->selectItemByIndex(0, true);
+  QCOMPARE(im->currentSelectedIndex(), 0);
+  QCOMPARE(im->selectedFilePath(), paths.at(0));
+  QCOMPARE(settings->getLastSelectedItem(0), 0);
+  QCOMPARE(session->getLastSelectedIndex(source.name), 0);
+  QSignalSpy changes(im, &InteractionManager::selectionChanged);
+  QVERIFY(changes.isValid());
+  auto *target = scroll->getActiveWidgets().value(3);
+  QVERIFY(target);
+  emit im->eventManager()->widgetClicked(target, 3, target->rect().center(), nullptr);
+  QVERIFY(im->state().horizAnimActive());
+  QCOMPARE(im->currentSelectedIndex(), 0);
+
+  if (replacementCount < 0) {
+    QTRY_COMPARE_WITH_TIMEOUT(im->currentSelectedIndex(), 3, 3000);
+    QVERIFY(!im->state().horizAnimActive());
+    QCOMPARE(im->selectedFilePath(), paths.at(3));
+    QCOMPARE(changes.size(), 1);
+    QCOMPARE(changes.first().first().toInt(), 3);
+    QCOMPARE(settings->getLastSelectedItem(0), 3);
+    QCOMPARE(session->getLastSelectedIndex(source.name), 3);
+    return;
+  }
+
+  // Replace the view before the first hop. Installing preloaded data directly
+  // avoids scheduling navigation's own selection restore for the new view.
+  im->clearSelectionAndFocus();
+  win->m_currentCollectionIndex = replacement.currentIndex;
+  scroll->setupVirtualScrolling(replacementCount, replacement);
+  QCOMPARE(scroll->getTotalItems(), replacementCount);
+  QCOMPARE(scroll->getFilePaths(), replacement.filePaths);
+  QCOMPARE(im->currentSelectedIndex(), -1);
+
+  QTest::qWait(200); // Process events well past all three hops at 12, 24 and 36 ms.
+  QCOMPARE(scroll->getTotalItems(), replacementCount);
+  QCOMPARE(im->currentSelectedIndex(), -1);
+  QVERIFY(im->selectedFilePath().isEmpty());
+  QVERIFY(!im->state().horizAnimActive());
+  QVERIFY(changes.isEmpty());
+  QCOMPARE(settings->getLastSelectedItem(0), 0);
+  QCOMPARE(session->getLastSelectedIndex(source.name), 0);
+  QCOMPARE(settings->getLastSelectedItem(1), -1);
+  QCOMPARE(session->getLastSelectedIndex(replacement.config.name), -1);
 }
