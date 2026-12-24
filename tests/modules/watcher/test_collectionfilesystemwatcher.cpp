@@ -1,4 +1,5 @@
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFutureWatcher>
 #include <QRegularExpression>
@@ -43,6 +44,9 @@ private slots:
   void nestedRoots_failedRegistrationIsRetried();
   void directoryChanged_burstCoalescesIntoSingleRescan();
   void directoryChanged_newNestedSubdirsBecomeWatched();
+  void replacedSubfolder();
+  void sharedSubfolderReplacement_data();
+  void sharedSubfolderReplacement();
 };
 
 void TestCollectionFilesystemWatcher::enumerate_emptyInput_returnsEmpty() {
@@ -397,6 +401,104 @@ void TestCollectionFilesystemWatcher::directoryChanged_newNestedSubdirsBecomeWat
   makeDir(td.path(), "a/b/c");
   QTRY_VERIFY_WITH_TIMEOUT(rescans > rescansBefore, 15000);
   QTRY_COMPARE_WITH_TIMEOUT(w.watchedPaths().size(), 4, 15000);
+}
+
+void TestCollectionFilesystemWatcher::replacedSubfolder() {
+  QTemporaryDir td;
+  QVERIFY(td.isValid());
+  const QString child = td.filePath("child");
+  QVERIFY(QDir().mkdir(child));
+
+  CollectionConfig cfg;
+  cfg.name = "Games";
+  cfg.mediaDirectory = td.path();
+  cfg.watchFilesystem = true;
+
+  constexpr int debounceMs = 200;
+  int rescans = 0;
+  QElapsedTimer sinceRescan;
+  CollectionFilesystemWatcher w;
+  w.setDebounceMs(debounceMs);
+  w.setRescanCallback([&](int) {
+    ++rescans;
+    sinceRescan.start();
+  });
+  QTest::failOnWarning(QRegularExpression("Failed to watch"));
+  w.configure({cfg});
+  QTRY_VERIFY_WITH_TIMEOUT(w.watchedPaths().contains(child), 15000);
+  QCOMPARE(rescans, 0);
+
+  // Replace the directory before Qt can deliver the deletion. The old watch
+  // can still be listed until that event and the resulting rescan arrive.
+  QVERIFY(QDir().rmdir(child));
+  QVERIFY(QDir().mkdir(child));
+  QTRY_VERIFY_WITH_TIMEOUT(rescans > 0, 15000);
+  QTRY_VERIFY_WITH_TIMEOUT(w.watchedPaths().contains(child), 15000);
+
+  // Wait for a quiet period after the last batch of replacement events.
+  QTRY_VERIFY_WITH_TIMEOUT(sinceRescan.elapsed() >= 3 * debounceMs, 15000);
+  const int rescansBefore = rescans;
+  const QString grandchild = td.filePath("child/grandchild");
+  QVERIFY(QDir().mkdir(grandchild));
+  QTRY_VERIFY_WITH_TIMEOUT(rescans > rescansBefore, 15000);
+  QTRY_VERIFY_WITH_TIMEOUT(w.watchedPaths().contains(grandchild), 15000);
+}
+
+void TestCollectionFilesystemWatcher::sharedSubfolderReplacement_data() {
+  QTest::addColumn<QString>("name");
+  QTest::addColumn<QString>("siblingReplacement");
+  QTest::newRow("removed") << QStringLiteral("child") << QString{};
+  QTest::newRow("file") << QStringLiteral("child") << QStringLiteral("file");
+#ifdef Q_OS_UNIX
+  QTest::newRow("symlink") << QStringLiteral("child\nfolder") << QStringLiteral("symlink");
+#endif
+}
+
+void TestCollectionFilesystemWatcher::sharedSubfolderReplacement() {
+  QFETCH(QString, name);
+  QFETCH(QString, siblingReplacement);
+  QTemporaryDir td;
+  QVERIFY(td.isValid());
+  const QString child = td.filePath(name);
+  const QString sibling = child + "-extra";
+  QVERIFY(QDir().mkdir(child));
+  QVERIFY(QDir().mkdir(sibling));
+
+  CollectionConfig first;
+  first.name = "Games";
+  first.mediaDirectory = td.path();
+  first.watchFilesystem = true;
+  CollectionConfig second = first;
+  second.name = "Games copy";
+
+  QSet<int> rescanned;
+  CollectionFilesystemWatcher w;
+  w.setDebounceMs(200);
+  w.setRescanCallback([&](int index) { rescanned.insert(index); });
+  QTest::failOnWarning(QRegularExpression("Failed to watch"));
+  w.configure({first, second});
+  QTRY_VERIFY_WITH_TIMEOUT(!w.findChild<QFutureWatcherBase *>(), 15000);
+  const QStringList original{td.path(), child, sibling};
+  QCOMPARE(w.watchedPaths(), original);
+  QVERIFY(rescanned.isEmpty());
+
+  // Both owners need the new child watch. The old sibling must be forgotten.
+  QVERIFY(QDir().rmdir(child));
+  QVERIFY(QDir().mkdir(child));
+  QVERIFY(QDir().rmdir(sibling));
+  if (siblingReplacement == "file") touch(sibling);
+  if (siblingReplacement == "symlink") {
+    QVERIFY(QFile::link(child, sibling));
+    QVERIFY(QFileInfo(sibling).isSymLink());
+  }
+  const QSet<int> both{0, 1};
+  QTRY_COMPARE_WITH_TIMEOUT(rescanned, both, 15000);
+  const QStringList remaining{td.path(), child};
+  QTRY_COMPARE_WITH_TIMEOUT(w.watchedPaths(), remaining, 15000);
+
+  rescanned.clear();
+  touch(child + "/new.txt");
+  QTRY_COMPARE_WITH_TIMEOUT(rescanned, both, 15000);
 }
 
 } // namespace

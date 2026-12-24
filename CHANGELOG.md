@@ -41,6 +41,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   launcher and count the play in that collection.
 - Multi-disc games now load the correct disc from a playlist when archives
   in different folders share the same filename.
+- Kartend now notices changes inside a watched subfolder even if it was
+  deleted and recreated before the next rescan.
 - New files now appear in every collection watching a shared folder, even
   when one collection watches the parent folder.
 - Rescanning a collection, either manually or when a watched folder changes,

@@ -144,16 +144,24 @@ void CollectionFilesystemWatcher::configure(const QList<CollectionConfig> &colle
 }
 
 void CollectionFilesystemWatcher::updateWatches(WatchEntry &entry, const QStringList &dirs) {
-  // Qt returns already watched paths as failures. Only the first owner needs
-  // a new watch, whether this is a root or a subdirectory found by a walk.
+  // Qt drops deleted directories even if the same name is back by the time
+  // the walk lands. Check its live watches so we also avoid adding a shared
+  // directory twice (which Qt reports as a failure).
+  const QStringList registered = m_watcher->directories();
+  const QSet<QString> live(registered.cbegin(), registered.cend());
   QStringList toAdd;
   for (const QString &dir : dirs) {
-    if (!m_pathOwners.contains(dir)) toAdd.append(dir);
+    if (!live.contains(dir)) toAdd.append(dir);
   }
   QSet<QString> watched(dirs.cbegin(), dirs.cend());
   if (!toAdd.isEmpty()) {
     const QStringList failed = addPathsLogged(m_watcher, toAdd, entry.rootPath);
-    for (const QString &dir : failed) watched.remove(dir);
+    for (const QString &dir : failed) {
+      watched.remove(dir);
+      // A failed replacement leaves every previous owner without a watch.
+      const auto owners = m_pathOwners.take(dir);
+      for (int owner : owners) m_entries[owner].watchedSubdirs.remove(dir);
+    }
   }
   for (const QString &dir : std::as_const(watched)) {
     if (!entry.watchedSubdirs.contains(dir)) m_pathOwners[dir].insert(entry.collectionIndex);
