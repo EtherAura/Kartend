@@ -57,6 +57,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Searching from Home now shows matching games across all collections.
 - If Kartend can't read every playlist item, JSON and M3U exports now report
   an error and leave the destination file untouched.
+- JSON and M3U exports now report a database error when Kartend can't read
+  a playlist's details. “Playlist not found” appears only if the playlist is missing.
 - Bottles import ignores folders and broken links used as icons while still finding the games.
 - Bottles import keeps games from two bottles with the same name apart. Each
   game's title now names its bottle's folder, so both stay in the collection

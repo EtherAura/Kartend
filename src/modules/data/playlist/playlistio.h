@@ -57,9 +57,10 @@ void bindPlaylistItemRow(QSqlQuery &q, const QString &playlistId, int position,
                          const QString &sourceCollectionUuid, const QString &sourcePath,
                          const QString &addedAt);
 
-/// Load one `playlists` row by id. Returns a default-constructed row (empty
-/// id) when the playlist is unknown or the read fails.
-[[nodiscard]] PlaylistRow loadPlaylistRow(const QSqlDatabase &db, const QString &id);
+/// Load one `playlists` row by id. A successful lookup with no match returns
+/// a row with an empty id. A failed read returns DatabaseQueryFailed.
+[[nodiscard]] ErrorUtils::Result<PlaylistRow> loadPlaylistRow(const QSqlDatabase &db,
+                                                              const QString &id);
 
 /// DB half of PlaylistManager::exportToJson: validates, loads the playlist
 /// row, and feeds PlaylistSerializer::exportJson. @p items is supplied by the
