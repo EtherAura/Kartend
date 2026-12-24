@@ -5,14 +5,17 @@
 #include <QEvent>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFont>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
 #include <QPalette>
 #include <QPushButton>
+#include <QScopedValueRollback>
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QToolButton>
+#include <QVariant>
 #include <QVBoxLayout>
 
 #include "itemartwork.h"
@@ -55,6 +58,7 @@ void ItemArtworkLinksDialog::setupUi() {
   // absolute path without needing to round-trip through a file picker.
   m_table->setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::SelectedClicked |
                            QAbstractItemView::EditKeyPressed | QAbstractItemView::AnyKeyPressed);
+  connect(m_table, &QTableWidget::itemChanged, this, &ItemArtworkLinksDialog::onItemChanged);
   layout->addWidget(m_table, /*stretch=*/1);
 
   auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, this);
@@ -105,9 +109,7 @@ void ItemArtworkLinksDialog::appendRow(const QString &typeId, const QString &dis
   m_table->setItem(row, kColumnLabel, labelItem);
 
   auto *pathItem = new QTableWidgetItem(QString());
-  pathItem->setToolTip(
-      isStandard ? tr("Leave empty to auto-discover from {artworkDirectory}/%1/").arg(typeId)
-                 : tr("Leave empty to hide this custom type from the gallery."));
+  pathItem->setToolTip(defaultPathToolTip(row));
   m_table->setItem(row, kColumnPath, pathItem);
 
   auto *browseBtn = new QToolButton(m_table);
@@ -143,7 +145,7 @@ QHash<QString, QString> ItemArtworkLinksDialog::overrides() const {
     // treated as "no override" — promoting it to a DB override would
     // freeze the path and stop future auto-discovery from following
     // file renames inside `{artwork}/{type}/`.
-    if (m_autoPathByType.value(typeId) == text) {
+    if (rowShowsAutoPath(row)) {
       continue;
     }
     out.insert(typeId, text);
@@ -169,28 +171,69 @@ void ItemArtworkLinksDialog::setAutoResolvedPaths(const QHash<QString, QString> 
       continue;
     }
     item->setText(autoPath);
+  }
+  // The new map can also change the look of rows whose text stayed the same.
+  for (int row = 0; row < m_rowTypeIds.size(); ++row) {
+    updateRowLook(row);
+  }
+}
+
+bool ItemArtworkLinksDialog::rowShowsAutoPath(int row) const {
+  const QString text = currentOverrideForRow(row).trimmed();
+  return !text.isEmpty() && m_autoPathByType.value(m_rowTypeIds.value(row)) == text;
+}
+
+QString ItemArtworkLinksDialog::defaultPathToolTip(int row) const {
+  return m_rowIsStandard.value(row) ? tr("Leave empty to auto-discover from {artworkDirectory}/%1/")
+                                          .arg(m_rowTypeIds.value(row))
+                                    : tr("Leave empty to hide this custom type from the gallery.");
+}
+
+void ItemArtworkLinksDialog::updateRowLook(int row) {
+  QTableWidgetItem *item = m_table->item(row, kColumnPath);
+  if (!item || row >= m_rowTypeIds.size()) {
+    return; // the row is still being built
+  }
+  // Every setter below emits itemChanged again. The view needs those signals
+  // to repaint, so they stay on and onItemChanged() ignores them instead.
+  const QScopedValueRollback<bool> updating(m_updatingRowLook, true);
+  if (rowShowsAutoPath(row)) {
     QFont f = item->font();
     f.setItalic(true);
     item->setFont(f);
     // Use the disabled-text role so the auto hint adapts to the
     // active palette (dark / light) instead of a fixed gray.
     item->setForeground(palette().brush(QPalette::Disabled, QPalette::Text));
-    item->setToolTip(tr("Auto-discovered from %1. Edit to override.").arg(autoPath));
+    item->setToolTip(tr("Auto-discovered from %1. Edit to override.")
+                         .arg(m_autoPathByType.value(m_rowTypeIds.at(row))));
+    return;
   }
+  // Drop the item's own font and foreground so the row follows the table's
+  // font and the palette. A row without them is left alone: a data change
+  // would make the view reload an open editor and lose what is being typed.
+  for (const int role : {Qt::FontRole, Qt::ForegroundRole}) {
+    if (item->data(role).isValid()) {
+      item->setData(role, QVariant());
+    }
+  }
+  item->setToolTip(defaultPathToolTip(row));
+}
+
+void ItemArtworkLinksDialog::onItemChanged(QTableWidgetItem *item) {
+  if (m_updatingRowLook || item->column() != kColumnPath) {
+    return;
+  }
+  updateRowLook(item->row());
 }
 
 void ItemArtworkLinksDialog::changeEvent(QEvent *event) {
   QDialog::changeEvent(event);
-  // The auto-hint rows bake palette(Disabled, Text) as a concrete brush; the
-  // override (non-hint) rows use the default foreground. Auto-hint rows are
-  // the italic ones, so re-stamp the brush on those when the palette changes.
+  // The auto-hint rows bake palette(Disabled, Text) as a concrete brush, so
+  // they need the new palette's one. All other rows carry no foreground of
+  // their own and follow the palette by themselves.
   if (event->type() == QEvent::PaletteChange && m_table) {
-    const QBrush hint = palette().brush(QPalette::Disabled, QPalette::Text);
     for (int row = 0; row < m_table->rowCount(); ++row) {
-      QTableWidgetItem *item = m_table->item(row, kColumnPath);
-      if (item && item->font().italic()) {
-        item->setForeground(hint);
-      }
+      updateRowLook(row);
     }
   }
 }

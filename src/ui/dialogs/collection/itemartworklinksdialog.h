@@ -9,6 +9,7 @@
 QT_BEGIN_NAMESPACE
 class QPushButton;
 class QTableWidget;
+class QTableWidgetItem;
 QT_END_NAMESPACE
 
 /// Per-item editor for artwork override paths. Shows one row
@@ -61,7 +62,9 @@ public:
   /// is "mapped (auto)" without having to remember that
   /// `{artwork}/{type}/{baseName}.ext` is the auto layout. The caller
   /// must call this AFTER `setTypeRows` + `setOverrides`; auto values
-  /// only fill rows whose override column is still empty.
+  /// only fill rows whose override column is still empty. A row keeps the
+  /// look only while it shows its auto path; editing or clearing it brings
+  /// the default look back.
   void setAutoResolvedPaths(const QHash<QString, QString> &autoPaths);
 
   /// Optional: a starting directory for the file picker. Typically the
@@ -72,9 +75,11 @@ public:
 protected:
   // Re-stamp the muted disabled-text brush on the auto-hint rows when the
   // system palette changes at runtime (the brush is baked into each item).
+  // Rows showing anything else follow the palette without help.
   void changeEvent(QEvent *event) override;
 
 private slots:
+  void onItemChanged(QTableWidgetItem *item);
   void onBrowseClicked(int row);
   void onClearClicked(int row);
 
@@ -83,21 +88,32 @@ private:
   void appendRow(const QString &typeId, const QString &displayLabel, bool isStandard);
   [[nodiscard]] QString currentOverrideForRow(int row) const;
   void setOverrideTextForRow(int row, const QString &path);
+  /// True while the row's trimmed text is non-empty and equals the auto path
+  /// for its type. Such a row is an auto hint, not an override.
+  [[nodiscard]] bool rowShowsAutoPath(int row) const;
+  /// The path cell's tooltip while the row is not an auto hint.
+  [[nodiscard]] QString defaultPathToolTip(int row) const;
+  /// Gives the path cell the auto-hint look (italic, muted, "Auto-discovered"
+  /// tooltip) or the default one, as `rowShowsAutoPath()` says.
+  void updateRowLook(int row);
 
   QTableWidget *m_table = nullptr;
+  /// Set while `updateRowLook()` changes an item, so that `onItemChanged()`
+  /// ignores the signals this causes.
+  bool m_updatingRowLook = false;
   QString m_browseStartDir;
   /// Tracks each row's canonical type id. The label column is display-only
   /// (translatable for standard types) so we can't recover the id from it
   /// after the row is built.
   QStringList m_rowTypeIds;
   /// Whether the row is a standard type (true) or a user-defined custom type
-  /// (false). Drives the placeholder text and the "auto" hint when the
-  /// override is empty.
+  /// (false). Picks the path cell's default tooltip, which differs between
+  /// the two.
   QList<bool> m_rowIsStandard;
   /// Snapshot of the auto-discovered path for each row, captured at
-  /// `setAutoResolvedPaths` time. Used in `overrides()` to skip rows
-  /// the user did not touch so the auto value isn't promoted to a
-  /// frozen DB override on accept.
+  /// `setAutoResolvedPaths` time. Decides which rows look auto-discovered,
+  /// and is used in `overrides()` to skip rows the user did not touch so
+  /// the auto value isn't promoted to a frozen DB override on accept.
   QHash<QString, QString> m_autoPathByType;
 };
 

@@ -149,6 +149,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   after you rename the collection.
 - If the Scraper updates a game while you have **Edit metadata** open for it, saving your
   changes no longer discards the title, description, genre and other details it found.
+- In the **Artwork links** window, a file you pick or type yourself no longer looks
+  auto-discovered, and its tooltip no longer names the old file. Clearing a row also
+  brings back its normal look and tooltip.
 
 ## [0.0.30] - 2026-12-18
 
