@@ -27,8 +27,10 @@ using CustomFieldList = QList<QPair<QString, QString>>;
 /// see the full type without crossing layer headers.
 struct EditMetadataPayload {
   QString notes;
-  /// Display-order tag list (the dialog parses the comma-separated input
-  /// into trimmed, dedup'd entries before this struct is returned).
+  /// Display-order tag list. The dialog returns the loaded tags as they were
+  /// when its tag line is untouched; an edited line is split on commas, with
+  /// entries trimmed and empty ones dropped. De-duplication is left to
+  /// `serializeTags()`.
   QStringList tags;
   /// -1 = unrated; 0-10 = half-star precision.
   int rating = -1;
