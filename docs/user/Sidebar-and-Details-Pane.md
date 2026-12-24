@@ -388,10 +388,12 @@ flattening into a blob.
 
 On Linux, a launcher import set to *This collection's own artwork* that has no
 artwork yet shows the icon of the launcher installed on your computer — Steam's
-icon for a Steam import, for example. Artwork you scrape or a custom icon you
-set replaces it. If the launcher has no icon installed, the row shows no icon.
-Imports from the applications menu, ES-DE or a ROM folder don't come from one
-launcher, so they only ever show their own artwork.
+icon for a Steam import, for example. A launcher installed as a Flatpak counts
+too, and **Show an icon beside this collection's name** has to be ticked.
+Artwork you scrape or a custom icon you set replaces it. If the launcher has no
+icon installed, the row shows no icon. Imports from the applications menu, ES-DE
+or a ROM folder don't come from one launcher, so they only ever show their own
+artwork.
 
 Re-running the apply **corrects** these rows: a shell or launcher import that
 picked up a wrong system in an earlier run has it cleared, not preserved. A

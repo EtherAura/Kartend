@@ -9,6 +9,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 
+#include "desktopentry.h"
 #include "launchericon.h"
 #include "launcherimportservice.h"
 
@@ -24,6 +25,51 @@ QString appIcon(const QTemporaryDir &root, const QString &iconName,
   image.fill(Qt::magenta);
   return QDir().mkpath(QFileInfo(path).absolutePath()) && image.save(path);
 }
+
+// Sets one environment variable and puts the previous state back at the end.
+class ScopedEnv {
+public:
+  ScopedEnv(const char *name, const QString &value)
+      : m_name(name), m_wasSet(qEnvironmentVariableIsSet(name)), m_previous(qgetenv(name)) {
+    set(value);
+  }
+  ~ScopedEnv() {
+    if (m_wasSet) {
+      qputenv(m_name, m_previous);
+    } else {
+      qunsetenv(m_name);
+    }
+  }
+  void set(const QString &value) const { qputenv(m_name, QFile::encodeName(value)); }
+  Q_DISABLE_COPY_MOVE(ScopedEnv)
+
+private:
+  const char *m_name;
+  bool m_wasSet;
+  QByteArray m_previous;
+};
+
+// The session LauncherIcon::defaultShareRoots() sees while this object lives.
+// /var/lib/flatpak has a fixed path, so its export folder may be listed as well.
+struct StagedSession {
+  QTemporaryDir home;
+  QTemporaryDir dataHome;
+  QTemporaryDir dataDir;
+  ScopedEnv homeEnv{"HOME", home.path()};
+  ScopedEnv dataHomeEnv{"XDG_DATA_HOME", dataHome.path()};
+  ScopedEnv dataDirsEnv{"XDG_DATA_DIRS", dataDir.path()};
+
+  [[nodiscard]] bool isValid() const {
+    return home.isValid() && dataHome.isValid() && dataDir.isValid();
+  }
+  // The user's Flatpak export folder. It counts once it has `applications`.
+  [[nodiscard]] QString flatpakExports() const {
+    return home.filePath(QStringLiteral(".local/share/flatpak/exports/share"));
+  }
+  [[nodiscard]] QString flatpakApplications() const {
+    return flatpakExports() + QStringLiteral("/applications");
+  }
+};
 
 } // namespace
 
@@ -41,6 +87,10 @@ private slots:
   void earlierShareRootWins();
   void directoryInPlaceOfTheIconIsSkipped();
   void brokenLinkIsSkipped();
+  void shareRootsEndWithTheUsersFlatpakExports();
+  void shareRootsListFlatpakExportsOnce_data();
+  void shareRootsListFlatpakExportsOnce();
+  void shareRootsNeedAFlatpakApplicationsFolder();
 };
 
 void TestLauncherIcon::findsEachLaunchersIcon_data() {
@@ -183,6 +233,103 @@ void TestLauncherIcon::brokenLinkIsSkipped() {
   // Flatpak exports are links; one with a live target is the icon.
   QVERIFY(writePng(target));
   QCOMPARE(LauncherIcon::findInstalled(steam, {root.path()}), linked);
+#endif
+}
+
+void TestLauncherIcon::shareRootsEndWithTheUsersFlatpakExports() {
+  const StagedSession session;
+  QVERIFY(session.isValid());
+  QVERIFY(QDir().mkpath(session.flatpakApplications()));
+#ifdef Q_OS_WIN
+  QCOMPARE(LauncherIcon::defaultShareRoots(), QStringList());
+#else
+  const QStringList environment{session.dataHome.path(), session.dataDir.path()};
+  const auto check = [&session](const QStringList &environmentRoots) {
+    const QStringList roots = LauncherIcon::defaultShareRoots();
+    QCOMPARE(roots.mid(0, environmentRoots.size()), environmentRoots);
+    QCOMPARE(roots.last(), session.flatpakExports());
+    QCOMPARE(roots.count(session.flatpakExports()), 1);
+  };
+  check(environment);
+
+  // A folder whose longer name begins with the export folder's is another folder.
+  const QString longer = session.flatpakExports() + QStringLiteral("-old");
+  QVERIFY(QDir().mkpath(longer));
+  session.dataDirsEnv.set(longer);
+  check({session.dataHome.path(), longer});
+  session.dataDirsEnv.set(session.dataDir.path());
+
+  session.homeEnv.set(session.home.path() + QLatin1Char('/'));
+  check(environment);
+
+  // Both variables empty: the defaults of the XDG specification come first.
+  session.dataHomeEnv.set(QString());
+  session.dataDirsEnv.set(QString());
+  check(DesktopEntryFile::defaultShareRoots());
+
+  // A home folder may have any name.
+  const QString oddHome = session.home.filePath(QStringLiteral("two\nlines"));
+  const QString oddExports = oddHome + QStringLiteral("/.local/share/flatpak/exports/share");
+  QVERIFY(QDir().mkpath(oddExports + QStringLiteral("/applications")));
+  session.homeEnv.set(oddHome);
+  QCOMPARE(LauncherIcon::defaultShareRoots().last(), oddExports);
+#endif
+}
+
+void TestLauncherIcon::shareRootsListFlatpakExportsOnce_data() {
+  QTest::addColumn<QString>("suffix");
+  QTest::newRow("as it is") << QString();
+  QTest::newRow("trailing slash") << QStringLiteral("/");
+  QTest::newRow("two trailing slashes") << QStringLiteral("//");
+  QTest::newRow("dot") << QStringLiteral("/.");
+}
+
+void TestLauncherIcon::shareRootsListFlatpakExportsOnce() {
+#ifdef Q_OS_WIN
+  QSKIP("LauncherIcon::defaultShareRoots() reports no roots on Windows");
+#else
+  QFETCH(QString, suffix);
+  const StagedSession session;
+  QVERIFY(session.isValid());
+  QVERIFY(QDir().mkpath(session.flatpakApplications()));
+  session.dataDirsEnv.set(session.flatpakExports() + suffix + QLatin1Char(':') +
+                          session.dataDir.path());
+
+  // It keeps the place the environment gives it.
+  const QStringList expected{session.dataHome.path(), session.flatpakExports(),
+                             session.dataDir.path()};
+  const QStringList roots = LauncherIcon::defaultShareRoots();
+  QCOMPARE(roots.mid(0, expected.size()), expected);
+  QCOMPARE(roots.count(session.flatpakExports()), 1);
+#endif
+}
+
+void TestLauncherIcon::shareRootsNeedAFlatpakApplicationsFolder() {
+#ifdef Q_OS_WIN
+  QSKIP("LauncherIcon::defaultShareRoots() reports no roots on Windows");
+#else
+  const StagedSession session;
+  QVERIFY(session.isValid());
+  const QString exports = session.flatpakExports();
+  const QString applications = session.flatpakApplications();
+  QVERIFY(!LauncherIcon::defaultShareRoots().contains(exports));
+
+  QVERIFY(QDir().mkpath(exports));
+  QVERIFY(!LauncherIcon::defaultShareRoots().contains(exports));
+
+  // A file, and a link to nothing, in the folder's place.
+  QVERIFY(writePng(session.home.filePath(QStringLiteral("file.png"))));
+  QVERIFY(QFile::rename(session.home.filePath(QStringLiteral("file.png")), applications));
+  QVERIFY(!LauncherIcon::defaultShareRoots().contains(exports));
+  QVERIFY(QFile::remove(applications));
+
+  const QString target = session.home.filePath(QStringLiteral("elsewhere"));
+  QVERIFY(QFile::link(target, applications));
+  QVERIFY(!LauncherIcon::defaultShareRoots().contains(exports));
+
+  // The same link once it leads to a folder.
+  QVERIFY(QDir().mkpath(target));
+  QCOMPARE(LauncherIcon::defaultShareRoots().last(), exports);
 #endif
 }
 

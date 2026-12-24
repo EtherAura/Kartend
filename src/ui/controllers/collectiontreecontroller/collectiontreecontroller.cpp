@@ -29,7 +29,6 @@
 #include "collection/collectiontreemodel.h"
 #include "collection/typehelpers.h"
 #include "colorcontrast.h"
-#include "desktopentry.h"
 #include "inavigationmanager.h"
 #include "isessionmanager.h"
 #include "kdecolorscheme.h"
@@ -1880,7 +1879,7 @@ void CollectionTreeController::refreshIcons() {
     const auto known = launcherIconPaths.constFind(importSource);
     if (known != launcherIconPaths.constEnd()) return *known;
     const QString iconPath =
-        LauncherIcon::findInstalled(importSource, DesktopEntryFile::defaultShareRoots());
+        LauncherIcon::findInstalled(importSource, LauncherIcon::defaultShareRoots());
     launcherIconPaths.insert(importSource, iconPath);
     return iconPath;
   };

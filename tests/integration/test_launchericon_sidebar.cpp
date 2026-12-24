@@ -2,6 +2,7 @@
 
 #include "collection/collectionconfig.h"
 #include "collectiontreecontroller.h"
+#include "launchericon.h"
 #include "launcherimportservice.h"
 #include "mainwindow.h"
 #include "mocks/mockedmainwindowfixture.h"
@@ -62,11 +63,14 @@ private:
   QByteArray m_previous;
 };
 
-// The only share roots there are while this object lives. Declare it before the
-// Sidebar, so the window is gone before the environment is restored.
+// The only share roots there are while this object lives, but for a system-wide
+// Flatpak installation. Declare it before the Sidebar, so the window is gone
+// before the environment is restored.
 struct StagedShareRoots {
+  QTemporaryDir home;
   QTemporaryDir dataHome;
   QTemporaryDir dataDir;
+  ScopedEnv homeEnv{"HOME", home.path().toLocal8Bit()};
   ScopedEnv dataHomeEnv{"XDG_DATA_HOME", dataHome.path().toLocal8Bit()};
   ScopedEnv dataDirsEnv{"XDG_DATA_DIRS", dataDir.path().toLocal8Bit()};
 
@@ -75,6 +79,15 @@ struct StagedShareRoots {
   }
   [[nodiscard]] bool installSteamIcon() const {
     return dataHome.isValid() && dataDir.isValid() && writeArt(steamIcon(), QColor(255, 0, 255));
+  }
+  // Steam as `flatpak install --user` leaves it: neither XDG variable names the
+  // export folder.
+  [[nodiscard]] bool installFlatpakSteamIcon() const {
+    const QString exports = home.filePath(QStringLiteral(".local/share/flatpak/exports/share"));
+    return home.isValid() && QDir().mkpath(exports + QStringLiteral("/applications")) &&
+           writeArt(exports +
+                        QStringLiteral("/icons/hicolor/64x64/apps/com.valvesoftware.Steam.png"),
+                    QColor(255, 0, 255));
   }
 };
 
@@ -146,7 +159,7 @@ private:
 void TestLauncherIconSidebar::initTestCase() {
 #ifdef Q_OS_WIN
   QSKIP("Installed icons are looked up in the XDG share roots, and "
-        "DesktopEntryFile::defaultShareRoots() reports none on Windows");
+        "LauncherIcon::defaultShareRoots() reports none on Windows");
 #endif
 }
 
@@ -163,6 +176,22 @@ void TestLauncherIconSidebar::steamImport_drawsTheInstalledIconAtTheConfiguredSi
            qPrintable(QStringLiteral("icon height %1px should be about the configured %2px")
                           .arg(icon.height())
                           .arg(kGlyphSize)));
+}
+
+void TestLauncherIconSidebar::steamImport_drawsTheIconOfAFlatpakOnlyInstall() {
+  const StagedShareRoots roots;
+  // Nothing is staged yet, so an icon found now is a system-wide Flatpak's. That
+  // folder comes before the user's, and its Steam would be drawn instead.
+  if (!LauncherIcon::findInstalled(QString::fromLatin1(LauncherImportService::kSourceSteam),
+                                   LauncherIcon::defaultShareRoots())
+           .isEmpty()) {
+    QSKIP("Steam is installed as a system-wide Flatpak on this machine");
+  }
+  QVERIFY(roots.installFlatpakSteamIcon());
+  Sidebar sidebar(importedFrom(LauncherImportService::kSourceSteam));
+  QVERIFY(sidebar.open());
+  QVERIFY2(!sidebar.drawn(isMagenta).isEmpty(),
+           "a Steam import must draw the icon of a Steam installed only as a Flatpak");
 }
 
 void TestLauncherIconSidebar::ownArtwork_winsOverTheInstalledIcon() {

@@ -5,14 +5,19 @@
 
 // Kartend-lthng: a launcher import with no artwork draws the installed
 // launcher's icon in the sidebar. Pixel tests against the real MainWindow, with
-// the XDG share roots pointed at temporary directories so that the icons this
-// machine has installed never take part.
+// HOME and the XDG share roots pointed at temporary directories. The system-wide
+// Flatpak export folder has a fixed path and cannot be staged; no case takes one
+// of its icons for the staged art.
 class TestLauncherIconSidebar : public QObject {
   Q_OBJECT
 private slots:
   void initTestCase();
 
   void steamImport_drawsTheInstalledIconAtTheConfiguredSize();
+
+  // Steam installed only as a Flatpak, in a session whose XDG_DATA_DIRS does not
+  // list Flatpak's export folder.
+  void steamImport_drawsTheIconOfAFlatpakOnlyInstall();
 
   // Both earlier sources win over the launcher's icon.
   void ownArtwork_winsOverTheInstalledIcon();

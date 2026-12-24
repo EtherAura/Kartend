@@ -1,9 +1,11 @@
 #include "launchericon.h"
 
+#include <QDir>
 #include <QFileInfo>
 #include <QHash>
 
 #include "desktopentry.h"
+#include "flatpaklibrary.h"
 
 namespace LauncherIcon {
 
@@ -30,6 +32,25 @@ auto iconNames(const QString &importSource) -> QStringList {
 }
 
 } // namespace
+
+auto defaultShareRoots() -> QStringList {
+#ifdef Q_OS_WIN
+  // Flatpak and the XDG menu are Linux desktop concepts; see
+  // DesktopEntryFile::defaultShareRoots().
+  return {};
+#else
+  // Already cleaned and free of duplicates.
+  QStringList roots = DesktopEntryFile::defaultShareRoots();
+  const QStringList exportRoots = FlatpakLibrary::defaultExportRoots();
+  for (const QString &exportRoot : exportRoots) {
+    const QString root = QDir::cleanPath(exportRoot);
+    if (!roots.contains(root)) {
+      roots.append(root);
+    }
+  }
+  return roots;
+#endif
+}
 
 auto findInstalled(const QString &importSource, const QStringList &shareRoots) -> QString {
   const QStringList names = iconNames(importSource);

@@ -14,9 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the Windows installer or download the portable ZIP after a checksum check.
   Package-managed installations show the release page.
 - On Linux, a collection imported from a launcher such as Steam or Lutris can
-  show the installed launcher's icon in the sidebar. It appears when the
-  collection's **System** is set to **This collection's own artwork** and it has
-  no artwork yet.
+  show the installed launcher's icon in the sidebar, also when the launcher is
+  installed as a Flatpak. It appears when **Show an icon beside this
+  collection's name** is ticked, the collection's **System** is set to **This
+  collection's own artwork** and it has no artwork yet.
 
 ### Changed
 
