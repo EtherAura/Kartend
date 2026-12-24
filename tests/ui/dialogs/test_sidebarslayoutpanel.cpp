@@ -5,6 +5,10 @@
 // "None" row in that case and save an empty name. These tests drive the real
 // panel (never shown) against a miniature assets tree and check the values
 // save() writes into the working collection.
+//
+// They also cover the saved SET going missing (the collection must fall back
+// to Automatic, not to the set of the collection shown before it) and what a
+// listener of changed() sees after Detect.
 
 #include "sidebarslayoutpanel.h"
 
@@ -15,6 +19,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDir>
+#include <QFile>
 #include <QImage>
 #include <QLabel>
 #include <QLineEdit>
@@ -49,6 +54,19 @@ private slots:
   void typedTextThatMatchesNoRow_keepsTheUnlistedSystem();
   void statusMessage_namesTheMissingSystem();
 
+  void savedSetNotOffered_showsAutomatic_data();
+  void savedSetNotOffered_showsAutomatic();
+  void savedSetNotOffered_listsTheAutomaticSetsSystems_data();
+  void savedSetNotOffered_listsTheAutomaticSetsSystems();
+  void setRemovedFromDisk_showsAutomatic();
+  void clear_endsOnAutomatic_data();
+  void clear_endsOnAutomatic();
+  void subjectChange_keepsASetThatStaysEligible();
+  void detect_announcesTheFinalState_data();
+  void detect_announcesTheFinalState();
+  void detect_thatChangesNothing_isSilent_data();
+  void detect_thatChangesNothing_isSilent();
+
 private:
   void writeSystem(const QString &pack, const QString &system);
 
@@ -60,6 +78,7 @@ namespace {
 
 constexpr int kNoneRow = 0;
 constexpr int kArtworkRow = 1;
+constexpr int kAutomaticRow = 0; // in the list of sets
 
 QString gameBoy() {
   return QStringLiteral("Nintendo - Game Boy");
@@ -98,6 +117,12 @@ SystemIconSettings icon(const QString &system, const QString &set, bool autoDete
   out.systemName = system;
   out.packOverride = set;
   out.systemAutoDetected = autoDetected;
+  return out;
+}
+
+SystemIconSettings icon(const QString &system, const QString &set, SystemIconSubject subject) {
+  SystemIconSettings out = icon(system, set);
+  out.subject = subject;
   return out;
 }
 
@@ -149,6 +174,18 @@ struct Fixture {
     panel.load();
   }
   bool lists(const QString &system) const { return systems()->findData(system) >= 0; }
+  /// The systems on offer, without the None and artwork rows.
+  QStringList listedSystems() const {
+    QStringList out;
+    for (int i = kArtworkRow + 1; i < systems()->count(); ++i)
+      out << systems()->itemData(i).toString();
+    return out;
+  }
+  void verifyShowsAutomatic() const {
+    QCOMPARE(sets()->currentIndex(), kAutomaticRow);
+    QCOMPARE(sets()->currentText(), sets()->itemText(kAutomaticRow));
+    QVERIFY(sets()->currentData().toString().isEmpty());
+  }
 
   /// What save() writes for the current collection.
   SystemIconSettings saved() {
@@ -187,6 +224,12 @@ void TestSidebarsLayoutPanel::initTestCase() {
   writeSystem(systematic(), gameBoy());
   writeSystem(dotArt(), gameBoy());
   writeSystem(dotArt(), genesis());
+
+  // Neither of these is a set, though a saved value may name them.
+  const QString root = m_assets + QStringLiteral("/xmb/");
+  QVERIFY(QDir().mkpath(root + QStringLiteral("empty-set/png")));
+  QFile file(root + QStringLiteral("a-file"));
+  QVERIFY(file.open(QIODevice::WriteOnly));
 }
 
 void TestSidebarsLayoutPanel::assetsTree_offersSetsWithDifferentSystems() {
@@ -496,6 +539,248 @@ void TestSidebarsLayoutPanel::statusMessage_namesTheMissingSystem() {
   QVERIFY(f.status().contains(genesis()));
   f.systems()->setCurrentIndex(kNoneRow);
   QVERIFY(f.status().isEmpty());
+}
+
+void TestSidebarsLayoutPanel::savedSetNotOffered_showsAutomatic_data() {
+  // `first` always names a set that `second`'s subject offers too: that is the
+  // set which used to stay selected.
+  QTest::addColumn<SystemIconSettings>("first");
+  QTest::addColumn<SystemIconSettings>("second");
+  const SystemIconSettings controller = icon(gameBoy(), flatui());
+  const auto missing = [](const QString &set) { return icon(genesis(), set, true); };
+  QTest::newRow("not installed") << controller << missing(QStringLiteral("retrosystem"));
+  QTest::newRow("longer than an installed name") << controller << missing(flatui() + "-old");
+  QTest::newRow("part of an installed name") << controller << missing(QStringLiteral("flat"));
+  QTest::newRow("installed name in another case") << controller << missing(flatui().toUpper());
+  QTest::newRow("newline inside") << controller << missing(flatui() + "\n" + pixel());
+  QTest::newRow("folder without icons") << controller << missing(QStringLiteral("empty-set"));
+  QTest::newRow("file instead of a folder") << controller << missing(QStringLiteral("a-file"));
+  QTest::newRow("system not in the automatic set either")
+      << controller << icon(superNintendo(), QStringLiteral("retrosystem"));
+  QTest::newRow("filtered out by the subject")
+      << icon(gameBoy(), dotArt(), SystemIconSubject::Console)
+      << icon(gameBoy(), monochrome(), SystemIconSubject::Console);
+  QTest::newRow("filtered out, first shows media")
+      << icon(gameBoy(), dotArt(), SystemIconSubject::Content)
+      << icon(genesis(), monochrome(), SystemIconSubject::Console);
+  QTest::newRow("console set under Controller")
+      << controller << icon(genesis(), dotArt(), SystemIconSubject::Controller);
+  QTest::newRow("not installed, media")
+      << icon(gameBoy(), dotArt(), SystemIconSubject::Content)
+      << icon(genesis(), QStringLiteral("retrosystem"), SystemIconSubject::Content);
+}
+
+void TestSidebarsLayoutPanel::savedSetNotOffered_showsAutomatic() {
+  QFETCH(SystemIconSettings, first);
+  QFETCH(SystemIconSettings, second);
+  SystemIconSettings expected = second;
+  expected.packOverride.clear();
+
+  Fixture f(m_assets, {first, second});
+  QCOMPARE(f.sets()->currentData().toString(), first.packOverride);
+
+  f.switchTo(1);
+  QCOMPARE(f.sets()->findData(second.packOverride), -1);
+  f.verifyShowsAutomatic();
+  // Everything else the collection had is untouched, its system included.
+  QVERIFY(f.saved() == expected);
+  QCOMPARE(f.saved().systemName, second.systemName);
+
+  // The first collection still has its own set, and passing through it again
+  // does not hand it to the second.
+  f.switchTo(0);
+  QCOMPARE(f.sets()->currentData().toString(), first.packOverride);
+  QVERIFY(f.saved() == first);
+  f.switchTo(1);
+  f.verifyShowsAutomatic();
+  QVERIFY(f.saved() == expected);
+}
+
+void TestSidebarsLayoutPanel::savedSetNotOffered_listsTheAutomaticSetsSystems_data() {
+  QTest::addColumn<SystemIconSubject>("subject");
+  QTest::addColumn<QString>("firstSet");
+  QTest::addColumn<QStringList>("firstSystems");
+  QTest::addColumn<QString>("secondSet");
+  QTest::addColumn<QStringList>("automaticSystems");
+  const QStringList inFlatui{gameBoy(), superNintendo()};
+  const QStringList inMonochrome{gameBoy(), genesis()};
+  QTest::newRow("Controller") << SystemIconSubject::Controller << flatui() << inFlatui << dotArt()
+                              << inMonochrome;
+  QTest::newRow("Console") << SystemIconSubject::Console << dotArt()
+                           << QStringList{gameBoy(), genesis()} << monochrome()
+                           << QStringList{gameBoy()};
+  QTest::newRow("Content") << SystemIconSubject::Content << flatui() << inFlatui
+                           << QStringLiteral("retrosystem") << inMonochrome;
+}
+
+void TestSidebarsLayoutPanel::savedSetNotOffered_listsTheAutomaticSetsSystems() {
+  QFETCH(SystemIconSubject, subject);
+  QFETCH(QString, firstSet);
+  QFETCH(QStringList, firstSystems);
+  QFETCH(QString, secondSet);
+  QFETCH(QStringList, automaticSystems);
+  Fixture f(m_assets, {icon(gameBoy(), firstSet, subject), icon(gameBoy(), secondSet, subject)});
+  QCOMPARE(f.listedSystems(), firstSystems);
+  f.switchTo(1);
+  QCOMPARE(f.listedSystems(), automaticSystems);
+  QCOMPARE(f.systems()->currentData().toString(), gameBoy());
+  QVERIFY2(f.status().isEmpty(), qPrintable(f.status()));
+}
+
+void TestSidebarsLayoutPanel::setRemovedFromDisk_showsAutomatic() {
+  // One collection, and its set goes away between two visits: here the stale
+  // selection is the collection's own.
+  const QString other = QStringLiteral("only-here");
+  writeSystem(other, superNintendo());
+  Fixture f(m_assets, {icon(superNintendo(), other), icon(gameBoy(), flatui())});
+  QCOMPARE(f.sets()->currentData().toString(), other);
+  QVERIFY(QDir(m_assets + QStringLiteral("/xmb/") + other).removeRecursively());
+  f.panel.load();
+  f.verifyShowsAutomatic();
+  QVERIFY(f.saved() == icon(superNintendo(), QString()));
+
+  f.switchTo(1);
+  QCOMPARE(f.saved().packOverride, flatui());
+}
+
+void TestSidebarsLayoutPanel::clear_endsOnAutomatic_data() {
+  QTest::addColumn<SystemIconSettings>("shown");
+  QTest::newRow("controller set") << icon(gameBoyAdvance(), pixel());
+  QTest::newRow("controller set, system unlisted") << icon(genesis(), flatui());
+  QTest::newRow("console set") << icon(genesis(), dotArt(), SystemIconSubject::Console);
+  QTest::newRow("shown for media") << icon(gameBoy(), flatui(), SystemIconSubject::Content);
+  QTest::newRow("already automatic") << icon(gameBoy(), QString());
+}
+
+void TestSidebarsLayoutPanel::clear_endsOnAutomatic() {
+  QFETCH(SystemIconSettings, shown);
+  Fixture f(m_assets, {shown, SystemIconSettings{}});
+  QCOMPARE(f.sets()->currentData().toString(), shown.packOverride);
+  f.panel.clear();
+  f.verifyShowsAutomatic();
+  QCOMPARE(f.listedSystems(), (QStringList{gameBoy(), genesis()}));
+  f.idx = 1;
+  QVERIFY(f.saved() == SystemIconSettings{});
+}
+
+void TestSidebarsLayoutPanel::subjectChange_keepsASetThatStaysEligible() {
+  Fixture f(m_assets,
+            {icon(gameBoy(), flatui()), icon(gameBoy(), dotArt(), SystemIconSubject::Console),
+             icon(gameBoy(), QStringLiteral("retrosystem"))});
+  const auto verifySet = [&f](const QString &set) {
+    QCOMPARE(f.sets()->currentData().toString(), set);
+    QCOMPARE(f.saved().packOverride, set);
+  };
+  f.chooseSubject(SystemIconSubject::Content); // offers every set
+  verifySet(flatui());
+  QVERIFY(f.lists(superNintendo()));
+  f.chooseSubject(SystemIconSubject::Controller);
+  verifySet(flatui());
+  f.chooseSubject(SystemIconSubject::Console);
+  verifySet(QString());
+
+  f.switchTo(1);
+  f.chooseSubject(SystemIconSubject::Content);
+  verifySet(dotArt());
+  f.chooseSubject(SystemIconSubject::Console);
+  verifySet(dotArt());
+  f.chooseSubject(SystemIconSubject::Controller);
+  verifySet(QString());
+
+  // Fallen back to Automatic: no subject brings another collection's set in.
+  f.switchTo(2);
+  for (const SystemIconSubject subject :
+       {SystemIconSubject::Content, SystemIconSubject::Console, SystemIconSubject::Controller}) {
+    f.chooseSubject(subject);
+    verifySet(QString());
+  }
+}
+
+void TestSidebarsLayoutPanel::detect_announcesTheFinalState_data() {
+  QTest::addColumn<SystemIconSettings>("before");
+  QTest::newRow("row already selected") << icon(gameBoy(), flatui(), false);
+  QTest::newRow("row already selected, automatic set") << icon(gameBoy(), QString(), false);
+  QTest::newRow("another row, picked by hand") << icon(superNintendo(), flatui(), false);
+  QTest::newRow("another row, detected before") << icon(superNintendo(), flatui(), true);
+  QTest::newRow("None") << icon(QString(), flatui(), false);
+  QTest::newRow("unlisted system") << icon(genesis(), flatui(), true);
+  SystemIconSettings artwork = icon(QString(), flatui());
+  artwork.useCollectionArtwork = true;
+  QTest::newRow("artwork") << artwork;
+  SystemIconSettings off = icon(gameBoy(), flatui(), true);
+  off.enabled = false;
+  QTest::newRow("only switched off") << off;
+  off.systemName = superNintendo();
+  off.systemAutoDetected = false;
+  QTest::newRow("another row and switched off") << off;
+}
+
+void TestSidebarsLayoutPanel::detect_announcesTheFinalState() {
+  QFETCH(SystemIconSettings, before);
+  SystemIconSettings expected = before;
+  expected.enabled = true;
+  expected.systemName = gameBoy();
+  expected.useCollectionArtwork = false;
+  expected.systemAutoDetected = true;
+
+  QList<SystemIconSettings> announced;
+  Fixture f(m_assets, {before});
+  f.cols[0].name = QStringLiteral("Game Boy");
+  // The dialog does the same: it saves on changed() and compares the result.
+  connect(&f.panel, &SidebarsLayoutPanel::changed, &f.panel,
+          [&f, &announced]() { announced.append(f.saved()); });
+  // The button is off while the icon is; the rows with the icon switched off
+  // cover the handler's own switching on.
+  f.panel.findChild<QPushButton *>(QStringLiteral("systemIconDetectButton"))->setEnabled(true);
+  f.clickDetect();
+
+  QVERIFY(!announced.isEmpty());
+  QCOMPARE(announced.last().systemName, gameBoy());
+  QVERIFY(announced.last().systemAutoDetected);
+  QVERIFY(announced.last().enabled);
+  QVERIFY(announced.last() == expected);
+  QVERIFY(f.saved() == expected);
+  QCOMPARE(f.systems()->currentText(), gameBoy());
+  QVERIFY2(f.status().isEmpty(), qPrintable(f.status()));
+
+  // A pick after that is the user's again, and is announced as such. Which
+  // other system there is to pick depends on the set shown.
+  const QStringList listed = f.listedSystems();
+  QVERIFY(!listed.isEmpty());
+  const QString picked = listed.last();
+  QVERIFY(picked != gameBoy());
+  f.systems()->setCurrentIndex(f.systems()->findData(picked));
+  QCOMPARE(announced.last().systemName, picked);
+  QVERIFY(!announced.last().systemAutoDetected);
+}
+
+void TestSidebarsLayoutPanel::detect_thatChangesNothing_isSilent_data() {
+  QTest::addColumn<QString>("name");
+  QTest::addColumn<SystemIconSettings>("before");
+  const QString noMatch = QStringLiteral("Holiday Photos");
+  QTest::newRow("no match, picked by hand") << noMatch << icon(gameBoy(), flatui(), false);
+  QTest::newRow("no match, detected before") << noMatch << icon(gameBoy(), flatui(), true);
+  QTest::newRow("no match, unlisted system") << noMatch << icon(genesis(), flatui(), false);
+  QTest::newRow("no match, None") << noMatch << icon(QString(), QString(), false);
+  QTest::newRow("empty name") << QString() << icon(gameBoy(), flatui(), false);
+  QTest::newRow("same answer as before")
+      << QStringLiteral("Game Boy") << icon(gameBoy(), flatui(), true);
+}
+
+void TestSidebarsLayoutPanel::detect_thatChangesNothing_isSilent() {
+  QFETCH(QString, name);
+  QFETCH(SystemIconSettings, before);
+  Fixture f(m_assets, {before});
+  f.cols[0].name = name;
+  QSignalSpy changed(&f.panel, &SidebarsLayoutPanel::changed);
+  f.clickDetect();
+  QCOMPARE(changed.count(), 0);
+  QVERIFY(f.saved() == before);
+
+  // Nor with no collection selected.
+  f.idx = -1;
+  f.clickDetect();
+  QCOMPARE(changed.count(), 0);
 }
 
 QTEST_MAIN(TestSidebarsLayoutPanel)

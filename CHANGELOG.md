@@ -162,6 +162,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Saving a collection's settings no longer clears the **System** chosen for its sidebar
   icon when the selected icon set has no icon for that system. The system also stays
   chosen while you switch between icon sets.
+- In **Settings → Sidebar**, a collection whose sidebar icon set is no longer available
+  now shows **Automatic**. Before, it could show the icon set of the collection you had
+  selected before it, and saving gave it that set.
 - With runtime detection on, Kartend now counts play time for items launched
   from an archive or a multi-disc playlist with archived discs.
 - Smart playlists with a **By collection** rule keep showing their games
