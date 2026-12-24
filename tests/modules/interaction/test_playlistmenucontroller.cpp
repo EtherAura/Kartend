@@ -130,6 +130,11 @@ public:
                                                     const QString &outPath) const override {
     exportedM3uPaths.append(outPath);
     Q_UNUSED(playlistId)
+    if (failExport) {
+      return ErrorUtils::ErrorContext::error(ErrorUtils::ErrorCode::FileWriteError,
+                                             QStringLiteral("forced M3U export failure"),
+                                             QStringLiteral("FakePlaylistManager"));
+    }
     return 2;
   }
 
@@ -212,6 +217,7 @@ struct Harness {
   PlaylistMenuController controller;
 
   QStringList warnings;
+  QString lastWarningMessage;
   QStringList infos;
 
   Harness() {
@@ -221,7 +227,10 @@ struct Harness {
     setup.ctx = &ctx;
     setup.collections = &collections;
     setup.currentCollectionIndex = &currentIndex;
-    setup.dialogs.warn = [this](const QString &title, const QString &) { warnings << title; };
+    setup.dialogs.warn = [this](const QString &title, const QString &message) {
+      warnings << title;
+      lastWarningMessage = message;
+    };
     setup.dialogs.info = [this](const QString &title, const QString &) { infos << title; };
     setup.dialogs.confirm = [](const QString &, const QString &) { return true; };
     setup.dialogs.confirmOverwrite = [](const QString &) { return true; };
@@ -279,6 +288,7 @@ private slots:
   void exportOverwriteConfirmation();
   void exportM3uShowsLossyInteropNote();
   void exportFailureWarns();
+  void exportM3uFailureWarns();
 
   // importPlaylistFromFile
   void importSniffsJsonByExtension();
@@ -608,6 +618,23 @@ void TestPlaylistMenuController::exportFailureWarns() {
   h.rewire();
   h.controller.exportPlaylistToFile(QStringLiteral("pl-1"), QStringLiteral("Mix"), /*asJson=*/true);
   QCOMPARE(h.warnings.size(), 1);
+  QVERIFY(h.infos.isEmpty());
+}
+
+void TestPlaylistMenuController::exportM3uFailureWarns() {
+  Harness h;
+  h.playlists.failExport = true;
+  const QString path = QStringLiteral("/tmp/kart_pl_export/road trip.m3u");
+  h.m_setup.dialogs.getSaveFileName = [path](const QString &, const QString &, const QString &) {
+    return path;
+  };
+  h.rewire();
+  h.controller.exportPlaylistToFile(QStringLiteral("pl-1"), QStringLiteral("Mix"),
+                                    /*asJson=*/false);
+  QCOMPARE(h.playlists.exportedM3uPaths, QStringList{path});
+  QVERIFY(h.playlists.exportedJsonPaths.isEmpty());
+  QCOMPARE(h.warnings, QStringList{QStringLiteral("Export Failed")});
+  QCOMPARE(h.lastWarningMessage, QStringLiteral("forced M3U export failure"));
   QVERIFY(h.infos.isEmpty());
 }
 
