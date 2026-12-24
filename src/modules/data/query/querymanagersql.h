@@ -11,6 +11,8 @@ namespace QuerySQL {
 constexpr const char *COLLECTION_INFO =
     "SELECT last_scanned, name, ext_signature, dir_signature FROM collections "
     "WHERE uuid = ?";
+constexpr const char *MARK_COLLECTION_FOR_RESCAN =
+    "UPDATE collections SET last_scanned = '' WHERE uuid = ?";
 constexpr const char *ITEM_PATH_CHECK = "SELECT path FROM items WHERE collection_uuid = ? LIMIT 1";
 // Kartend-d1l99: the artwork directory's own fingerprint, kept apart from
 // dir_signature because a change here warrants an artwork-only refresh, not
@@ -61,6 +63,8 @@ constexpr const char *UPDATE_COLLECTION_SCAN_METADATA =
 // shares the prepared statement across the whole scan.
 constexpr const char *UPDATE_COLLECTION_EXT_SIGNATURE =
     "UPDATE collections SET ext_signature = ? WHERE uuid = ?";
+constexpr const char *UPDATE_COLLECTION_DIR_SIGNATURE =
+    "UPDATE collections SET dir_signature = ? WHERE uuid = ?";
 constexpr const char *SELECT_STAGED_SCAN_RESULTS =
     "SELECT rowid, path, rel_path, name, last_modified, file_size, artwork_path "
     "FROM scanned_items WHERE rowid > ? ORDER BY rowid LIMIT ?";

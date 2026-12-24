@@ -117,7 +117,7 @@ auto NavigationManager::collectionHasDescendantWithMedia(int parentIndex) const 
   });
 }
 
-// Forces a full rescan of the collection by clearing cached data first
+// Mark the collection stale before reloading it on the scan worker.
 void NavigationManager::forceRescanCollection(int collectionIndex) {
   if (!m_collections || !databaseMgr() || collectionIndex < 0 ||
       collectionIndex >= (*m_collections).size()) {
@@ -129,7 +129,7 @@ void NavigationManager::forceRescanCollection(int collectionIndex) {
     m_loadingOverlay->show("Clearing cache...");
   }
 
-  // Clear cached items to force a fresh scan (async operation)
+  // The query worker marks the collection by UUID and keeps its committed items.
   const CollectionConfig &config = (*m_collections)[collectionIndex];
   QString mediaDir = SettingsUtils::expandConfigVariables(config.mediaDirectory, config.name);
   QString uuid = CollectionUtils::computeCollectionUuid(config.name, mediaDir);
@@ -147,9 +147,8 @@ void NavigationManager::forceRescanCollection(int collectionIndex) {
   // One-shot for OUR uuid, not for the first invalidation of anything: the
   // signal is shared, and a background launcher-enrichment refresh
   // invalidates OTHER collections' caches (Kartend-xkdxn's fix made that a
-  // routine occurrence). Firing on one of those would reload before this
-  // rescan's cache is actually cleared — the rescan would silently serve
-  // stale rows (Kartend-1fhgz).
+  // routine occurrence). Reloading before this collection is marked stale
+  // could silently skip the rescan (Kartend-1fhgz).
   m_cacheInvalidatedConnection =
       QObject::connect(databaseMgr(), &DatabaseManager::cacheInvalidated, this,
                        [this, uuid](const QString &invalidatedUuid) {
@@ -169,8 +168,6 @@ void NavigationManager::forceRescanCollection(int collectionIndex) {
                            int idx = m_pendingRescanCollectionIndex;
                            m_pendingRescanCollectionIndex = -1;
 
-                           // Now reload - ensureCollectionScanned will scan since cache is
-                           // cleared
                            safeReloadCollection(idx);
                          }
                        });

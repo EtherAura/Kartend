@@ -98,34 +98,28 @@ bool ScanService::collectionHasItems(const QString &uuid) {
 // stored directory signature against the filesystem. Returns true when a full
 // rescan is required, false to continue with the cheaper modified-items check.
 bool ScanService::subfolderDirNeedsRescan(const QString &uuid, const CollectionConfig &collection,
-                                          const QString &storedDirSignature,
-                                          const QDateTime &lastScanned) {
-  // If we have items in the database, validate the stored directory signature by
-  // checking a bounded set of sampled directories (cheap, avoids deep scans).
-  if (!collectionHasItems(uuid)) {
-    return true;
-  }
-
+                                          const QString &storedDirSignature) {
+  // A completed scan has a signature even after pruning the last item. Treating
+  // zero rows as stale here would start another scan on every completion reload.
   if (!storedDirSignature.trimmed().isEmpty()) {
     return !dirSignatureStillValid(collection.mediaDirectory, true, storedDirSignature);
   }
 
   // Older DBs may have no dir_signature. Avoid forcing a full rescan when items
   // already exist; seed a bounded signature from the filesystem.
+  if (!collectionHasItems(uuid)) {
+    return true;
+  }
   const QString seeded = seedDirSignatureFromFilesystem(collection.mediaDirectory,
                                                         DirSignatureTraversal::MediaSubfolders);
   if (seeded.trimmed().isEmpty()) {
     return true;
   }
 
-  // Preserve the existing last_scanned value while recording the signature.
-  QSqlQuery &meta = m_cache.get(QuerySQL::UPDATE_COLLECTION_SCAN_METADATA);
-  const QString lastScannedIso = lastScanned.isValid()
-                                     ? lastScanned.toString(Qt::ISODate)
-                                     : QDateTime::currentDateTime().toString(Qt::ISODate);
-  meta.bindValue(0, lastScannedIso);
-  meta.bindValue(1, seeded);
-  meta.bindValue(2, uuid);
+  // Only a committed scan can replace a pending last_scanned marker.
+  QSqlQuery &meta = m_cache.get(QuerySQL::UPDATE_COLLECTION_DIR_SIGNATURE);
+  meta.bindValue(0, seeded);
+  meta.bindValue(1, uuid);
   (void)execAndLog(meta, "Failed to seed dir_signature", "ScanService::needsRescan");
   return false;
 }
@@ -158,17 +152,14 @@ bool ScanService::needsRescan(int collectionIndex, const CollectionConfig &colle
     return true;
   }
 
-  QString storedName = query.value(1).toString();
-  QString storedSignature = query.value(2).toString();
-  QString storedDirSignature = query.value(3).toString();
-
-  // Capture lastScanned before any early returns that might invalidate query
-  // state
-  QDateTime lastScanned = QDateTime::fromString(query.value(0).toString(), Qt::ISODate);
-
-  if (storedName != collection.name) {
+  // Forced rescans leave last_scanned empty until the apply transaction commits.
+  // Check it before seeding signatures, even if the directory mtime is unchanged.
+  const QDateTime lastScanned = QDateTime::fromString(query.value(0).toString(), Qt::ISODate);
+  if (!lastScanned.isValid() || query.value(1).toString() != collection.name) {
     return true;
   }
+  const QString storedSignature = query.value(2).toString();
+  const QString storedDirSignature = query.value(3).toString();
 
   // If an older DB is missing ext_signature metadata, don't force a full
   // rescan. Seed it from the current config when items already exist.
@@ -208,7 +199,7 @@ bool ScanService::needsRescan(int collectionIndex, const CollectionConfig &colle
   // signature (bounded sampling — see subfolderDirNeedsRescan). Otherwise the
   // directory mtime is a sufficient cheap proxy for new/deleted files.
   if (collection.folderBrowsing.includeContentSubfolders) {
-    if (subfolderDirNeedsRescan(uuid, collection, storedDirSignature, lastScanned)) {
+    if (subfolderDirNeedsRescan(uuid, collection, storedDirSignature)) {
       return true;
     }
   } else {

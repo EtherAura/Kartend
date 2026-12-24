@@ -92,8 +92,8 @@ public:
   /// Reset cancellation flag (call before starting new scan)
   void resetScanCancellation();
 
-  /// Returns true when the collection's on-disk state diverges from what the
-  /// database has cached (signature change, mtime change, missing files, …).
+  /// Returns true for a pending forced scan or when the collection's on-disk
+  /// state diverges from the cached scan (signature, mtime, missing files, …).
   bool needsRescan(int collectionIndex, const CollectionConfig &collection);
 
   /// Walks the media directory (flat or recursive) and returns the discovered
@@ -160,8 +160,7 @@ private:
   void storeArtworkSignature(const QString &uuid, const CollectionConfig &collection);
   [[nodiscard]] bool subfolderDirNeedsRescan(const QString &uuid,
                                              const CollectionConfig &collection,
-                                             const QString &storedDirSignature,
-                                             const QDateTime &lastScanned);
+                                             const QString &storedDirSignature);
 
   // scanMediaDirectory's two arms, split out verbatim. scanSequential walks a
   // flat directory; scanParallel dispatches the recursive directory walk across

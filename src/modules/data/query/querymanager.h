@@ -95,10 +95,8 @@ public slots:
   void ensureScannedForContext(const CollectionContext &context,
                                const QList<CollectionConfig> &allCollections);
 
-  /// Invalidates collection cache on worker thread (async). Destructive: also
-  /// deletes the collection's item rows (the force-rescan path). For a
-  /// non-destructive cache drop after a background scan, use
-  /// invalidateQueryCaches() instead.
+  /// Drops query caches and marks the collection for a forced rescan. Committed
+  /// items and their usage stay in place until the scan applies its changes.
   void invalidateCollectionCache(const QString &collectionUuid);
 
   /// Drops this worker's in-memory + temp-table query caches (uuid temp table,
@@ -217,7 +215,7 @@ signals:
   void collectionScanSummary(const QString &collectionUuid, int itemsScanned, int itemsApplied,
                              bool success);
 
-  /// Emitted when collection cache has been invalidated
+  /// Emitted once the invalidation attempt finishes, including on write failure.
   void cacheInvalidated(const QString &collectionUuid);
 
 public:

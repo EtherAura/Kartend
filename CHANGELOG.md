@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Rescanning a collection, either manually or when a watched folder changes,
+  now keeps play counts and play time for files still in the collection.
 - Opening another collection right after clicking an item no longer brings
   back the old selection.
 - When a narrow window shows fewer columns than configured, the mouse wheel
