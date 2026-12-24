@@ -86,6 +86,7 @@ KartLink::LinkData bottlesStub(const BottlesLibrary::Program &program) {
   data.source = QStringLiteral("bottles");
   data.target = program.name;
   data.args = BottlesLibrary::stubLaunchArguments(program);
+  data.bottleDirectory = program.bottleDirectory;
   return data;
 }
 
@@ -160,6 +161,12 @@ private slots:
   void testBottlesSymlinkAliasStillLaunches();
   void testBottlesGuardIgnoresOtherStubs_data();
   void testBottlesGuardIgnoresOtherStubs();
+  // Kartend-smnfq: a stub made before a rename may name the other bottle now.
+  void testBottlesRenameBlocksTheOldShortcut();
+  void testBottlesRenameGuardFollowsLinkedBottles();
+  void testBottlesRenameGuardNeedsARecordedFolder_data();
+  void testBottlesRenameGuardNeedsARecordedFolder();
+  void testBottlesRenameGuardNeedsBothBottles();
 #endif
   void testManagedRootContainmentResistsTraversal();
 };
@@ -742,7 +749,9 @@ void TestLaunchCommandBuilder::testBottlesSharedNameBlocksLaunch() {
   QCOMPARE(programs.size(), 2);
   QCOMPARE(programs.at(0).executable, QStringLiteral("first.exe"));
   QCOMPARE(programs.at(1).executable, QStringLiteral("second.exe"));
-  QCOMPARE(bottlesStub(programs.at(0)), bottlesStub(programs.at(1)));
+  // Only the recorded folders differ, and those never reach the launcher.
+  QCOMPARE(bottlesStub(programs.at(0)).target, bottlesStub(programs.at(1)).target);
+  QCOMPARE(bottlesStub(programs.at(0)).args, bottlesStub(programs.at(1)).args);
 
   CollectionConfig collection;
   collection.name = QStringLiteral("Bottles");
@@ -929,6 +938,216 @@ void TestLaunchCommandBuilder::testBottlesGuardIgnoresOtherStubs() {
   QVERIFY2(cmd.isOk(), qPrintable(cmd.isError() ? cmd.error().message : QString()));
   QCOMPARE(cmd.value().arguments,
            (QStringList{"run", "-p", "Game"} + (managed ? args : QStringList())));
+}
+
+void TestLaunchCommandBuilder::testBottlesRenameBlocksTheOldShortcut() {
+  QTemporaryDir dataHome;
+  QVERIFY(dataHome.isValid());
+  const auto restore = preserveDataHome();
+  QVERIFY(qputenv("XDG_DATA_HOME", QFile::encodeName(dataHome.path())));
+  stageBottle(dataHome.path(), QStringLiteral("Gaming"), QStringLiteral("My Games"),
+              {{QStringLiteral("Game"), QStringLiteral("first.exe")}});
+  stageBottle(dataHome.path(), QStringLiteral("Gaming-2"), QStringLiteral("My Games"),
+              {{QStringLiteral("Game"), QStringLiteral("second.exe")}});
+  const auto programs = BottlesLibrary::installedPrograms(BottlesLibrary::defaultDataDir());
+  QCOMPARE(programs.size(), 2);
+  QCOMPARE(programs.at(1).executable, QStringLiteral("second.exe"));
+  const QString firstStub =
+      writeManagedStub(QStringLiteral("first.kartlink"), bottlesStub(programs.at(0)));
+  const QString secondStub =
+      writeManagedStub(QStringLiteral("second.kartlink"), bottlesStub(programs.at(1)));
+  QVERIFY(!firstStub.isEmpty() && !secondStub.isEmpty());
+  const auto ambiguous = buildBottlesCommand(secondStub);
+  QVERIFY(ambiguous.isError());
+
+  // Renamed in Bottles, not imported again: "My Games" is unique now, but the
+  // second shortcut still carries it and would start the first bottle's game.
+  stageBottle(dataHome.path(), QStringLiteral("Gaming-2"), QStringLiteral("Other"),
+              {{QStringLiteral("Game"), QStringLiteral("second.exe")}});
+  const auto stale = buildBottlesCommand(secondStub);
+  QVERIFY(stale.isError());
+  const QString message = stale.error().message;
+  QVERIFY2(message.contains(QStringLiteral("My Games")), qPrintable(message));
+  QVERIFY(message != ambiguous.error().message);
+
+  CollectionConfig collection;
+  collection.name = QStringLiteral("Bottles");
+  const LaunchPreview preview = LaunchCommandBuilder::previewLaunchCommand(
+      collection, plainLauncher(QStringLiteral("run -p %1")), secondStub);
+  QVERIFY(!preview.buildOk);
+  QCOMPARE(preview.buildError, message);
+  QCOMPARE(preview.warnings, QStringList{message});
+  QVERIFY(preview.arguments.isEmpty());
+
+  // The bottle that kept the name launches exactly as before.
+  const auto kept = buildBottlesCommand(firstStub);
+  QVERIFY2(kept.isOk(), qPrintable(kept.isError() ? kept.error().message : QString()));
+  QCOMPARE(kept.value().arguments, (QStringList{"run", "-p", "Game", "-b", "My Games", "--"}));
+
+  // Importing again writes the new name, and the game starts.
+  const auto renamed = BottlesLibrary::installedPrograms(BottlesLibrary::defaultDataDir());
+  QCOMPARE(renamed.size(), 2);
+  QCOMPARE(renamed.at(1).executable, QStringLiteral("second.exe"));
+  QCOMPARE(writeManagedStub(QStringLiteral("second.kartlink"), bottlesStub(renamed.at(1))),
+           secondStub);
+  const auto fresh = buildBottlesCommand(secondStub);
+  QVERIFY2(fresh.isOk(), qPrintable(fresh.isError() ? fresh.error().message : QString()));
+  QCOMPARE(fresh.value().arguments, (QStringList{"run", "-p", "Game", "-b", "Other", "--"}));
+}
+
+void TestLaunchCommandBuilder::testBottlesRenameGuardFollowsLinkedBottles() {
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString dataHome = dir.filePath(QStringLiteral("share"));
+  const QString disk = dir.filePath(QStringLiteral("disk"));
+  const auto restore = preserveDataHome();
+  QVERIFY(qputenv("XDG_DATA_HOME", QFile::encodeName(dataHome)));
+  const QList<QPair<QString, QString>> game = {{QStringLiteral("Game"), QStringLiteral("a.exe")}};
+  const QDir bottles(dataHome + QStringLiteral("/bottles/bottles"));
+  const QString moved = disk + QStringLiteral("/bottles/bottles/Moved");
+
+  // A bottle kept on another disk and linked into Bottles.
+  stageBottle(disk, QStringLiteral("Moved"), QStringLiteral("Gaming"), game);
+  QVERIFY(bottles.mkpath(QStringLiteral(".")));
+  const QString link = bottles.filePath(QStringLiteral("Gaming-2"));
+  QVERIFY(QFile::link(moved, link));
+  const auto programs = BottlesLibrary::installedPrograms(BottlesLibrary::defaultDataDir());
+  QCOMPARE(programs.size(), 1);
+  const KartLink::LinkData data = bottlesStub(programs.first());
+  QCOMPARE(data.bottleDirectory, QFileInfo(moved).canonicalFilePath());
+  const QString stub = writeManagedStub(QStringLiteral("Game.kartlink"), data);
+  QVERIFY(!stub.isEmpty());
+  QVERIFY(buildBottlesCommand(stub).isOk());
+
+  // Renamed, and another bottle takes the old name.
+  stageBottle(disk, QStringLiteral("Moved"), QStringLiteral("Other"), game);
+  QVERIFY(buildBottlesCommand(stub).isOk());
+  stageBottle(dataHome, QStringLiteral("Gaming"), QStringLiteral("Gaming"), game);
+  QVERIFY(buildBottlesCommand(stub).isError());
+
+  // The recorded folder replaced by a link to the bottle that has the name: the
+  // name means that bottle through either path.
+  QVERIFY(QDir(moved).removeRecursively());
+  QVERIFY(QFile::link(bottles.filePath(QStringLiteral("Gaming")), moved));
+  const auto aliased = buildBottlesCommand(stub);
+  QVERIFY2(aliased.isOk(), qPrintable(aliased.isError() ? aliased.error().message : QString()));
+  QCOMPARE(aliased.value().arguments, (QStringList{"run", "-p", "Game", "-b", "Gaming", "--"}));
+}
+
+void TestLaunchCommandBuilder::testBottlesRenameGuardNeedsARecordedFolder_data() {
+  QTest::addColumn<QString>("source");
+  QTest::addColumn<bool>("managed");
+  QTest::addColumn<QString>("directory"); // below the bottles folder
+  QTest::addColumn<bool>("launches");
+
+  const QString bottles = QStringLiteral("bottles");
+  const QString renamed = QStringLiteral("Gaming-2");
+  QTest::newRow("renamed-bottle") << bottles << true << renamed << false;
+  QTest::newRow("no-recorded-folder") << bottles << true << QString() << true;
+  QTest::newRow("missing-folder") << bottles << true << QStringLiteral("Gaming-22") << true;
+  QTest::newRow("file") << bottles << true << QStringLiteral("Gaming-2/bottle.yml") << true;
+  QTest::newRow("other-source") << QStringLiteral("lutris") << true << renamed << true;
+  QTest::newRow("longer-source") << QStringLiteral("bottles-extra") << true << renamed << true;
+  QTest::newRow("outside-managed-root") << bottles << false << renamed << true;
+}
+
+void TestLaunchCommandBuilder::testBottlesRenameGuardNeedsARecordedFolder() {
+  QFETCH(QString, source);
+  QFETCH(bool, managed);
+  QFETCH(QString, directory);
+  QFETCH(bool, launches);
+
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString dataHome = dir.filePath(QStringLiteral("share"));
+  const auto restore = preserveDataHome();
+  QVERIFY(qputenv("XDG_DATA_HOME", QFile::encodeName(dataHome)));
+  stageBottle(dataHome, QStringLiteral("Gaming"), QStringLiteral("Gaming"),
+              {{QStringLiteral("Game"), QStringLiteral("first.exe")}});
+  stageBottle(dataHome, QStringLiteral("Gaming-2"), QStringLiteral("Other"),
+              {{QStringLiteral("Game"), QStringLiteral("second.exe")}});
+
+  KartLink::LinkData data;
+  data.source = source;
+  data.target = QStringLiteral("Game");
+  data.args = {QStringLiteral("-b"), QStringLiteral("Gaming"), QStringLiteral("--")};
+  if (!directory.isEmpty()) {
+    const QString root =
+        QFileInfo(dataHome + QStringLiteral("/bottles/bottles")).canonicalFilePath();
+    data.bottleDirectory = root + QLatin1Char('/') + directory;
+  }
+  QString stub = dir.filePath(QStringLiteral("Game.kartlink"));
+  if (managed) {
+    stub = writeManagedStub(QStringLiteral("Game.kartlink"), data);
+    QVERIFY(!stub.isEmpty());
+  } else {
+    QVERIFY(KartLink::write(stub, data));
+  }
+
+  const auto cmd = buildBottlesCommand(stub);
+  QCOMPARE(cmd.isOk(), launches);
+  if (launches) {
+    QCOMPARE(cmd.value().arguments,
+             (QStringList{"run", "-p", "Game"} + (managed ? data.args : QStringList())));
+  }
+}
+
+void TestLaunchCommandBuilder::testBottlesRenameGuardNeedsBothBottles() {
+  QTemporaryDir dataHome;
+  QVERIFY(dataHome.isValid());
+  const auto restore = preserveDataHome();
+  QVERIFY(qputenv("XDG_DATA_HOME", QFile::encodeName(dataHome.path())));
+  const QList<QPair<QString, QString>> game = {{QStringLiteral("Game"), QStringLiteral("a.exe")}};
+  const QString gaming = QStringLiteral("Gaming");
+  const QString second = QStringLiteral("Gaming-2");
+  stageBottle(dataHome.path(), second, gaming, game);
+  const auto programs = BottlesLibrary::installedPrograms(BottlesLibrary::defaultDataDir());
+  QCOMPARE(programs.size(), 1);
+  const QString stub =
+      writeManagedStub(QStringLiteral("Game.kartlink"), bottlesStub(programs.first()));
+  QVERIFY(!stub.isEmpty());
+  const auto verifyLaunches = [&stub](const char *state) {
+    const auto cmd = buildBottlesCommand(stub);
+    QVERIFY2(cmd.isOk(), state);
+    QCOMPARE(cmd.value().arguments, (QStringList{"run", "-p", "Game", "-b", "Gaming", "--"}));
+  };
+  const auto verifyRefused = [&stub](const char *state) {
+    QVERIFY2(buildBottlesCommand(stub).isError(), state);
+  };
+  const QDir bottles(dataHome.filePath(QStringLiteral("bottles/bottles")));
+
+  // Renamed while no other bottle has the old name, only a longer one.
+  stageBottle(dataHome.path(), second, QStringLiteral("Other"), game);
+  verifyLaunches("renamed, alone");
+  stageBottle(dataHome.path(), gaming, QStringLiteral("Gaming Extra"), game);
+  verifyLaunches("renamed, longer name elsewhere");
+
+  // Each state below starts from the refused one, so it is what lifts it.
+  stageBottle(dataHome.path(), gaming, gaming, {});
+  verifyRefused("old name taken by a bottle without programs");
+
+  QFile config(bottles.filePath(second + QStringLiteral("/bottle.yml")));
+  QVERIFY(config.open(QIODevice::WriteOnly | QIODevice::Truncate));
+  config.close();
+  verifyLaunches("config empty");
+  stageBottle(dataHome.path(), second, QStringLiteral("Other"), game);
+  verifyRefused("config readable again");
+
+  QVERIFY(config.remove());
+  verifyLaunches("config missing");
+  stageBottle(dataHome.path(), second, QStringLiteral("Other"), game);
+  verifyRefused("config back");
+
+  QVERIFY(QDir(bottles).rename(second, QStringLiteral("Moved")));
+  verifyLaunches("bottle moved");
+  QVERIFY(QDir(bottles).rename(QStringLiteral("Moved"), second));
+  verifyRefused("bottle back");
+
+  QVERIFY(QDir(bottles.filePath(second)).removeRecursively());
+  verifyLaunches("bottle deleted");
+  QVERIFY(QDir(dataHome.filePath(QStringLiteral("bottles"))).removeRecursively());
+  QVERIFY(BottlesLibrary::defaultDataDir().isEmpty());
+  verifyLaunches("no Bottles data folder");
 }
 #endif
 

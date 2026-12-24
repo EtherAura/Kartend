@@ -62,7 +62,8 @@ auto buildLaunchCommand(const LauncherConfig &launcher, const QString &collectio
   // target transparently, and keeps the preview honest about what executes.
   QString mediaArgument = filePath;
   QStringList stubArguments;
-  QString bottleName; // set only for a managed Bottles stub that names a bottle
+  QString bottleName;      // set only for a managed Bottles stub that names a bottle
+  QString bottleDirectory; // the folder that stub recorded; empty in older stubs
   if (KartLink::isKartLinkPath(filePath)) {
     auto link = KartLink::read(filePath);
     if (link.isError()) {
@@ -91,6 +92,7 @@ auto buildLaunchCommand(const LauncherConfig &launcher, const QString &collectio
         const qsizetype option = stubArguments.indexOf(QStringLiteral("-b"));
         if (option >= 0) {
           bottleName = stubArguments.value(option + 1);
+          bottleDirectory = link.value().bottleDirectory;
         }
       }
     }
@@ -143,6 +145,18 @@ auto buildLaunchCommand(const LauncherConfig &launcher, const QString &collectio
                                    .arg(bottleName),
                                "LaunchCommandBuilder::buildLaunchCommand")
         .withDetails(QString("Shortcut '%1'").arg(filePath));
+  }
+  // Renaming one of them makes the name unique again, but a stub made from the
+  // renamed bottle still carries the old name, which now means the other one.
+  if (!bottleName.isEmpty() && BottlesLibrary::isBottleNameTakenOver(
+                                   BottlesLibrary::defaultDataDir(), bottleDirectory, bottleName)) {
+    return ErrorContext::error(ErrorCode::InvalidArgument,
+                               QObject::tr("The bottle this game came from has been renamed, and "
+                                           "another bottle now has its old name, \"%1\". Import "
+                                           "from Bottles again to start the right game.")
+                                   .arg(bottleName),
+                               "LaunchCommandBuilder::buildLaunchCommand")
+        .withDetails(QString("Shortcut '%1', bottle folder '%2'").arg(filePath, bottleDirectory));
   }
 
   LaunchCommand cmd;

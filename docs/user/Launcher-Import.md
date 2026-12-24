@@ -194,7 +194,9 @@ its own cache.
   own library shows — not every `.exe` inside the prefix. When you have
   more than one bottle, program names are suffixed with the bottle they
   live in, since the same game installed in two prefixes is a normal
-  Bottles setup.
+  Bottles setup. Games from bottles that share a name don't start, because
+  the wrong one could open: give one of the bottles a different name in
+  Bottles, then import from Bottles again.
 - Removing a launcher collection never touches the launcher's own install.
   The removal prompt offers an opt-in **"Also delete the imported shortcut
   files and copied artwork"** checkbox; leave it unchecked (the default)

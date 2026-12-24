@@ -19,6 +19,9 @@ private slots:
   void readRejectsEmptyTarget();
   void writeCreatesParentDirectory();
   void argsRoundTripAndStayOptional();
+  void bottleDirectoryRoundTripsAndStaysOptional();
+  void bottleDirectoryOfTheWrongTypeReadsAsEmpty_data();
+  void bottleDirectoryOfTheWrongTypeReadsAsEmpty();
   void readRejectsAnImplausiblyLargeStubWithoutReadingIt();
 
 private:
@@ -125,6 +128,69 @@ void TestKartLink::argsRoundTripAndStayOptional() {
   const auto oddLoaded = KartLink::read(odd);
   QVERIFY(!oddLoaded.isError());
   QCOMPARE(oddLoaded.value().args, (QStringList{QStringLiteral("-b"), QStringLiteral("Bottle")}));
+}
+
+// Kartend-smnfq: the folder a Bottles stub was made from.
+void TestKartLink::bottleDirectoryRoundTripsAndStaysOptional() {
+  KartLink::LinkData data;
+  data.source = QStringLiteral("bottles");
+  data.target = QStringLiteral("The Game");
+  data.title = QStringLiteral("The Game");
+  data.args = {QStringLiteral("-b"), QStringLiteral("My Bottle"), QStringLiteral("--")};
+  // A path is kept as it is, with the spaces and the newline a folder may have.
+  data.bottleDirectory = QStringLiteral("/data/My \u96EA\nbottle ");
+
+  const QString stub = path(QStringLiteral("Bottle Game.kartlink"));
+  QVERIFY(KartLink::write(stub, data));
+  const auto loaded = KartLink::read(stub);
+  QVERIFY(!loaded.isError());
+  QCOMPARE(loaded.value().bottleDirectory, data.bottleDirectory);
+  QVERIFY(loaded.value() == data);
+
+  // It takes part in the comparison an import decides a rewrite by.
+  KartLink::LinkData older = data;
+  older.bottleDirectory.clear();
+  QVERIFY(!(older == data));
+
+  // Without a folder the stub keeps the exact bytes it had before the field.
+  KartLink::LinkData plain;
+  plain.source = QStringLiteral("steam");
+  plain.target = QStringLiteral("steam://rungameid/220");
+  plain.title = QStringLiteral("Half-Life 2");
+  const QString plainStub = path(QStringLiteral("Half-Life 2 no folder.kartlink"));
+  QVERIFY(KartLink::write(plainStub, plain));
+  QFile written(plainStub);
+  QVERIFY(written.open(QIODevice::ReadOnly));
+  QCOMPARE(written.readAll(), QByteArray(R"({"source":"steam","target":"steam://rungameid/220",)"
+                                         R"("title":"Half-Life 2","version":1})"
+                                         "\n"));
+  const auto plainLoaded = KartLink::read(plainStub);
+  QVERIFY(!plainLoaded.isError());
+  QVERIFY(plainLoaded.value().bottleDirectory.isEmpty());
+}
+
+void TestKartLink::bottleDirectoryOfTheWrongTypeReadsAsEmpty_data() {
+  QTest::addColumn<QByteArray>("value");
+  QTest::newRow("empty") << QByteArray(R"("")");
+  QTest::newRow("null") << QByteArray("null");
+  QTest::newRow("number") << QByteArray("7");
+  QTest::newRow("bool") << QByteArray("true");
+  QTest::newRow("array") << QByteArray(R"(["/data/bottle"])");
+  QTest::newRow("object") << QByteArray(R"({"path":"/data/bottle"})");
+}
+
+void TestKartLink::bottleDirectoryOfTheWrongTypeReadsAsEmpty() {
+  QFETCH(QByteArray, value);
+  const QString stub = path(QStringLiteral("odd-folder.kartlink"));
+  writeRaw(stub, R"({"version":1,"source":"bottles","target":"X","args":["-b","Bottle"],)"
+                 R"("bottleDirectory":)" +
+                     value + '}');
+  const auto loaded = KartLink::read(stub);
+  QVERIFY(!loaded.isError());
+  QVERIFY(loaded.value().bottleDirectory.isEmpty());
+  // The rest of the stub still reads.
+  QCOMPARE(loaded.value().target, QStringLiteral("X"));
+  QCOMPARE(loaded.value().args, (QStringList{QStringLiteral("-b"), QStringLiteral("Bottle")}));
 }
 
 void TestKartLink::readRejectsAnImplausiblyLargeStubWithoutReadingIt() {

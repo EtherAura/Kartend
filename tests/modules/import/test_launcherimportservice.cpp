@@ -63,6 +63,7 @@ private slots:
   void syncCarriesLaunchArgsOntoStubs();
   void bottlesSyncKeepsSameNamedBottlesApart();
   void bottlesSyncKeepsUniqueNameTitlesAndArgs();
+  void bottlesSyncRecordsEachBottleFolder();
 #ifndef Q_OS_WIN
   void bottlesSyncLabelsLinkedSameNamedBottles();
 #endif
@@ -1204,6 +1205,72 @@ void TestLauncherImportService::bottlesSyncKeepsUniqueNameTitlesAndArgs() {
   QCOMPARE(stubs.value(QStringLiteral("Game (Testing).kartlink")).args,
            QStringList({QStringLiteral("-b"), QStringLiteral("Testing"), QStringLiteral("--")}));
   QCOMPARE(stubs.value(QStringLiteral("Tool (Gaming).kartlink")).args, gamingArgs);
+}
+
+void TestLauncherImportService::bottlesSyncRecordsEachBottleFolder() {
+  QString stubDir;
+  QString artworkDir;
+  freshDirs(stubDir, artworkDir);
+  const QString dataHome = QFileInfo(stubDir).absolutePath() + QStringLiteral("/share");
+  const QString bottlesRoot = dataHome + QStringLiteral("/bottles/bottles");
+  stageBottle(bottlesRoot, QStringLiteral("Gaming"), QStringLiteral("Gaming"),
+              {{QStringLiteral("Game"), QStringLiteral("first.exe")}});
+  stageBottle(bottlesRoot, QStringLiteral("Gaming-2"), QStringLiteral("Gaming"),
+              {{QStringLiteral("Game"), QStringLiteral("second.exe")}});
+  stageBottle(bottlesRoot, QStringLiteral("Other-dir"), QStringLiteral("Other"),
+              {{QStringLiteral("Game"), QStringLiteral("other.exe")}});
+  const auto restoreDataHome = useBottlesDataHome(dataHome);
+  const QString bottles = QStringLiteral("bottles");
+  const QMap<QString, QString> expectedFolders = {
+      {QStringLiteral("Game (Gaming, Gaming).kartlink"), QStringLiteral("/Gaming")},
+      {QStringLiteral("Game (Gaming, Gaming-2).kartlink"), QStringLiteral("/Gaming-2")},
+      {QStringLiteral("Game (Other).kartlink"), QStringLiteral("/Other-dir")},
+  };
+
+  const auto first = LauncherImportService::syncSource(bottles, stubDir, artworkDir);
+  QVERIFY2(first.errors.isEmpty(), qPrintable(first.errors.join(QLatin1Char('\n'))));
+  QCOMPARE(first.written, 3);
+  const auto stubs = readStubs(stubDir);
+  QCOMPARE(stubs.keys(), expectedFolders.keys());
+  for (auto it = stubs.constBegin(); it != stubs.constEnd(); ++it) {
+    const QString folder =
+        QFileInfo(bottlesRoot + expectedFolders.value(it.key())).canonicalFilePath();
+    QVERIFY(!folder.isEmpty());
+    QCOMPARE(it->bottleDirectory, folder);
+    // Recorded beside the launch arguments, never among them.
+    QVERIFY(!it->args.contains(folder));
+  }
+
+  // Shortcuts written before the folder was recorded: the next import adds it
+  // under the same file names, and the one after leaves them alone.
+  for (auto it = stubs.constBegin(); it != stubs.constEnd(); ++it) {
+    KartLink::LinkData older = *it;
+    older.bottleDirectory.clear();
+    QVERIFY(KartLink::write(stubDir + QLatin1Char('/') + it.key(), older));
+  }
+  const auto upgraded = LauncherImportService::syncSource(bottles, stubDir, artworkDir);
+  QVERIFY2(upgraded.errors.isEmpty(), qPrintable(upgraded.errors.join(QLatin1Char('\n'))));
+  QCOMPARE(upgraded.written, 3);
+  QCOMPARE(upgraded.unchanged, 0);
+  QCOMPARE(upgraded.removed, 0);
+  QVERIFY(readStubs(stubDir) == stubs);
+  const auto again = LauncherImportService::syncSource(bottles, stubDir, artworkDir);
+  QCOMPARE(again.written, 0);
+  QCOMPARE(again.unchanged, 3);
+  QCOMPARE(again.removed, 0);
+  QVERIFY(readStubs(stubDir) == stubs);
+
+  // Another source's shortcut gains no such key.
+  freshDirs(stubDir, artworkDir);
+  const auto steam = LauncherImportService::syncEntries(
+      {entry(QStringLiteral("Portal"), QStringLiteral("steam://rungameid/400"))},
+      QStringLiteral("steam"), stubDir, artworkDir);
+  QCOMPARE(steam.written, 1);
+  QFile raw(stubDir + QStringLiteral("/Portal.kartlink"));
+  QVERIFY(raw.open(QIODevice::ReadOnly));
+  const QByteArray content = raw.readAll();
+  QVERIFY(content.contains("rungameid/400"));
+  QVERIFY2(!content.contains("bottleDirectory"), content.constData());
 }
 
 #ifndef Q_OS_WIN

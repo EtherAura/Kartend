@@ -28,7 +28,9 @@ private slots:
   void listsProgramsAcrossBottles();
   void keepsSameNamedBottlesApart();
   void reportsAmbiguousBottleNames();
+  void reportsTakenOverBottleNames();
 #ifndef Q_OS_WIN
+  void comparesCanonicalFoldersForTakenOverNames();
   void countsLinkedBottlesOnceForAmbiguity();
   void readsEachBottleDirectoryOnce();
 #endif
@@ -435,7 +437,88 @@ void TestBottlesLibrary::reportsAmbiguousBottleNames() {
   QVERIFY(BottlesLibrary::isBottleNameAmbiguous(bareDir, gaming));
 }
 
+void TestBottlesLibrary::reportsTakenOverBottleNames() {
+  const auto config = [](const QByteArray &name) -> QByteArray {
+    return QByteArrayLiteral("External_Programs: {}\nName: ") + name + '\n';
+  };
+  const QString gaming = QStringLiteral("Gaming");
+  const QString dataDir = newDataDir();
+  stageBottle(dataDir, QStringLiteral("Gaming"), config("Gaming"));
+  stageBottle(dataDir, QStringLiteral("Gaming-2"), config("Gaming"));
+  const QString first = QFileInfo(dataDir + QStringLiteral("/bottles/Gaming")).canonicalFilePath();
+  const QString second =
+      QFileInfo(dataDir + QStringLiteral("/bottles/Gaming-2")).canonicalFilePath();
+  QVERIFY(!first.isEmpty() && !second.isEmpty());
+
+  // A shared name is ambiguous, but neither bottle has lost it.
+  QVERIFY(!BottlesLibrary::isBottleNameTakenOver(dataDir, first, gaming));
+  QVERIFY(!BottlesLibrary::isBottleNameTakenOver(dataDir, second, gaming));
+
+  // Renamed, to a longer name that contains the old one: the name is unique
+  // again, and it now means the first bottle only.
+  stageBottle(dataDir, QStringLiteral("Gaming-2"), config("Gaming Extra"));
+  QVERIFY(!BottlesLibrary::isBottleNameAmbiguous(dataDir, gaming));
+  QVERIFY(BottlesLibrary::isBottleNameTakenOver(dataDir, second, gaming));
+  QVERIFY(BottlesLibrary::isBottleNameTakenOver(dataDir, second + QLatin1Char('/'), gaming));
+  QVERIFY(!BottlesLibrary::isBottleNameTakenOver(dataDir, first, gaming));
+  QVERIFY(!BottlesLibrary::isBottleNameTakenOver(dataDir, second, QStringLiteral("Gaming Extra")));
+  QVERIFY(!BottlesLibrary::isBottleNameTakenOver(dataDir, second, QStringLiteral("Unknown")));
+  QVERIFY(!BottlesLibrary::isBottleNameTakenOver(dataDir, second, QString()));
+
+  // Nothing to look in, or no folder that can be judged: none recorded, a
+  // relative one, a missing one, a file, and folders without a readable config.
+  QVERIFY(!BottlesLibrary::isBottleNameTakenOver(QString(), second, gaming));
+  QVERIFY(!BottlesLibrary::isBottleNameTakenOver(newDataDir(), second, gaming));
+  QVERIFY(!BottlesLibrary::isBottleNameTakenOver(dataDir, QString(), gaming));
+  const QString relative = QDir::current().relativeFilePath(second);
+  if (QDir::isRelativePath(relative)) { // not across Windows drives
+    QVERIFY(QFileInfo(relative).isDir());
+    QVERIFY(!BottlesLibrary::isBottleNameTakenOver(dataDir, relative, gaming));
+  }
+  QVERIFY(
+      !BottlesLibrary::isBottleNameTakenOver(dataDir, second + QStringLiteral("-gone"), gaming));
+  QVERIFY(!BottlesLibrary::isBottleNameTakenOver(dataDir, second + QStringLiteral("/bottle.yml"),
+                                                 gaming));
+  QVERIFY(QDir().mkpath(dataDir + QStringLiteral("/bottles/No config")));
+  QVERIFY(!BottlesLibrary::isBottleNameTakenOver(
+      dataDir, QFileInfo(dataDir + QStringLiteral("/bottles/No config")).canonicalFilePath(),
+      gaming));
+  stageBottle(dataDir, QStringLiteral("Tabbed"), "Name: Other\nExternal_Programs:\n\tid-1:\n");
+  QVERIFY(!BottlesLibrary::isBottleNameTakenOver(
+      dataDir, QFileInfo(dataDir + QStringLiteral("/bottles/Tabbed")).canonicalFilePath(), gaming));
+
+  // Renamed, but no other bottle has the old name.
+  stageBottle(dataDir, QStringLiteral("Gaming"), config("Another"));
+  QVERIFY(!BottlesLibrary::isBottleNameTakenOver(dataDir, second, gaming));
+}
+
 #ifndef Q_OS_WIN
+void TestBottlesLibrary::comparesCanonicalFoldersForTakenOverNames() {
+  const QString gaming = QStringLiteral("Gaming");
+  const QByteArray gamingConfig = QByteArrayLiteral("External_Programs: {}\nName: Gaming\n");
+  const QByteArray renamedConfig = QByteArrayLiteral("External_Programs: {}\nName: Other\n");
+  const QString dataDir = stageBottle(newDataDir(), QStringLiteral("Gaming"), gamingConfig);
+  const QDir root(dataDir + QStringLiteral("/bottles"));
+
+  // A renamed bottle on another disk, linked into Bottles, is judged alike
+  // through its real folder and through the link.
+  const QString elsewhere = newDataDir();
+  writeFile(elsewhere + QStringLiteral("/bottle.yml"), renamedConfig);
+  const QString moved = QFileInfo(elsewhere).canonicalFilePath();
+  const QString link = root.absoluteFilePath(QStringLiteral("Moved\nbottle"));
+  QVERIFY(QFile::link(moved, link));
+  QVERIFY(BottlesLibrary::isBottleNameTakenOver(dataDir, moved, gaming));
+  QVERIFY(BottlesLibrary::isBottleNameTakenOver(dataDir, link, gaming));
+
+  // A link to the bottle that has the name is that bottle, not a renamed one.
+  const QString alias = root.absoluteFilePath(QStringLiteral("Alias"));
+  QVERIFY(QFile::link(root.absoluteFilePath(gaming), alias));
+  QVERIFY(!BottlesLibrary::isBottleNameTakenOver(dataDir, alias, gaming));
+  const QString dangling = root.absoluteFilePath(QStringLiteral("Dangling"));
+  QVERIFY(QFile::link(root.absoluteFilePath(QStringLiteral("Missing")), dangling));
+  QVERIFY(!BottlesLibrary::isBottleNameTakenOver(dataDir, dangling, gaming));
+}
+
 void TestBottlesLibrary::countsLinkedBottlesOnceForAmbiguity() {
   const QByteArray yaml = QByteArrayLiteral("External_Programs: {}\nName: Gaming\n");
   const QString gaming = QStringLiteral("Gaming");

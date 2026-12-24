@@ -406,6 +406,7 @@ QList<GameEntry> bottlesEntries() {
     // argument, since `bottles-cli run` needs both (Kartend-4cff2).
     entry.target = program.name;
     entry.launchArgs = BottlesLibrary::stubLaunchArguments(program);
+    entry.bottleDirectory = program.bottleDirectory;
     entry.coverPath = program.iconPath;
     entries.append(entry);
   }
@@ -1033,6 +1034,7 @@ auto syncEntries(const QList<GameEntry> &entries, const QString &sourceId, const
     data.target = it.value().target;
     data.title = it.value().title;
     data.args = it.value().launchArgs;
+    data.bottleDirectory = it.value().bottleDirectory;
     // Kartend-g1g30: hand the controller only the covers it actually has to
     // fetch. Deciding here — where the artwork dir and the stub's basename are
     // both in hand — keeps the fill-missing rule in ONE place, so a scraped or

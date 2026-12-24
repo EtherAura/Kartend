@@ -394,6 +394,25 @@ auto isBottleNameAmbiguous(const QString &dataDir, const QString &bottleName) ->
   return false;
 }
 
+auto isBottleNameTakenOver(const QString &dataDir, const QString &directory,
+                           const QString &bottleName) -> bool {
+  if (bottleName.isEmpty() || !QDir::isAbsolutePath(directory)) {
+    return false; // nothing to look for, or no folder recorded
+  }
+  const QString ownDirectory = QFileInfo(directory).canonicalFilePath();
+  if (ownDirectory.isEmpty()) {
+    return false; // deleted or moved away
+  }
+  const QString currentName = readBottle(ownDirectory).name;
+  if (currentName.isEmpty() || currentName == bottleName) {
+    return false; // no readable bottle there, or not renamed
+  }
+  const QStringList directories = bottleDirectories(dataDir);
+  return std::ranges::any_of(directories, [&](const QString &other) {
+    return other != ownDirectory && readBottle(other).name == bottleName;
+  });
+}
+
 auto stubLaunchArguments(const Program &program) -> QStringList {
   // Completes the Exec line Bottles writes into its own desktop entries:
   // `bottles-cli run -p "<program>" -b "<bottle>" --`, of which the template
