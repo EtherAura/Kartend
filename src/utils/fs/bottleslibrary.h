@@ -52,6 +52,13 @@ struct Bottle {
 /// then bottle name, then bottle directory.
 [[nodiscard]] QList<Program> installedPrograms(const QString &dataDir);
 
+/// True when more than one bottle under `<dataDir>/bottles/` has the display
+/// name @p bottleName, so `bottles-cli run -b <name>` does not say which one is
+/// meant (Kartend-smnfq). Counts canonical directories: symlinks to one bottle
+/// do not make its name ambiguous. Unlike bottles(), it also counts a bottle
+/// that lists no programs. False for an empty name or data dir.
+[[nodiscard]] bool isBottleNameAmbiguous(const QString &dataDir, const QString &bottleName);
+
 /// The fields this reader needs from one `bottle.yml`. Exposed for tests.
 /// Returns an empty name when the file is missing or its shape is not the one
 /// documented above.
