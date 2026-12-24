@@ -145,7 +145,50 @@ struct Harness {
     row.path = path;
     return row;
   }
+
+  /// Appends a second collection with `launcherCount` launchers and makes it
+  /// the owner of `path`; the displayed collection stays the first one.
+  /// Returns the new collection's index.
+  int addOwningCollection(const QString &path, int launcherCount) {
+    CollectionConfig c;
+    c.name = QStringLiteral("Owner");
+    c.mediaDirectory = QDir::tempPath() + QStringLiteral("/kart_t01_owner");
+    for (int i = 1; i < launcherCount; ++i) {
+      c.launcher.additionalLaunchers.append(LauncherConfig{});
+    }
+    collections.append(c);
+    const int index = static_cast<int>(collections.size()) - 1;
+    db.forcedIndex[path] = index;
+    return index;
+  }
 };
+
+/// Gives every field except the two keys a distinct non-default value, so a
+/// field the controller drops or mixes up shows in a comparison.
+void fillEveryField(ItemMetadataStore::ItemMetadata &row) {
+  row.title = QStringLiteral("Stored title");
+  row.description = QStringLiteral("Stored description");
+  row.genre = QStringLiteral("Stored genre");
+  row.developer = QStringLiteral("Stored developer");
+  row.publisher = QStringLiteral("Stored publisher");
+  row.releaseDate = QStringLiteral("1994-03-19");
+  row.contentRating = QStringLiteral("Stored content rating");
+  row.players = QStringLiteral("1-2");
+  row.runtimeSeconds = 5400;
+  row.tags = QStringLiteral(R"(["co-op","arcade"])");
+  row.customFields = QStringLiteral(R"({"Edition":"Deluxe","Region":"EU"})");
+  row.notes = QStringLiteral("Stored notes");
+  row.sourceUrl = QStringLiteral("https://example.com/stored");
+  row.rating = 7;
+  row.isPinned = true;
+  row.isHidden = true;
+  row.continueLater = true;
+  row.manualPath = QStringLiteral("/docs/stored.pdf");
+  row.launcherIndex = 2;
+  row.source = QStringLiteral("screenscraper");
+  row.updatedAt = QStringLiteral("2026-01-02T03:04:05Z");
+  row.mediaAbsent = {QStringLiteral("video"), QStringLiteral("manual")};
+}
 
 } // namespace
 
@@ -172,6 +215,13 @@ private slots:
   void editMetadataFailedReloadKeepsRowLoadedBeforeDialog();
   void saveFailureSkipsSidebarRefresh();
   void noOpWhenResolvedCollectionIndexInvalid();
+  void editMetadataSeedsDialogFromStoredRow();
+  void editMetadataSavesEveryEditAndKeepsOtherStoredFields();
+  void togglePinnedKeepsOtherStoredFields();
+  void editMetadataSaveFailureSkipsSidebarRefresh();
+  void editMetadataWithoutDialogRunnerDoesNothing();
+  void launcherOverrideAllowsOwningCollectionsLaunchers();
+  void launcherOverrideClampsToOwningCollectionsLaunchers();
 };
 
 void TestItemMetadataActionController::togglePinnedFlipsAndStampsUser() {
@@ -537,6 +587,150 @@ void TestItemMetadataActionController::noOpWhenResolvedCollectionIndexInvalid() 
   h.controller.toggleItemPinned(QStringLiteral("/media/game.rom"));
   QCOMPARE(h.db.saves.size(), 0); // resolveOwningUuid bails, no write
   QCOMPARE(h.pane.refreshCount, 0);
+}
+
+void TestItemMetadataActionController::editMetadataSeedsDialogFromStoredRow() {
+  const QString file = QStringLiteral("/media/game.rom");
+  int dialogRuns = 0;
+  EditMetadataPayload seen;
+  Harness h([&](const QString &,
+                const EditMetadataPayload &initial) -> std::optional<EditMetadataPayload> {
+    ++dialogRuns;
+    seen = initial;
+    return std::nullopt;
+  });
+  fillEveryField(h.storedRow(file));
+
+  h.controller.editItemMetadata(file, QStringLiteral("Game"));
+
+  const QStringList storedTags{QStringLiteral("co-op"), QStringLiteral("arcade")};
+  const ItemMetadataStore::CustomFieldList storedFields{
+      {QStringLiteral("Edition"), QStringLiteral("Deluxe")},
+      {QStringLiteral("Region"), QStringLiteral("EU")}};
+  QCOMPARE(dialogRuns, 1);
+  QCOMPARE(seen.notes, QStringLiteral("Stored notes"));
+  QCOMPARE(seen.tags, storedTags);
+  QCOMPARE(seen.rating, 7);
+  QCOMPARE(seen.sourceUrl, QStringLiteral("https://example.com/stored"));
+  QCOMPARE(seen.customFields, storedFields);
+}
+
+void TestItemMetadataActionController::editMetadataSavesEveryEditAndKeepsOtherStoredFields() {
+  const QString file = QStringLiteral("/media/game.rom");
+  EditMetadataPayload edited;
+  edited.notes = QStringLiteral("My notes");
+  edited.tags = {QStringLiteral("puzzle"), QStringLiteral("co-op")};
+  edited.rating = 3;
+  edited.sourceUrl = QStringLiteral("https://example.com/edited");
+  // Against the stored row: "Edition" removed, "Region" changed, "Shelf" added.
+  edited.customFields = {{QStringLiteral("Region"), QStringLiteral("JP")},
+                         {QStringLiteral("Shelf"), QStringLiteral("B4")}};
+  Harness h(
+      [&](const QString &, const EditMetadataPayload &) -> std::optional<EditMetadataPayload> {
+        return edited;
+      });
+  fillEveryField(h.storedRow(file));
+  const ItemMetadataStore::ItemMetadata before = h.storedRow(file);
+
+  h.controller.editItemMetadata(file, QStringLiteral("Game"));
+
+  QCOMPARE(h.db.saves.size(), 1);
+  const auto &saved = h.db.saves.last();
+  QCOMPARE(saved.notes, edited.notes);
+  QCOMPARE(ItemMetadataStore::parseTags(saved.tags), edited.tags);
+  QCOMPARE(saved.rating, edited.rating);
+  QCOMPARE(saved.sourceUrl, edited.sourceUrl);
+  QCOMPARE(ItemMetadataStore::parseCustomFields(saved.customFields), edited.customFields);
+  QCOMPARE(saved.source, QStringLiteral("user"));
+
+  QCOMPARE(saved.title, before.title);
+  QCOMPARE(saved.description, before.description);
+  QCOMPARE(saved.manualPath, before.manualPath);
+  QCOMPARE(saved.launcherIndex, before.launcherIndex);
+  QCOMPARE(saved.isPinned, before.isPinned);
+  QCOMPARE(saved.mediaAbsent, before.mediaAbsent);
+  // The fields not named above: the whole row, less what was checked as edited.
+  ItemMetadataStore::ItemMetadata expected = before;
+  expected.notes = saved.notes;
+  expected.tags = saved.tags;
+  expected.rating = saved.rating;
+  expected.sourceUrl = saved.sourceUrl;
+  expected.customFields = saved.customFields;
+  expected.source = saved.source;
+  QCOMPARE(saved, expected);
+}
+
+void TestItemMetadataActionController::togglePinnedKeepsOtherStoredFields() {
+  Harness h;
+  const QString file = QStringLiteral("/media/game.rom");
+  fillEveryField(h.storedRow(file));
+  ItemMetadataStore::ItemMetadata expected = h.storedRow(file);
+  QVERIFY(expected.isPinned); // sanity: the toggle has to clear a stored pin
+  expected.isPinned = false;
+  expected.source = QStringLiteral("user");
+
+  h.controller.toggleItemPinned(file);
+
+  QCOMPARE(h.db.saves.size(), 1);
+  QVERIFY(!h.db.saves.last().isPinned);
+  QCOMPARE(h.db.saves.last(), expected); // operator== covers every field
+}
+
+void TestItemMetadataActionController::editMetadataSaveFailureSkipsSidebarRefresh() {
+  // editItemMetadata has its own save, apart from the one the toggles share.
+  Harness h([](const QString &,
+               const EditMetadataPayload &initial) -> std::optional<EditMetadataPayload> {
+    EditMetadataPayload edited = initial;
+    edited.notes = QStringLiteral("my notes");
+    return edited;
+  });
+  h.db.saveResult = false;
+
+  h.controller.editItemMetadata(QStringLiteral("/media/game.rom"), QStringLiteral("Game"));
+
+  QCOMPARE(h.db.saves.size(), 1); // attempted once, not retried
+  QCOMPARE(h.db.saves.last().notes, QStringLiteral("my notes"));
+  QCOMPARE(h.pane.refreshCount, 0);
+}
+
+void TestItemMetadataActionController::editMetadataWithoutDialogRunnerDoesNothing() {
+  Harness h; // headless: no dialog runner was supplied
+  const QString file = QStringLiteral("/media/game.rom");
+  fillEveryField(h.storedRow(file));
+
+  h.controller.editItemMetadata(file, QStringLiteral("Game"));
+
+  QCOMPARE(h.db.saves.size(), 0);
+  QCOMPARE(h.pane.refreshCount, 0);
+}
+
+// The launcher index counts into the owning collection's launchers, which in
+// showAllSubcollectionItems mode need not be the displayed collection's.
+
+void TestItemMetadataActionController::launcherOverrideAllowsOwningCollectionsLaunchers() {
+  Harness h({}, /*launcherCount=*/1);
+  const QString file = QStringLiteral("/owner/game.rom");
+  const int owner = h.addOwningCollection(file, /*launcherCount=*/3);
+
+  h.controller.setItemLauncherOverride(file, 2);
+
+  QCOMPARE(h.db.saves.size(), 1);
+  QCOMPARE(h.db.saves.last().launcherIndex, 2);
+  QCOMPARE(h.db.saves.last().collectionUuid, h.uuidFor(owner));
+  QVERIFY(h.uuidFor(owner) != h.currentUuid());
+}
+
+void TestItemMetadataActionController::launcherOverrideClampsToOwningCollectionsLaunchers() {
+  Harness h({}, /*launcherCount=*/3);
+  const QString file = QStringLiteral("/owner/game.rom");
+  const int owner = h.addOwningCollection(file, /*launcherCount=*/1);
+
+  h.controller.setItemLauncherOverride(file, 2);
+
+  QCOMPARE(h.db.saves.size(), 1);
+  QCOMPARE(h.db.saves.last().launcherIndex, 0);
+  QCOMPARE(h.db.saves.last().collectionUuid, h.uuidFor(owner));
+  QVERIFY(h.uuidFor(owner) != h.currentUuid());
 }
 
 QTEST_GUILESS_MAIN(TestItemMetadataActionController)
