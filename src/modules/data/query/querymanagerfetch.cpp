@@ -487,6 +487,14 @@ void QueryManager::loadItemDetail(int requestToken, const QString &collectionUui
     }
     data.manualPath =
         ItemMetadataStore::resolveManualFile(data.metadata.manualPath, baseName, manualDir);
+    // Same fallback as detailspanemanagermetadata.cpp: {artworkDir}/manual/,
+    // where the scraper writes manuals. Only without a per-item link, so a link
+    // to a missing file stays visibly broken.
+    if (data.manualPath.isEmpty() && data.metadata.manualPath.trimmed().isEmpty() &&
+        !artworkDir.trimmed().isEmpty()) {
+      data.manualPath = ItemMetadataStore::resolveManualFile(QString(), baseName,
+                                                             QDir(artworkDir).filePath("manual"));
+    }
 
     if (auto aw = ItemArtworkStore::loadAllForItem(m_db, collectionUuid, filePath); aw.isOk()) {
       const auto &rows = aw.value();
