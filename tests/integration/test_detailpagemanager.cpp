@@ -16,21 +16,27 @@
 
 #include <QGridLayout>
 #include <QLabel>
+#include <QPushButton>
 #include <QTest>
+#include <QWidget>
 
 namespace {
 
 /// Records the calls DetailPageManager makes through the IDetailPageOverlay
 /// role so tests can assert on forwarder behaviour without instantiating
-/// the concrete DetailPageOverlay widget (only the "Size" row test shows the
+/// the concrete DetailPageOverlay widget (the testRealOverlay* cases show the
 /// real one). Mirrors the contract documented in IDetailPageOverlay.
 class StubDetailPageOverlay : public IDetailPageOverlay {
 public:
   void showWith(const Payload &payload) override {
     ++showCount;
     lastPayload = payload;
+    active = true;
   }
-  void hideOverlay() override { ++hideCount; }
+  void hideOverlay() override {
+    ++hideCount;
+    active = false;
+  }
   [[nodiscard]] bool isActive() const override { return active; }
 
   int showCount = 0;
@@ -103,6 +109,54 @@ const QLabel *valueLabelBeside(const QLabel *rowLabel) {
   const QLayoutItem *item = grid->itemAtPosition(row, column + 1);
   return item ? qobject_cast<QLabel *>(item->widget()) : nullptr;
 }
+
+/// A manager wired to a real overlay in a shown parent window that is large
+/// enough to leave a margin around the card. The constructor opens the page;
+/// its load stays pending until the test calls emitLoaded().
+struct OpenedRealPage {
+  OpenedRealPage() {
+    pane.ctx.filePath = QStringLiteral("/games/sonic.bin");
+    pane.ctx.itemName = QStringLiteral("Sonic");
+    pane.ctx.uuid = QStringLiteral("uuid-1");
+    ctx.managers.detailsPaneManager = &pane;
+    ctx.managers.databaseManager = &db;
+    window.resize(1000, 700);
+    window.show();
+
+    DetailPageManagerSetup setup;
+    setup.ctx = &ctx;
+    setup.overlay = &overlay;
+    mgr.setupReferences(setup);
+    mgr.showForCurrentSelection();
+  }
+
+  void emitLoaded(const QString &title, int token) {
+    ItemDetailData data;
+    data.valid = true;
+    data.metadata.title = title;
+    db.emitDetailLoaded(data, token);
+  }
+
+  [[nodiscard]] bool isOpen() const { return overlay.isActive() && overlay.isVisible(); }
+  [[nodiscard]] bool isClosed() const { return !overlay.isActive() && !overlay.isVisible(); }
+
+  [[nodiscard]] QPushButton *closeButton() const {
+    const auto buttons = overlay.findChildren<QPushButton *>();
+    for (QPushButton *button : buttons) {
+      if (button->text() == QStringLiteral("✕")) {
+        return button;
+      }
+    }
+    return nullptr;
+  }
+
+  StubDetailsPaneManager pane;
+  CapturingDetailDb db;
+  ApplicationContext ctx;
+  QWidget window;
+  DetailPageOverlay overlay{&window};
+  DetailPageManager mgr;
+};
 
 } // namespace
 
@@ -386,4 +440,76 @@ void TestDetailPageManager::testRealOverlayShowsSizeRowOnlyForKnownFileSize() {
   unknown.showWith(payload);
   QVERIFY(findLabel(unknown, QStringLiteral("File:")) != nullptr); // the grid was built
   QVERIFY(findLabel(unknown, QStringLiteral("Size:")) == nullptr);
+}
+
+// Kartend-b2ty6: the close button hides the overlay without telling the
+// manager, so the pending load still has the current token when it lands.
+void TestDetailPageManager::testRealOverlayStaysClosedAfterCloseButton() {
+  OpenedRealPage page;
+  QVERIFY(page.isOpen());
+  QCOMPARE(page.db.requestCount, 1);
+
+  QPushButton *closeButton = page.closeButton();
+  QVERIFY(closeButton != nullptr);
+  QVERIFY(closeButton->isVisible());
+  QTest::mouseClick(closeButton, Qt::LeftButton);
+  QVERIFY(page.isClosed());
+
+  page.emitLoaded(QStringLiteral("Sonic the Hedgehog"), page.db.lastToken);
+  QVERIFY(!page.overlay.isActive());
+  QVERIFY(!page.overlay.isVisible());
+}
+
+// Kartend-b2ty6: the same for a click on the backdrop around the card.
+void TestDetailPageManager::testRealOverlayStaysClosedAfterClickOutsideCard() {
+  OpenedRealPage page;
+  QVERIFY(page.isOpen());
+  QCOMPARE(page.db.requestCount, 1);
+
+  const auto *card = page.overlay.findChild<QWidget *>(QStringLiteral("detailPageCard"));
+  QVERIFY(card != nullptr);
+  const QPoint outsideCard(10, 10);
+  QVERIFY(page.overlay.rect().contains(outsideCard));
+  QVERIFY(!card->geometry().contains(outsideCard));
+  QTest::mouseClick(&page.overlay, Qt::LeftButton, Qt::NoModifier, outsideCard);
+  QVERIFY(page.isClosed());
+
+  page.emitLoaded(QStringLiteral("Sonic the Hedgehog"), page.db.lastToken);
+  QVERIFY(!page.overlay.isActive());
+  QVERIFY(!page.overlay.isVisible());
+}
+
+// Control for the two cases above: a page that is still open takes the result.
+void TestDetailPageManager::testRealOverlayShowsLoadedTitleWhileOpen() {
+  OpenedRealPage page;
+  QVERIFY(page.isOpen());
+  QVERIFY(findLabel(page.overlay, QStringLiteral("Sonic the Hedgehog")) == nullptr);
+
+  page.emitLoaded(QStringLiteral("Sonic the Hedgehog"), page.db.lastToken);
+  QVERIFY(page.isOpen());
+  const QLabel *title = findLabel(page.overlay, QStringLiteral("Sonic the Hedgehog"));
+  QVERIFY(title != nullptr);
+  QVERIFY(title->isVisible());
+}
+
+// Reopening the same item after a mouse close starts a new load. Only that
+// load's result may fill the page, not the one from before the close.
+void TestDetailPageManager::testRealOverlayReopenedAfterCloseTakesNewResult() {
+  OpenedRealPage page;
+  const int closedToken = page.db.lastToken;
+  QPushButton *closeButton = page.closeButton();
+  QVERIFY(closeButton != nullptr);
+  QTest::mouseClick(closeButton, Qt::LeftButton);
+  QVERIFY(page.isClosed());
+
+  page.mgr.showForCurrentSelection();
+  QVERIFY(page.isOpen());
+  QCOMPARE(page.db.requestCount, 2);
+
+  page.emitLoaded(QStringLiteral("Before the close"), closedToken);
+  QVERIFY(findLabel(page.overlay, QStringLiteral("Before the close")) == nullptr);
+
+  page.emitLoaded(QStringLiteral("Sonic the Hedgehog"), page.db.lastToken);
+  QVERIFY(page.isOpen());
+  QVERIFY(findLabel(page.overlay, QStringLiteral("Sonic the Hedgehog")) != nullptr);
 }

@@ -167,6 +167,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In **Settings → Sidebar**, a collection whose sidebar icon set is no longer available
   now shows **Automatic**. Before, it could show the icon set of the collection you had
   selected before it, and saving gave it that set.
+- If you close an item's detail page with the mouse while its details are still
+  loading, the page now stays closed.
 - With runtime detection on, Kartend now counts play time for items launched
   from an archive or a multi-disc playlist with archived discs.
 - Smart playlists with a **By collection** rule keep showing their games

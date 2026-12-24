@@ -16,8 +16,10 @@
  * post-result update, and that a stale result (token mismatch) is dropped. The
  * actual off-thread DB/filesystem work is covered by the live UI.
  *
- * One test shows a real DetailPageOverlay instead of the stub and checks the
- * "Size" row it renders for a known and for an unknown file size.
+ * The testRealOverlay* cases show a real DetailPageOverlay instead of the stub.
+ * One checks the "Size" row it renders for a known and for an unknown file size.
+ * The others close the page with a real mouse click and check that a load result
+ * arriving afterwards does not open it again, while an open page still takes it.
  */
 
 #ifndef KARTEND_TESTS_TEST_DETAILPAGEMANAGER_H
@@ -43,6 +45,10 @@ private slots:
   void testLateResultAfterHideDoesNotReshowOverlay();
 
   void testRealOverlayShowsSizeRowOnlyForKnownFileSize();
+  void testRealOverlayStaysClosedAfterCloseButton();
+  void testRealOverlayStaysClosedAfterClickOutsideCard();
+  void testRealOverlayShowsLoadedTitleWhileOpen();
+  void testRealOverlayReopenedAfterCloseTakesNewResult();
 
   void testFixtureExposesDetailPageManagerViaApplicationManager();
 };
