@@ -215,7 +215,6 @@ void VideoPreviewWidget::playVideo(const QString &filePath) {
     stop();
     return;
   }
-  ensureMediaPipeline();
   if (filePath == m_currentPath && m_player &&
       m_player->playbackState() == QMediaPlayer::PlayingState) {
     return;
@@ -224,17 +223,21 @@ void VideoPreviewWidget::playVideo(const QString &filePath) {
   // Loading a new clip resets the user's manual pause — the user is asking
   // to play this new video, not pause it.
   m_userPaused = false;
+  if (m_startPlaybackForTesting) {
+    m_startPlaybackForTesting(filePath);
+    return;
+  }
+  ensureMediaPipeline();
   m_player->stop();
   m_player->setSource(QUrl::fromLocalFile(filePath));
   m_player->play();
 }
 
 void VideoPreviewWidget::stop() {
-  if (!m_player) {
-    return;
+  if (m_player) {
+    m_player->stop();
+    m_player->setSource(QUrl());
   }
-  m_player->stop();
-  m_player->setSource(QUrl());
   m_currentPath.clear();
   m_currentImage = QImage();
   m_userPaused = false;

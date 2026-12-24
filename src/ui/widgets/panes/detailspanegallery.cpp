@@ -7,6 +7,7 @@
 #include "detailspane.h"
 #include "detailspaneartwork.h" // Kartend-4wxmp: loadArtwork/showArtworkOnly via m_artworkController
 #include "detailspanegalleryview.h"
+#include "extensionutils.h"
 #include "videopreviewwidget.h"
 
 #include <QElapsedTimer>
@@ -19,6 +20,19 @@
 #include "loggingcategories.h"
 
 void DetailsPane::setArtworkGallery(const QList<GalleryEntry> &entries) {
+  // Remembered on every tab: currentGalleryEntries() hands the item's own
+  // artwork to the expand-mode overlay even while the strip shows the
+  // collection's.
+  m_itemGalleryEntries = entries;
+  // The manager pushes the selected item's entries whatever tab is active.
+  // The Collection tab's strip belongs to the collection and is filled by
+  // renderCollectionSummary() alone (Kartend-5b5r1).
+  if (m_activeTab == DetailsPaneTab::Collection) return;
+  showGalleryEntries(entries, m_primaryArtworkPath);
+}
+
+void DetailsPane::showGalleryEntries(const QList<GalleryEntry> &entries,
+                                     const QString &primaryArtworkPath) {
   // Inner instrumentation (Kartend-5ux9 follow-up) — outer galleryUi
   // showed a 2.3s startup outlier even after rebuildThumbs and
   // rebuildHorizontalGallery were both made async. Cost has to be in
@@ -31,7 +45,7 @@ void DetailsPane::setArtworkGallery(const QList<GalleryEntry> &entries) {
   if (m_galleryView) {
     QElapsedTimer t;
     if (perfTrace) t.start();
-    m_galleryView->setEntries(entries, m_primaryArtworkPath, m_activeTab);
+    m_galleryView->setEntries(entries, primaryArtworkPath, m_activeTab);
     if (perfTrace) perfSetEntriesMs = t.elapsed();
   }
   // Keep the dedicated horizontal view's gallery in sync.
@@ -43,13 +57,19 @@ void DetailsPane::setArtworkGallery(const QList<GalleryEntry> &entries) {
   }
   if (perfTrace && (perfSetEntriesMs + perfHorizMs) > 5) {
     qCDebug(lcPerfTrace).nospace()
-        << "DetailsPane::setArtworkGallery: setEntries=" << perfSetEntriesMs
+        << "DetailsPane::showGalleryEntries: setEntries=" << perfSetEntriesMs
         << " horizontalGallery=" << perfHorizMs << " entries=" << entries.size();
   }
 }
 
 QList<DetailsPane::GalleryEntry> DetailsPane::currentGalleryEntries() const {
   if (!m_galleryView) return {};
+  if (m_activeTab == DetailsPaneTab::Collection && m_hasItemDisplayed) {
+    // The strip shows the collection here, but the callers mirror the
+    // selected ITEM's artwork into its fullscreen preview.
+    return DetailsPaneGalleryView::withPrimaryArtwork(m_itemGalleryEntries,
+                                                      m_itemPrimaryArtworkPath);
+  }
   return m_galleryView->entries();
 }
 
@@ -58,9 +78,10 @@ void DetailsPane::setArtworkEditEnabled(bool enabled) {
     m_galleryView->setEditEnabled(enabled, m_activeTab);
   }
   // Mirror the trailing horizontal-view edit button so both track the
-  // per-item edit permission in lockstep.
+  // per-item edit permission in lockstep. It edits the item's artwork, so it
+  // stays off the Collection tab.
   if (m_hEditButton) {
-    m_hEditButton->setVisible(enabled);
+    m_hEditButton->setVisible(enabled && m_activeTab != DetailsPaneTab::Collection);
   }
   rebuildHorizontalGallery();
 }
@@ -96,6 +117,12 @@ void DetailsPane::showMainPreviewForEntry(const GalleryEntry &entry) {
   // display. loadArtwork resolves by basename inside a directory; we
   // pass the parent dir + completeBaseName to avoid re-implementing
   // the extension-cycle here.
+  if (m_activeTab == DetailsPaneTab::Collection) {
+    // renderCollectionSummary() re-reads this path as an image, so it must
+    // never be a file the decoders cannot take (Kartend-wquq).
+    m_collectionPreviewPath =
+        ExtensionUtils::isDecodableImagePath(entry.path) ? entry.path : QString();
+  }
   schedulePreviewVideo(QString()); // cancels any pending video start
   if (m_videoPlayback.videoPreview) m_videoPlayback.videoPreview->stop();
   // Kartend-4wxmp: forwarders removed — drive the artwork controller directly.

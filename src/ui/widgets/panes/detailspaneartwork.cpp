@@ -159,6 +159,11 @@ void DetailsPaneArtwork::resumePreviewVideo() {
   if (!m_host->m_videoPlayback.videoPreview) {
     return;
   }
+  // The video is the item's: closing an overlay over the Collection tab must
+  // not bring it back over the collection's artwork.
+  if (m_host->m_activeTab == DetailsPaneTab::Collection) {
+    return;
+  }
   if (m_host->m_videoPlayback.videoPreview->hasLoadedSource()) {
     // showEvent inside VideoPreviewWidget calls QMediaPlayer::play() — and
     // the player was left in PausedState by hideEvent, so play() resumes

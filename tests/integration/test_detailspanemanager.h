@@ -38,6 +38,7 @@ private slots:
   void testFixtureExposesDetailsPaneManagerViaApplicationManager();
   void testCollectionSummaryUsesLaunchTimeLauncherVerdict();
   void testCollectionSummaryShowsCollectionRowCpu();
+  void testCollectionTabKeepsCollectionGallery();
 
   // The artwork-links dialog is modal, but the selection can still change
   // behind it. Its edits belong to the item it was opened for.

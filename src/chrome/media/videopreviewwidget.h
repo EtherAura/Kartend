@@ -1,10 +1,12 @@
 #ifndef VIDEOPREVIEWWIDGET_H
 #define VIDEOPREVIEWWIDGET_H
 
+#include <functional>
 #include <QImage>
 #include <QList>
 #include <QString>
 #include <QWidget>
+#include <utility>
 
 QT_BEGIN_NAMESPACE
 class QAudioOutput;
@@ -59,6 +61,12 @@ public:
    * playing video the call is a no-op.
    */
   void playVideo(const QString &filePath);
+
+  /// Record playback requests on this widget without opening the system media
+  /// backend. The widget still tracks the loaded source across hide/show.
+  void setPlaybackStarterForTesting(std::function<void(const QString &)> start) {
+    m_startPlaybackForTesting = std::move(start);
+  }
 
   /**
    * @brief Stop playback and clear the current source.
@@ -122,6 +130,7 @@ private:
   // produces another frame).
   QImage m_currentImage;
   QString m_currentPath;
+  std::function<void(const QString &)> m_startPlaybackForTesting;
   // distinguishes user-initiated pause from the visibility
   // pause done by hideEvent(). showEvent() must not silently resume a
   // user-paused video — the user's intent should survive a sidebar
