@@ -4,6 +4,7 @@
 #include "applicationmanager.h"
 #include "archivesafety.h"
 #include "collection/collectionconfig.h"
+#include "collection/collectioncontext.h"
 #include "collection/typehelpers.h"
 #include "historystore.h"
 #include "idatabasemanager.h"
@@ -22,9 +23,12 @@
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
+#include <QMenu>
 #include <QProcess>
 #include <QScopeGuard>
 #include <QSignalSpy>
+#include <QSqlDatabase>
+#include <QSqlQuery>
 #include <QStandardPaths>
 #include <QString>
 #include <QTemporaryDir>
@@ -53,6 +57,9 @@ constexpr const char *kLauncherFileName = "noop-player.cmd";
 QByteArray noopLauncherScript() {
   return QByteArrayLiteral("@echo off\r\nexit /b 0\r\n");
 }
+QByteArray markerLauncherScript() {
+  return QByteArrayLiteral("@echo off\r\necho launched > \"%~f0.ran\"\r\n");
+}
 // `ping -n 3 127.0.0.1` blocks ~2s (three pings, ~1s apart) — the batch
 // stand-in for `sleep 2`, leaving the tracked-launch timing headroom.
 QByteArray sleepingLauncherScript(bool recordArgument = false) {
@@ -66,6 +73,9 @@ QByteArray sleepingLauncherScript(bool recordArgument = false) {
 constexpr const char *kLauncherFileName = "noop-player.sh";
 QByteArray noopLauncherScript() {
   return QByteArrayLiteral("#!/bin/sh\nexit 0\n");
+}
+QByteArray markerLauncherScript() {
+  return QByteArrayLiteral("#!/bin/sh\necho launched > \"$0.ran\"\n");
 }
 QByteArray sleepingLauncherScript(bool recordArgument = false) {
   QByteArray script = QByteArrayLiteral("#!/bin/sh\n");
@@ -129,16 +139,16 @@ QString collectionUuidFor(const CollectionConfig &cfg) {
   return CollectionUtils::computeCollectionUuid(cfg.name, expandedMediaDir);
 }
 
-/// Sandbox seed for the fixture's pre-construction hook: persists @p cfg
+/// Sandbox seed for the fixture's pre-construction hook: persists @p collections
 /// into the sandbox INI through the real SettingsManager so MainWindow
 /// starts WITH a collection. Constructing first and appending afterwards
 /// is not an option — an empty-collections startup queues the modal
 /// "Create First Collection" QInputDialog, which deadlocks the suite as
 /// soon as the test pumps the event loop.
-void seedCollectionIntoSandbox(const CollectionConfig &cfg) {
+void seedCollectionsIntoSandbox(const QList<CollectionConfig> &collections) {
   ApplicationContext seedCtx; // saveCollections never reads ctx
   SettingsManager seedSettings(&seedCtx);
-  if (seedSettings.saveCollections({cfg}).isError()) {
+  if (seedSettings.saveCollections(collections).isError()) {
     qFatal("failed to seed the sandbox collection INI");
   }
 }
@@ -206,6 +216,8 @@ QString scanAndResolveItemPath(MainWindow *win, const QString &uuid) {
 // failure means the write was genuinely lost rather than merely late. Costs
 // nothing on a green run — QTRY returns as soon as the row appears.
 constexpr int WORKER_WRITE_SETTLE_TIMEOUT_MS = 45000;
+
+enum class MenuLaunchCase { SharedPath, Reordered, Renamed, EmptyUuid, Removed };
 
 #ifndef Q_OS_WIN
 /// One recorded stub-extractor invocation: its working directory and argv
@@ -715,7 +727,7 @@ void TestLaunchFlow::testDetachedLaunchRecordsUsageStatsAndHistory() {
   const CollectionConfig cfg = makeCollection(scenario);
   const QString uuid = collectionUuidFor(cfg);
 
-  KartendTest::MainWindowFixture fixture([&cfg]() { seedCollectionIntoSandbox(cfg); });
+  KartendTest::MainWindowFixture fixture([&cfg]() { seedCollectionsIntoSandbox({cfg}); });
   MainWindow *win = fixture.window();
   QCOMPARE(win->m_collections.size(), 1);
 
@@ -774,6 +786,159 @@ void TestLaunchFlow::testDetachedLaunchRecordsUsageStatsAndHistory() {
   QCOMPARE(db->loadItemUsageStats(uuid, scannedPath).totalPlaySeconds, qint64(0));
 }
 
+void TestLaunchFlow::testFileMenuRelaunch_data() {
+  QTest::addColumn<QString>("menuName");
+  QTest::addColumn<MenuLaunchCase>("launchCase");
+  for (const char *menu : {"menuRecent", "menuMostLaunched"}) {
+    const QString name = QString::fromLatin1(menu);
+    QTest::addRow("%s-shared-path", menu) << name << MenuLaunchCase::SharedPath;
+    QTest::addRow("%s-reordered", menu) << name << MenuLaunchCase::Reordered;
+    QTest::addRow("%s-renamed", menu) << name << MenuLaunchCase::Renamed;
+    QTest::addRow("%s-empty-uuid", menu) << name << MenuLaunchCase::EmptyUuid;
+    QTest::addRow("%s-removed", menu) << name << MenuLaunchCase::Removed;
+  }
+}
+
+void TestLaunchFlow::testFileMenuRelaunch() {
+  QFETCH(QString, menuName);
+  QFETCH(MenuLaunchCase, launchCase);
+  LaunchScenario scenario = makeScenario(markerLauncherScript(), QStringLiteral("Shared film.mp4"));
+  QVERIFY(scenario.valid);
+  CollectionConfig a = makeCollection(scenario);
+  a.name = QStringLiteral("Films");
+  // Use directory signatures to avoid repeated scans on subsecond mtimes.
+  a.folderBrowsing.includeContentSubfolders = true;
+  CollectionConfig b = a;
+  b.name = QStringLiteral("Films HD");
+  b.launcher.launcherPath = scenario.launcherDir.filePath(QStringLiteral("second-") +
+                                                          QString::fromLatin1(kLauncherFileName));
+  QVERIFY(writeFile(b.launcher.launcherPath, markerLauncherScript(), /*executable=*/true));
+  const QString uuidA = collectionUuidFor(a);
+  const QString uuidB = collectionUuidFor(b);
+
+  KartendTest::MainWindowFixture fixture([&]() { seedCollectionsIntoSandbox({a, b}); });
+  MainWindow *win = fixture.window();
+  QCOMPARE(win->m_collections.size(), 2);
+  QCOMPARE(win->m_hierarchyCache.uuidToCollectionIndex(uuidA), 0);
+  QCOMPARE(win->m_hierarchyCache.uuidToCollectionIndex(uuidB), 1);
+  const QString path = scanAndResolveItemPath(win, uuidA);
+  QCOMPARE(QFileInfo(path), QFileInfo(scenario.itemPath));
+  auto *db = win->getApplicationManager()->getDatabaseManager();
+  const auto rowsB = db->loadAllItemPathsForCollection(uuidB);
+  QCOMPARE(rowsB.size(), 1);
+  QCOMPARE(rowsB.first().path, path);
+
+  // Seed only A, without spawning a process or arming the per-file debounce.
+  db->recordItemLaunch(uuidA, path);
+  QTRY_COMPARE_WITH_TIMEOUT(db->loadItemUsageStats(uuidA, path).playCount, qint64(1),
+                            WORKER_WRITE_SETTLE_TIMEOUT_MS);
+  QCOMPARE(db->loadItemUsageStats(uuidB, path).playCount, qint64(0));
+
+  // Load B to make the path point away from A. Start the reorder with A
+  // so its captured index would point to B after the swap.
+  CollectionContext context;
+  context.currentIndex = launchCase == MenuLaunchCase::SharedPath ? 1 : 0;
+  context.config = win->m_collections.at(context.currentIndex);
+  if (launchCase == MenuLaunchCase::Removed) {
+    // An empty folder clears the path map. A's UUID alone must still enable the action.
+    context.config.folderBrowsing.currentSubfolder = QStringLiteral("empty");
+  }
+  QSignalSpy loaded(db, &IDatabaseManager::itemsLoaded);
+  db->loadItems(context, win->m_collections);
+  QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 30000);
+  QCOMPARE(db->getCollectionIndexForFile(path),
+           launchCase == MenuLaunchCase::Removed ? -1 : context.currentIndex);
+
+  QString launchUuid = uuidA;
+  if (launchCase == MenuLaunchCase::Renamed) {
+    // The usage row still has the old UUID while the path still names A.
+    win->m_collections[0].name = QStringLiteral("Cinema");
+    win->rebuildHierarchyCache();
+    launchUuid = collectionUuidFor(win->m_collections.at(0));
+    QCOMPARE(win->m_hierarchyCache.uuidToCollectionIndex(uuidA), -1);
+    QCOMPARE(db->getCollectionIndexForFile(path), 0);
+  }
+
+  auto *menu = win->findChild<QMenu *>(menuName);
+  QVERIFY(menu);
+  if (launchCase == MenuLaunchCase::EmptyUuid) {
+    // Expose a legacy row to the menu, then restore the scanned key for the launch write.
+    auto connection = QSqlDatabase::database(db->connectionName());
+    QVERIFY(connection.transaction());
+    QSqlQuery legacy(connection);
+    QVERIFY(legacy.prepare("UPDATE items SET collection_uuid = '' WHERE collection_uuid = ?"));
+    legacy.addBindValue(uuidA);
+    QVERIFY(legacy.exec());
+    QCOMPARE(legacy.numRowsAffected(), 1);
+    QVERIFY(QMetaObject::invokeMethod(menu, "aboutToShow"));
+    QVERIFY(connection.rollback());
+  } else {
+    QVERIFY(QMetaObject::invokeMethod(menu, "aboutToShow"));
+  }
+  QCOMPARE(menu->actions().size(), 1);
+  QAction *action = menu->actions().first();
+  QCOMPARE(action->toolTip(), path);
+  QVERIFY(action->isEnabled());
+
+  if (launchCase == MenuLaunchCase::Reordered) {
+    win->m_collections.swapItemsAt(0, 1);
+    win->rebuildHierarchyCache();
+    QCOMPARE(win->m_hierarchyCache.uuidToCollectionIndex(uuidA), 1);
+    QCOMPARE(win->m_hierarchyCache.uuidToCollectionIndex(uuidB), 0);
+    QCOMPARE(db->getCollectionIndexForFile(path), 0);
+  } else if (launchCase == MenuLaunchCase::Renamed) {
+    // Complete the rename without rebuilding the already populated menu.
+    db->migrateCollectionUuid(uuidA, launchUuid);
+    QCOMPARE(db->loadItemUsageStats(launchUuid, path).playCount, qint64(1));
+  }
+
+  auto *lm = win->getApplicationManager()->getInteractionManager()->launchManager();
+  QVERIFY(lm);
+  QSignalSpy started(lm, &LaunchManager::detachedSessionStarted);
+#if defined(__SANITIZE_THREAD__) || (defined(__has_feature) && __has_feature(thread_sanitizer))
+  // TSan cannot fork here. Check the selected program at the spawn boundary.
+  QStringList programs;
+  lm->setLauncherSpawnerForTesting(
+      [&programs, spawn = KartendTest::fakeLauncherSpawner()](
+          QProcess *child, const QString &program, const QStringList &args) {
+        programs.append(program);
+        spawn(child, program, args);
+      });
+#endif
+  if (launchCase == MenuLaunchCase::Removed) {
+    // B takes A's slot, but neither key now resolves the menu row.
+    win->m_collections.removeFirst();
+    win->rebuildHierarchyCache();
+    QCOMPARE(db->getCollectionIndexForFile(path), -1);
+    QCOMPARE(win->m_hierarchyCache.uuidToCollectionIndex(uuidA), -1);
+    action->trigger();
+    // detachedSessionStarted is synchronous, before QProcess starts.
+    QCOMPARE(started.count(), 0);
+    QVERIFY(QMetaObject::invokeMethod(menu, "aboutToShow"));
+    QCOMPARE(menu->actions().size(), 1);
+    QCOMPARE(menu->actions().first()->toolTip(), path);
+    QVERIFY(!menu->actions().first()->isEnabled());
+    return;
+  }
+
+  action->trigger();
+  QCOMPARE(started.count(), 1);
+  QCOMPARE(started.first().first().toString(), path);
+  // Wait for either write so a misdirected launch fails on the actual counts.
+  QTRY_VERIFY_WITH_TIMEOUT(db->loadItemUsageStats(launchUuid, path).playCount > 1 ||
+                               db->loadItemUsageStats(uuidB, path).playCount > 0,
+                           WORKER_WRITE_SETTLE_TIMEOUT_MS);
+  QCOMPARE(db->loadItemUsageStats(launchUuid, path).playCount, qint64(2));
+  QCOMPARE(db->loadItemUsageStats(uuidB, path).playCount, qint64(0));
+#if defined(__SANITIZE_THREAD__) || (defined(__has_feature) && __has_feature(thread_sanitizer))
+  QCOMPARE(programs, QStringList{QFileInfo(a.launcher.launcherPath).canonicalFilePath()});
+#else
+  QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(a.launcher.launcherPath + QStringLiteral(".ran")),
+                           10000);
+  QVERIFY(!QFileInfo::exists(b.launcher.launcherPath + QStringLiteral(".ran")));
+#endif
+}
+
 void TestLaunchFlow::testTrackedLaunchRecordsPlaySession() {
   // The child must stay alive comfortably past 1s: LaunchManager measures
   // whole seconds (QDateTime::secsTo) FROM the QProcess::started signal
@@ -789,7 +954,7 @@ void TestLaunchFlow::testTrackedLaunchRecordsPlaySession() {
   const CollectionConfig cfg = makeCollection(scenario);
   const QString uuid = collectionUuidFor(cfg);
 
-  KartendTest::MainWindowFixture fixture([&cfg]() { seedCollectionIntoSandbox(cfg); });
+  KartendTest::MainWindowFixture fixture([&cfg]() { seedCollectionsIntoSandbox({cfg}); });
   MainWindow *win = fixture.window();
   QCOMPARE(win->m_collections.size(), 1);
 
@@ -869,7 +1034,7 @@ void TestLaunchFlow::testTrackedExtractedLaunchRecordsPlaySession() {
   // Scan only the playlist in the multi-disc case, so its members cannot be selected instead.
   cfg.extensions = QStringList{QFileInfo(originalPath).suffix()};
   const QString uuid = collectionUuidFor(cfg);
-  KartendTest::MainWindowFixture fixture([&cfg]() { seedCollectionIntoSandbox(cfg); });
+  KartendTest::MainWindowFixture fixture([&cfg]() { seedCollectionsIntoSandbox({cfg}); });
   MainWindow *win = fixture.window();
   QCOMPARE(win->m_collections.size(), 1);
   const QString scannedPath = scanAndResolveItemPath(win, uuid);

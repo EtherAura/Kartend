@@ -91,7 +91,7 @@ void MenuController::rebuildRecentMenu() {
     return;
   }
 
-  populateLaunchEntriesIntoMenu(menu, rows, db);
+  populateLaunchEntriesIntoMenu(menu, rows);
 }
 
 void MenuController::setupMostLaunchedMenu() {
@@ -125,16 +125,25 @@ void MenuController::rebuildMostLaunchedMenu() {
     return;
   }
 
-  populateLaunchEntriesIntoMenu(menu, rows, db);
+  populateLaunchEntriesIntoMenu(menu, rows);
 }
 
-void MenuController::populateLaunchEntriesIntoMenu(QMenu *menu,
-                                                   const QList<UsageStatsStore::ItemUsageRow> &rows,
-                                                   IDatabaseManager *db) {
-  if (!menu) return;
+int MenuController::resolveLaunchCollectionIndex(const QString &collectionUuid,
+                                                 const QString &path) const {
+  // A shared file can have a different launcher in each collection. Prefer
+  // the usage row's UUID and fall back to the path for moved or renamed collections.
+  const auto *cache = m_ctx.getHierarchyCache ? m_ctx.getHierarchyCache() : nullptr;
+  if (cache && !collectionUuid.isEmpty()) {
+    const int index = cache->uuidToCollectionIndex(collectionUuid);
+    if (index >= 0) return index;
+  }
+  const auto *db = m_ctx.getDatabaseManager ? m_ctx.getDatabaseManager() : nullptr;
+  return db ? db->getCollectionIndexForFile(path) : -1;
+}
 
-  const CollectionHierarchyCache *cache =
-      m_ctx.getHierarchyCache ? m_ctx.getHierarchyCache() : nullptr;
+void MenuController::populateLaunchEntriesIntoMenu(
+    QMenu *menu, const QList<UsageStatsStore::ItemUsageRow> &rows) {
+  if (!menu) return;
 
   for (const auto &row : rows) {
     // Prefer the stored name; fall back to basename for legacy rows that
@@ -143,28 +152,17 @@ void MenuController::populateLaunchEntriesIntoMenu(QMenu *menu,
     QAction *action = menu->addAction(label);
     action->setToolTip(row.path);
 
-    // Resolve uuid → current collection index. Prefer path-based lookup so
-    // moved/renamed collections still resolve; fall back to stored uuid via
-    // the hierarchy cache. Disable the entry when the source collection is
-    // gone rather than silently launching nothing.
-    int collectionIndex = -1;
-    if (db) {
-      collectionIndex = db->getCollectionIndexForFile(row.path);
-    }
-    if (collectionIndex < 0 && cache) {
-      collectionIndex = cache->uuidToCollectionIndex(row.collectionUuid);
-    }
-    if (collectionIndex < 0) {
+    if (resolveLaunchCollectionIndex(row.collectionUuid, row.path) < 0) {
       action->setEnabled(false);
       continue;
     }
 
-    const QString path = row.path;
-    connect(action, &QAction::triggered, this, [this, path, collectionIndex]() {
-      if (m_ctx.onLaunchItem) {
-        m_ctx.onLaunchItem(path, collectionIndex);
-      }
-    });
+    // Collections can be reordered or removed while the menu is open.
+    connect(action, &QAction::triggered, this,
+            [this, uuid = row.collectionUuid, path = row.path]() {
+              const int index = resolveLaunchCollectionIndex(uuid, path);
+              if (index >= 0 && m_ctx.onLaunchItem) m_ctx.onLaunchItem(path, index);
+            });
   }
 }
 

@@ -25,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- When a file belongs to more than one collection, **Recent** and
+  **Most Launched** in the File menu now use the original collection's
+  launcher and count the play in that collection.
 - Multi-disc games now load the correct disc from a playlist when archives
   in different folders share the same filename.
 - New files now appear in every collection watching a shared folder, even
