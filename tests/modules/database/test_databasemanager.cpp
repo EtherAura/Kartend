@@ -13,6 +13,8 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QSet>
 #include <QSignalSpy>
 #include <QSqlDatabase>
@@ -31,6 +33,8 @@
 #include "itemartwork.h"
 #include "pathutils.h"
 #include "sessionmanager.h"
+#include "smartfilter.h"
+#include "smartplaylistevaluator.h"
 
 namespace {
 /// Builds a minimal ApplicationContext for tests — only sessionManager is
@@ -65,6 +69,10 @@ private slots:
   void testMainConnectionUsesWalAndNormalSync();
   void testMigrateCollectionUuid_movesItemAndCollectionRows();
   void testMigrateCollectionUuid_mergesConflictsAndChildTables();
+  void testMigrateCollectionUuid_smartFilters_data();
+  void testMigrateCollectionUuid_smartFilters();
+  void testMigrateCollectionUuid_smartFilterFailure_data();
+  void testMigrateCollectionUuid_smartFilterFailure();
   void testPurgeOrphanCollectionData_dropsRowsNotInLiveSet();
   void testPurgeOrphanCollectionData_largeLiveSetUsesTempTable();
 
@@ -504,6 +512,163 @@ void TestDatabaseManager::testMigrateCollectionUuid_mergesConflictsAndChildTable
   // The stub collections row was dropped and the real one re-keyed: one row.
   QCOMPARE(scalar(insp, "SELECT COUNT(*) FROM collections WHERE uuid='new-uuid'"), 1);
   QCOMPARE(scalar(insp, "SELECT COUNT(*) FROM collections WHERE uuid='old-uuid'"), 0);
+}
+
+void TestDatabaseManager::testMigrateCollectionUuid_smartFilters_data() {
+  QTest::addColumn<QString>("filter");
+  QTest::addColumn<QString>("expectedFilter");
+  QTest::addColumn<QStringList>("expectedItems");
+
+  using SmartFilter::MatchMode;
+  SmartFilter::Filter original;
+  original.kind = SmartFilter::Kind::ByCollection;
+  original.collectionUuid = "old-uuid";
+  original.limit = 17;
+  SmartFilter::Filter renamed = original;
+  renamed.collectionUuid = "new-uuid";
+  SmartFilter::Filter other = original;
+  other.collectionUuid = "old-uuid-extra";
+  SmartFilter::Filter title;
+  title.kind = SmartFilter::Kind::ByTitleSearch;
+  title.titleSearch = "Game\nold-uuid";
+  title.collectionUuid = "old-uuid"; // Not a reference for this kind.
+  SmartFilter::Filter recent;
+  recent.kind = SmartFilter::Kind::RecentlyLaunched;
+  recent.limit = 3;
+
+  const QStringList renamedItems = {"new-uuid:/a", "new-uuid:/b", "new-uuid:/c", "new-uuid:/d"};
+  const QStringList otherItems = {"old-uuid-extra:/c"};
+  QTest::newRow("legacy") << SmartFilter::toJsonString(original)
+                          << SmartFilter::toJsonString(renamed) << renamedItems;
+  QTest::newRow("first and mirror")
+      << SmartFilter::setToJsonString({MatchMode::Any, {original, title, other}})
+      << SmartFilter::setToJsonString({MatchMode::Any, {renamed, title, other}})
+      << (renamedItems + otherItems);
+  QTest::newRow("recently launched and by collection")
+      << SmartFilter::setToJsonString({MatchMode::All, {recent, original}})
+      << SmartFilter::setToJsonString({MatchMode::All, {recent, renamed}})
+      << QStringList{"new-uuid:/c", "new-uuid:/d"};
+  for (const auto &rule : {other, title}) {
+    const QString json = SmartFilter::toJsonString(rule);
+    QTest::newRow(qPrintable(SmartFilter::kindToTag(rule.kind))) << json << json << otherItems;
+  }
+}
+
+void TestDatabaseManager::testMigrateCollectionUuid_smartFilters() {
+  QFETCH(QString, filter);
+  QFETCH(QString, expectedFilter);
+  QFETCH(QStringList, expectedItems);
+
+  m_session = std::make_unique<SessionManager>();
+  auto appCtx = makeCtxWithSession(m_session.get());
+  DatabaseManager db(&appCtx);
+  QSqlDatabase insp = openInspector();
+  QVERIFY(insp.isOpen());
+  for (const char *t : {"items", "collections", "playlist_items", "playlists"}) {
+    QVERIFY(runSql(insp, QStringLiteral("DELETE FROM %1").arg(t)));
+  }
+  QVERIFY(runSql(insp, "INSERT INTO collections (id, name, last_scanned, uuid) VALUES "
+                       "(1, 'C', 'x', 'old-uuid'), (2, 'Other', 'x', 'old-uuid-extra')"));
+  // The three most recent launches include /c in BOTH collections; /a misses the cap.
+  QVERIFY(runSql(insp, "INSERT INTO items (collection_id, path, name, last_modified, "
+                       "last_played, collection_uuid) VALUES "
+                       "(1, '/a', 'A', 'x', '2026-01-01', 'old-uuid'), "
+                       "(1, '/b', 'B', 'x', NULL, 'old-uuid'), "
+                       "(1, '/c', 'C', 'x', '2026-01-04', 'old-uuid'), "
+                       "(1, '/d', 'D', 'x', '2026-01-02', 'old-uuid'), "
+                       "(2, '/c', 'Game\nold-uuid Extra', 'x', '2026-01-03', 'old-uuid-extra')"));
+
+  const QString staticFilter =
+      QStringLiteral(R"({"kind":"by_collection","collection_uuid":"old-uuid"})");
+  const QString malformed = staticFilter.chopped(1);
+  QSqlQuery insert(insp);
+  QVERIFY(insert.prepare("INSERT INTO playlists (id, name, is_smart, smart_filter) VALUES "
+                         "('test', 'Test', 1, ?), ('broken', 'Broken', 1, ?), "
+                         "('empty', 'Empty', 1, ''), ('static', 'Static', 0, ?)"));
+  insert.addBindValue(filter);
+  insert.addBindValue(malformed);
+  insert.addBindValue(staticFilter);
+  QVERIFY2(insert.exec(), qPrintable(insert.lastError().text()));
+
+  // Even a byte-identical UPDATE to a non-matching filter would fire this trigger.
+  QSqlDatabase main = QSqlDatabase::database(db.connectionName());
+  QVERIFY(runSql(main,
+                 "CREATE TEMP TRIGGER guard_filters BEFORE UPDATE OF smart_filter ON playlists "
+                 "WHEN OLD.id != 'test' OR OLD.smart_filter = NEW.smart_filter "
+                 "BEGIN SELECT RAISE(ABORT, 'unexpected filter write'); END"));
+  db.migrateCollectionUuid("old-uuid", "new-uuid");
+
+  QCOMPARE(scalar(insp, "SELECT COUNT(*) FROM items WHERE collection_uuid='new-uuid'"), 4);
+  QCOMPARE(scalarText(insp, "SELECT smart_filter FROM playlists WHERE id='broken'"), malformed);
+  QCOMPARE(scalar(insp, "SELECT COUNT(*) FROM playlists WHERE id='empty' AND smart_filter=''"), 1);
+  QCOMPARE(scalarText(insp, "SELECT smart_filter FROM playlists WHERE id='static'"), staticFilter);
+
+  const QString stored = scalarText(insp, "SELECT smart_filter FROM playlists WHERE id='test'");
+  const auto parsed = SmartFilter::setFromJsonString(stored);
+  QVERIFY(parsed.isOk());
+  QStringList actualItems;
+  for (const auto &item : SmartPlaylistEvaluator::evaluate(insp, parsed.value())) {
+    actualItems.append(item.collectionUuid + ":" + item.path);
+  }
+  QCOMPARE(actualItems, expectedItems);
+  // Check the legacy mirror independently of the set parser, which only reads the array.
+  const auto root = QJsonDocument::fromJson(stored.toUtf8()).object();
+  QCOMPARE(root.value("collection_uuid").toString(), parsed.value().rules.first().collectionUuid);
+  QCOMPARE(stored, expectedFilter); // Including rule order, match mode and per-rule limits.
+}
+
+void TestDatabaseManager::testMigrateCollectionUuid_smartFilterFailure_data() {
+  QTest::addColumn<QStringList>("setup");
+  QTest::newRow("read") << QStringList{
+      "CREATE TEMP TABLE playlists (parent_collection_uuid, id, is_smart)"}; // No smart_filter.
+  // The first row needs no write. SQLite raises integer overflow fetching the second.
+  QTest::newRow("partial read") << QStringList{
+      "CREATE TEMP VIEW playlists AS SELECT id, parent_collection_uuid, is_smart, "
+      "CASE WHEN id='b' THEN abs(-9223372036854775808) ELSE '' END AS smart_filter "
+      "FROM main.playlists ORDER BY id",
+      "CREATE TEMP TRIGGER allow_parent_update INSTEAD OF UPDATE OF parent_collection_uuid "
+      "ON playlists BEGIN SELECT 1; END"};
+  // Both filters start identical. Fail the second write regardless of SELECT order.
+  QTest::newRow("second write") << QStringList{
+      "CREATE TEMP TRIGGER fail_filter BEFORE UPDATE OF smart_filter ON playlists "
+      "WHEN (SELECT COUNT(DISTINCT smart_filter) FROM playlists) = 2 "
+      "BEGIN SELECT RAISE(ABORT, 'filter write failed'); END"};
+  QTest::newRow("ignored write") << QStringList{
+      "CREATE TEMP TRIGGER ignore_filter BEFORE UPDATE OF smart_filter ON playlists "
+      "BEGIN SELECT RAISE(IGNORE); END"};
+}
+
+void TestDatabaseManager::testMigrateCollectionUuid_smartFilterFailure() {
+  QFETCH(QStringList, setup);
+  m_session = std::make_unique<SessionManager>();
+  auto appCtx = makeCtxWithSession(m_session.get());
+  DatabaseManager db(&appCtx);
+  QSqlDatabase insp = openInspector();
+  QVERIFY(insp.isOpen());
+  for (const char *t : {"items", "collections", "playlist_items", "playlists"}) {
+    QVERIFY(runSql(insp, QStringLiteral("DELETE FROM %1").arg(t)));
+  }
+  QVERIFY(runSql(insp, "INSERT INTO collections (id, name, last_scanned, uuid) "
+                       "VALUES (1, 'C', 'x', 'old-uuid')"));
+  QVERIFY(runSql(insp, "INSERT INTO items (collection_id, path, name, last_modified, "
+                       "collection_uuid) VALUES (1, '/a', 'A', 'x', 'old-uuid')"));
+  const QString filter = QStringLiteral(R"({"kind":"by_collection","collection_uuid":"old-uuid"})");
+  QVERIFY(runSql(insp, QStringLiteral("INSERT INTO playlists (id, name, is_smart, smart_filter) "
+                                      "VALUES ('a', 'A', 1, '%1'), ('b', 'B', 1, '%1')")
+                           .arg(filter)));
+
+  QSqlDatabase main = QSqlDatabase::database(db.connectionName());
+  for (const auto &sql : setup) {
+    QVERIFY(runSql(main, sql));
+  }
+  db.migrateCollectionUuid("old-uuid", "new-uuid");
+
+  QCOMPARE(scalarText(insp, "SELECT collection_uuid FROM items"), QStringLiteral("old-uuid"));
+  QCOMPARE(scalarText(insp, "SELECT uuid FROM collections"), QStringLiteral("old-uuid"));
+  QCOMPARE(
+      scalar(insp,
+             QStringLiteral("SELECT COUNT(*) FROM playlists WHERE smart_filter='%1'").arg(filter)),
+      2);
 }
 
 void TestDatabaseManager::testPurgeOrphanCollectionData_dropsRowsNotInLiveSet() {

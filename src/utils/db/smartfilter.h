@@ -112,6 +112,12 @@ struct FilterSet {
 [[nodiscard]] QString setToJsonString(const FilterSet &set);
 [[nodiscard]] ErrorUtils::Result<FilterSet> setFromJsonString(const QString &json);
 
+/// Re-key exact ByCollection references in a stored filter, including the
+/// legacy mirror. Returns false and leaves json untouched for malformed
+/// filters or when no reference changes.
+[[nodiscard]] bool rewriteCollectionUuid(QString &json, const QString &oldUuid,
+                                         const QString &newUuid);
+
 } // namespace SmartFilter
 
 #endif // SMARTFILTER_H
