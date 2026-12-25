@@ -14,6 +14,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 
+#include "errorutils.h"
 #include "playlistserializer.h"
 
 class TestPlaylistSerializer : public QObject {
@@ -46,6 +47,8 @@ private slots:
   void testExportM3U_skipsPathsWithLineBreaks_data();
   void testExportM3U_skipsPathsWithLineBreaks();
   void testExportM3U_allPathsRejected();
+  void testExportM3U_writeFailurePreservesFiles_data();
+  void testExportM3U_writeFailurePreservesFiles();
   void testReadM3UPaths_skipsCommentsAndBlanks();
   void testReadM3UPaths_missingFileIsError();
 
@@ -480,6 +483,53 @@ void TestPlaylistSerializer::testExportM3U_allPathsRejected() {
   QFile f(out);
   QVERIFY(f.open(QIODevice::ReadOnly));
   QCOMPARE(f.readAll(), QByteArrayLiteral("#EXTM3U\n"));
+}
+
+void TestPlaylistSerializer::testExportM3U_writeFailurePreservesFiles_data() {
+  QTest::addColumn<bool>("outputIsDirectory");
+  QTest::newRow("parent-is-file") << false;
+  QTest::newRow("output-is-directory") << true;
+}
+
+void TestPlaylistSerializer::testExportM3U_writeFailurePreservesFiles() {
+  QFETCH(bool, outputIsDirectory);
+
+  QString out;
+  QFile fixture;
+  if (outputIsDirectory) {
+    out = path(QStringLiteral("occupied.m3u"));
+    QVERIFY(QDir().mkdir(out));
+    fixture.setFileName(QDir(out).filePath(QStringLiteral("sentinel")));
+  } else {
+    fixture.setFileName(path(QStringLiteral("blocker")));
+    out = path(QStringLiteral("blocker/out.m3u"));
+  }
+  const QByteArray original = QByteArrayLiteral("keep these bytes\n");
+  QVERIFY(fixture.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+  QCOMPARE(fixture.write(original), original.size());
+  QVERIFY(fixture.flush());
+  fixture.close();
+
+  const auto filters = QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot;
+  const QStringList before = QDir(m_dir->path()).entryList(filters);
+  QVERIFY(!before.isEmpty());
+
+  const auto exported = PlaylistSerializer::exportM3U(makeItems(), out);
+  QVERIFY(exported.isError());
+  QCOMPARE(exported.error().code, ErrorUtils::ErrorCode::FileWriteError);
+
+  QCOMPARE(QDir(m_dir->path()).entryList(filters), before);
+  if (outputIsDirectory) {
+    const QFileInfo output(out);
+    QVERIFY(output.isDir());
+    QVERIFY(!output.isSymLink());
+    QCOMPARE(QDir(out).entryList(filters), QStringList{QStringLiteral("sentinel")});
+  }
+  const QFileInfo file(fixture.fileName());
+  QVERIFY(file.isFile());
+  QVERIFY(!file.isSymLink());
+  QVERIFY(fixture.open(QIODevice::ReadOnly));
+  QCOMPARE(fixture.readAll(), original);
 }
 
 void TestPlaylistSerializer::testReadM3UPaths_skipsCommentsAndBlanks() {
