@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- If **Launch Extension** contains only spaces or tabs, Kartend now passes
+  the archive directly to the launcher, as shown in the preview.
 - Double-clicking an item in **Usage Statistics** now selects it in the
   collection shown, even if another collection shares the file or the
   collection hasn't been opened yet.
