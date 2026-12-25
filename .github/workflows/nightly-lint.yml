@@ -40,9 +40,14 @@ concurrency:
 jobs:
   lint-sweep:
     runs-on: ubuntu-24.04
-    # The full sweep was the slowest job in build.yml (150-min budget there);
-    # give the nightly a little extra cold-cache headroom on top.
-    timeout-minutes: 180
+    # A sweep with a warm compile cache takes about 1.5 hours, a cold one a
+    # few minutes more than 3 (2026-12-24: 3% ccache hits, 1:56 of compiling,
+    # 1:01 of clang-tidy). Cold nights happen: on a day with several pull
+    # requests their caches push the maintenance ones out of the 10 GB the
+    # repository has. The headroom matters because a cancelled job saves no
+    # cache, so one sweep that is cut off leaves the next one cold as well
+    # (Kartend-0u9lo).
+    timeout-minutes: 300
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
