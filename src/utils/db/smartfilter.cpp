@@ -262,4 +262,53 @@ ErrorUtils::Result<FilterSet> setFromJsonString(const QString &json) {
   return setFromJson(doc.object());
 }
 
+bool rewriteCollectionUuid(QString &json, const QString &oldUuid, const QString &newUuid) {
+  if (oldUuid.isEmpty() || newUuid.isEmpty() || oldUuid == newUuid) {
+    return false;
+  }
+  const auto doc = QJsonDocument::fromJson(json.toUtf8());
+  if (!doc.isObject()) {
+    return false;
+  }
+
+  // Edit the wire objects directly: a FilterSet round trip would reject future
+  // kinds, drop unknown fields and normalise the user's extension lists.
+  const auto rewriteRule = [&](QJsonObject &rule) {
+    if (rule.value(KEY_KIND).toString() != QLatin1String(TAG_BY_COLLECTION) ||
+        rule.value(KEY_COLLECTION_UUID).toString() != oldUuid) {
+      return false;
+    }
+    rule[KEY_COLLECTION_UUID] = newUuid;
+    return true;
+  };
+
+  QJsonObject root = doc.object();
+  bool changed = rewriteRule(root); // Legacy single rule or first-rule mirror.
+  if (root.contains(KEY_RULES)) {
+    QJsonArray rules = root.value(KEY_RULES).toArray();
+    const QString match = root.value(KEY_MATCH).toString();
+    if (rules.isEmpty() || (root.contains(KEY_MATCH) && match != QLatin1String(TAG_MATCH_ALL) &&
+                            match != QLatin1String(TAG_MATCH_ANY))) {
+      return false;
+    }
+    for (qsizetype i = 0; i < rules.size(); ++i) {
+      QJsonObject rule = rules.at(i).toObject();
+      if (rule.value(KEY_KIND).toString().isEmpty()) {
+        return false; // Malformed entry: leave the entire filter alone.
+      }
+      if (rewriteRule(rule)) {
+        rules.replace(i, rule);
+        changed = true;
+      }
+    }
+    if (changed) {
+      root[KEY_RULES] = rules;
+    }
+  }
+  if (changed) {
+    json = QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact));
+  }
+  return changed;
+}
+
 } // namespace SmartFilter

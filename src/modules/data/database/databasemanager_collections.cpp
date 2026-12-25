@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <stdexcept>
+#include <utility>
 
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -28,6 +29,7 @@
 #include "errorutils.h"
 #include "isessionmanager.h"
 #include "pathutils.h"
+#include "smartfilter.h"
 
 using ErrorUtils::ErrorCode;
 using ErrorUtils::ErrorContext;
@@ -194,13 +196,16 @@ void DatabaseManager::migrateCollectionUuid(const QString &oldUuid, const QStrin
   try {
     auto run = [&](const QString &sql, const QVariantList &binds) {
       QSqlQuery q(m_db);
-      q.prepare(sql);
+      if (!q.prepare(sql)) {
+        throw std::runtime_error(q.lastError().text().toStdString());
+      }
       for (const QVariant &b : binds) {
         q.addBindValue(b);
       }
       if (!q.exec()) {
         throw std::runtime_error(q.lastError().text().toStdString());
       }
+      return q.numRowsAffected();
     };
 
     // The old UPDATE OR REPLACE only re-keyed `items` + `collections`. On a
@@ -261,6 +266,31 @@ void DatabaseManager::migrateCollectionUuid(const QString &oldUuid, const QStrin
         {newUuid, oldUuid});
     run("UPDATE playlist_items SET source_collection_uuid=? WHERE source_collection_uuid=?",
         {newUuid, oldUuid});
+
+    // Smart playlists store their references inside the filter JSON. Collect
+    // only changed rows and close the read cursor before updating playlists.
+    QList<QPair<QString, QString>> filterUpdates;
+    {
+      QSqlQuery filters(m_db);
+      filters.setForwardOnly(true);
+      if (!filters.exec("SELECT id, smart_filter FROM playlists WHERE is_smart=1")) {
+        throw std::runtime_error(filters.lastError().text().toStdString());
+      }
+      while (filters.next()) {
+        QString json = filters.value(1).toString();
+        if (SmartFilter::rewriteCollectionUuid(json, oldUuid, newUuid)) {
+          filterUpdates.append({filters.value(0).toString(), json});
+        }
+      }
+      if (filters.lastError().isValid()) {
+        throw std::runtime_error(filters.lastError().text().toStdString());
+      }
+    }
+    for (const auto &[id, json] : std::as_const(filterUpdates)) {
+      if (run("UPDATE playlists SET smart_filter=? WHERE id=? AND is_smart=1", {json, id}) != 1) {
+        throw std::runtime_error("Smart playlist filter was not updated");
+      }
+    }
 
     // DAT-audit profiles link to collections by the same uuid (soft link,
     // '' = none — no unique constraint, so a plain re-key suffices). Omitting

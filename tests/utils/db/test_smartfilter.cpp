@@ -30,6 +30,9 @@ private slots:
   void setFromJson_rejectsUnknownMatchMode();
   void setFromJson_rejectsEmptyRulesArray();
   void setFromJson_oneBadRuleFailsTheWholeSet();
+  void rewriteCollectionUuid_preservesUnknownFieldsAndKinds();
+  void rewriteCollectionUuid_noChange_data();
+  void rewriteCollectionUuid_noChange();
 };
 
 void TestSmartFilter::kindTagRoundTrip_coversEveryKind() {
@@ -265,6 +268,55 @@ void TestSmartFilter::setFromJson_oneBadRuleFailsTheWholeSet() {
   const auto parsed = SmartFilter::setFromJsonString(QStringLiteral(
       R"({"kind":"favorite","match":"all","rules":[{"kind":"favorite"},{"kind":"from_the_future"}]})"));
   QVERIFY(parsed.isError());
+}
+
+void TestSmartFilter::rewriteCollectionUuid_preservesUnknownFieldsAndKinds() {
+  // Only the three placeholders are references. In particular, don't descend
+  // into unknown objects even if they look like rules.
+  const QString spec = QStringLiteral(R"({
+    "kind":"by_collection", "collection_uuid":"%1", "match":"any",
+    "extra":{"kind":"by_collection","collection_uuid":"old-uuid"},
+    "rules":[
+      {"kind":"by_collection","collection_uuid":"%1","days":7,
+       "extensions":[".ROM"," old-uuid "],"future":[null,42,"old-uuid"]},
+      {"kind":"by_collection_extended","collection_uuid":"old-uuid"},
+      {"kind":"by_collection","collection_uuid":"old-uuid\n"},
+      {"kind":"by_collection","collection_uuid":"%1","limit":9}
+    ]
+  })");
+  QString json = spec.arg(QStringLiteral(R"(old\u002duuid)"));
+  QVERIFY(SmartFilter::rewriteCollectionUuid(json, "old-uuid", "new-uuid"));
+  QCOMPARE(QJsonDocument::fromJson(json.toUtf8()).object(),
+           QJsonDocument::fromJson(spec.arg("new-uuid").toUtf8()).object());
+  QVERIFY(!SmartFilter::rewriteCollectionUuid(json, "old-uuid", "new-uuid"));
+}
+
+void TestSmartFilter::rewriteCollectionUuid_noChange_data() {
+  QTest::addColumn<QString>("input");
+  const QString target = QStringLiteral(R"({"kind":"by_collection","collection_uuid":"old"})");
+  QTest::newRow("whitespace") << QStringLiteral(" \n ");
+  QTest::newRow("invalid JSON") << target + "!";
+  QTest::newRow("array root") << QStringLiteral("[%1]").arg(target);
+  QTest::newRow("missing uuid") << QStringLiteral(R"({ "kind":"by_collection" })");
+  QTest::newRow("empty uuid") << QStringLiteral(
+      R"({ "kind":"by_collection","collection_uuid":"" })");
+  QTest::newRow("case differs") << QStringLiteral(
+      R"({"kind":"by_collection","collection_uuid":"Old"})");
+  QTest::newRow("empty rules") << QStringLiteral(
+      R"({"kind":"by_collection","collection_uuid":"old","rules":[]})");
+  QTest::newRow("non-array rules")
+      << QStringLiteral(R"({"kind":"by_collection","collection_uuid":"old","rules":null})");
+  QTest::newRow("non-object rule") << QStringLiteral(R"({"rules":[%1, false]})").arg(target);
+  QTest::newRow("missing kind") << QStringLiteral(R"({"rules":[%1, {}]})").arg(target);
+  QTest::newRow("invalid match") << QStringLiteral(R"({"match":"most","rules":[%1]})").arg(target);
+  QTest::newRow("non-string match") << QStringLiteral(R"({"match":1,"rules":[%1]})").arg(target);
+}
+
+void TestSmartFilter::rewriteCollectionUuid_noChange() {
+  QFETCH(QString, input);
+  QString json = input;
+  QVERIFY(!SmartFilter::rewriteCollectionUuid(json, "old", "new"));
+  QCOMPARE(json, input);
 }
 
 QTEST_MAIN(TestSmartFilter)

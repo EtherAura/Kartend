@@ -129,6 +129,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   chosen while you switch between icon sets.
 - With runtime detection on, Kartend now counts play time for items launched
   from an archive or a multi-disc playlist with archived discs.
+- Smart playlists with a **By collection** rule keep showing their games
+  after you rename the collection.
 
 ## [0.0.30] - 2026-12-18
 
