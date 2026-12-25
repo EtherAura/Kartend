@@ -26,6 +26,7 @@
 // keep the assertions deterministic across hosts.
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QObject>
 #include <QString>
 #include <QStringList>
@@ -44,6 +45,8 @@ private slots:
   void brokenAdditional_unnamedUsesNumberedLabel();
   void brokenAdditional_namedAppendsNameInParens();
   void mixedSlots_returnsOneIssuePerBrokenSlot();
+  void launcherFileType_data();
+  void launcherFileType();
   // Launch-time overload (presets + %collection% expansion) — the pre-launch
   // gate variant that judges what launchItem would actually execute.
   void launchTime_collectionPlaceholderPathResolvesAfterExpansion_noIssue();
@@ -144,6 +147,39 @@ QString makeExecutableUnder(const QString &root, const QString &collection) {
   return exe;
 }
 } // namespace
+
+void TestLauncherPathIssues::launcherFileType_data() {
+  QTest::addColumn<bool>("directory");
+  QTest::addColumn<bool>("viaLink");
+  QTest::newRow("directory") << true << false;
+  QTest::newRow("script") << false << false;
+#ifdef Q_OS_UNIX
+  QTest::newRow("directory-symlink") << true << true;
+  QTest::newRow("script-symlink") << false << true;
+#endif
+}
+
+void TestLauncherPathIssues::launcherFileType() {
+  QFETCH(bool, directory);
+  QFETCH(bool, viaLink);
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  const QString script = makeExecutableUnder(tmp.path(), QStringLiteral("bin"));
+  const QString target = directory ? QFileInfo(script).absolutePath() : script;
+  LauncherProfile profile;
+  profile.launcherPath = target;
+  if (viaLink) {
+    profile.launcherPath = tmp.filePath(QStringLiteral("link"));
+    QVERIFY(QFile::link(target, profile.launcherPath));
+  }
+#ifdef Q_OS_UNIX
+  QVERIFY(QFileInfo(profile.launcherPath).isExecutable());
+#endif
+
+  const QStringList issues = LauncherUtils::launcherPathIssues(profile);
+  QCOMPARE(issues.size(), directory ? 1 : 0);
+  QCOMPARE(LauncherUtils::launcherPathIssues(profile, {}, QStringLiteral("Games")), issues);
+}
 
 void TestLauncherPathIssues::launchTime_collectionPlaceholderPathResolvesAfterExpansion_noIssue() {
   QTemporaryDir tmp;

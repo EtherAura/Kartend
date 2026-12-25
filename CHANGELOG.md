@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Kartend now flags folders and symbolic links to folders in the launch preview
+  instead of trying to run them as launchers.
 - When a file belongs to more than one collection, **Recent** and
   **Most Launched** in the File menu now use the original collection's
   launcher and count the play in that collection.

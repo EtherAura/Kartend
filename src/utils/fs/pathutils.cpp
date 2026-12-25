@@ -360,6 +360,9 @@ PathStatus checkLauncherPath(const QString &path) {
   if (!info.exists()) {
     return PathStatus::Missing;
   }
+  if (!info.isFile()) {
+    return PathStatus::WrongType;
+  }
   if (!info.isExecutable()) {
     return PathStatus::NotExecutable;
   }

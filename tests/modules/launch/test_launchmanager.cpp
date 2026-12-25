@@ -59,6 +59,8 @@ private slots:
 
   // validateLauncherPath tests
   void testValidateLauncherPath_validExecutable();
+  void testLauncherFileType_data();
+  void testLauncherFileType();
   void testValidateLauncherPath_resolvesViaPath();
   void testValidateLauncherPath_relativePath();
   void testValidateLauncherPath_nonExistent();
@@ -591,6 +593,79 @@ void TestLaunchManager::testValidateLauncherPath_validExecutable() {
   const QString expectedCanonical = QFileInfo(m_tempExecutable).canonicalFilePath();
   QVERIFY2(!expectedCanonical.isEmpty(), "Test setup failed: canonical path is empty");
   QCOMPARE(result.value(), expectedCanonical);
+}
+
+void TestLaunchManager::testLauncherFileType_data() {
+  QTest::addColumn<bool>("directory");
+  QTest::addColumn<bool>("viaLink");
+  QTest::newRow("directory") << true << false;
+  QTest::newRow("script") << false << false;
+#ifdef Q_OS_UNIX
+  QTest::newRow("directory-symlink") << true << true;
+  QTest::newRow("script-symlink") << false << true;
+#endif
+}
+
+void TestLaunchManager::testLauncherFileType() {
+  QFETCH(bool, directory);
+  QFETCH(bool, viaLink);
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  const QString target =
+      tmp.filePath(directory ? QStringLiteral("bin") : QFileInfo(m_tempExecutable).fileName());
+  if (directory) {
+    QVERIFY(QDir().mkdir(target));
+  } else {
+    // Keep the platform-specific script and its .bat extension on Windows.
+    QVERIFY(QFile::copy(m_tempExecutable, target));
+  }
+  QString path = target;
+  if (viaLink) {
+    path = tmp.filePath(QStringLiteral("link"));
+    QVERIFY(QFile::link(target, path));
+  }
+#ifdef Q_OS_UNIX
+  // Searchable directories pass the very same execute-bit check as scripts.
+  QVERIFY(QFileInfo(path).isExecutable());
+#endif
+
+  const QString mediaFile = makeDetachedMediaFile(QStringLiteral("item.bin"));
+  QVERIFY(!mediaFile.isEmpty());
+  CollectionConfig collection;
+  collection.name = QStringLiteral("Games");
+  collection.launcher.launcherPath = path;
+  const auto result = LaunchManager::validateLauncherPath(path);
+  const auto preview =
+      LaunchManager::previewLaunchCommand(collection, collection.launcher.launcherAt(0), mediaFile);
+  QVERIFY(preview.buildOk);
+
+  QList<CollectionConfig> collections{collection};
+  QStringList spawnedPrograms;
+  LaunchManager manager;
+  LaunchManagerSetup setup;
+  setup.collections = &collections;
+  manager.setupReferences(setup);
+  // A plain media file reaches the spawner synchronously; record without forking.
+  manager.setLauncherSpawnerForTesting(
+      [&spawnedPrograms](QProcess *, const QString &program, const QStringList &) {
+        spawnedPrograms.append(program);
+      });
+  manager.launchItem(mediaFile, 0);
+  QCOMPARE(spawnedPrograms.size(), directory ? 0 : 1);
+
+  if (directory) {
+    QVERIFY(result.isError());
+    QCOMPARE(result.error().code, ErrorUtils::ErrorCode::InvalidFilePath);
+    QVERIFY(result.error().message.contains("not a regular file"));
+    QVERIFY(preview.resolvedProgram.isEmpty());
+  } else {
+    const QString canonical = QFileInfo(target).canonicalFilePath();
+    QVERIFY(!canonical.isEmpty());
+    QVERIFY(result.isOk());
+    QCOMPARE(result.value(), canonical);
+    QCOMPARE(preview.resolvedProgram, canonical);
+    QCOMPARE(spawnedPrograms.first(), canonical);
+  }
 }
 
 void TestLaunchManager::testValidateLauncherPath_resolvesViaPath() {
