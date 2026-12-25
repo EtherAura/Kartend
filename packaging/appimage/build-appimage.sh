@@ -31,7 +31,8 @@
 #   8. Runs smoke-test.sh on it: it has to report its version, start
 #      headless with its own Qt plugins, and pass the probe (SQLite, TLS,
 #      image formats, and playing an H.264 and a VP9 clip from inside the
-#      bundle).
+#      bundle). A second run checks that --appimage-extract-and-run leaves its
+#      unpacked copy behind, as docs/user/Installation.md says.
 #   9. Lays out sbom-root/ next to the AppImage: what is inside, in a form
 #      the release's SBOM scanner can read in full.
 #
@@ -598,6 +599,11 @@ if ((SMOKE_TEST)); then
   }
   install -m 0755 "$BUILD_DIR/probe/kartend-appimage-probe" "$PROBE"
   "$HERE/smoke-test.sh" --expect-version "$VERSION_STRING" --probe "$PROBE" "$PARTIAL" >&2
+  # The runtime leaves the unpacked copy of --appimage-extract-and-run behind,
+  # and docs/user/Installation.md says so. When a newer runtime removes it,
+  # this check fails; then the documentation and this expectation change
+  # together (to absent).
+  "$HERE/smoke-test.sh" --check-extract-cache present --expect-version "$VERSION_STRING" "$PARTIAL" >&2
 else
   note "skipped (--skip-smoke-test)"
 fi

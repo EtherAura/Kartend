@@ -90,9 +90,18 @@ program, then double-click it.
   Qt it carries, its widgets can look different from a distribution package
   that follows your desktop's Qt theme.
 - **No FUSE library needed.** The AppImage mounts itself where the system
-  allows that. Where it cannot (in a container, for example), start it with
-  `--appimage-extract-and-run`, or unpack it once with `--appimage-extract`
-  and run `squashfs-root/AppRun`.
+  allows that. Where it cannot (in a container, for example), unpack it once
+  with `--appimage-extract` and start `squashfs-root/AppRun` from then on. To
+  update, delete the `squashfs-root` folder and unpack the newer file.
+- **Occasional start without FUSE.** `--appimage-extract-and-run` unpacks and
+  starts the AppImage in one go, but leaves the unpacked copy behind after
+  Kartend exits. The copy takes roughly 180 MB, depending on the version, in a
+  directory named `appimage_extracted_<hash>` in `$TMPDIR`, or in `/tmp` when
+  `TMPDIR` is not set. There is one copy per AppImage file, not one per start.
+  Where `/tmp` is kept in memory, the copy uses that memory until you delete
+  it or restart the system. To remove it, close Kartend and delete that
+  directory. Other AppImages use the same name pattern; Kartend's copy is the
+  one that contains `io.github.EtherAura.Kartend.desktop`.
 - **Your library and settings** live in the same places as with any other
   install (see [File locations](File-Locations.md)), so you can switch
   between the AppImage and a package and keep everything.
@@ -109,4 +118,4 @@ See [Building](../dev/building.md), including dependencies and install flags.
 
 ## Uninstalling
 
-Remove packaged builds with the package manager that installed them. The Windows installer provides an Apps & Features entry; remove a portable build by deleting its extracted folder, and the AppImage by deleting the file. Your library and configuration are separate: see [File locations](File-Locations.md) before removing personal data.
+Remove packaged builds with the package manager that installed them. The Windows installer provides an Apps & Features entry; remove a portable build by deleting its extracted folder, and the AppImage by deleting the file and any [unpacked copy](#appimage). Your library and configuration are separate: see [File locations](File-Locations.md) before removing personal data.

@@ -424,7 +424,7 @@ or a network connection, run
 | `build-appimage.sh` | Run inside the base image: builds Kartend, bundles, packs, and validates the AppImage before it gets its name. |
 | `qt-plugins.sh` | The fixed list of Qt plugins in the AppImage, and the steps of `build-appimage.sh` that copy them from the pinned Qt and check them. |
 | `build-in-container.sh` | Runs the two above in the base image with Docker. |
-| `smoke-test.sh` | Starts an AppImage headless on the system it is run on and checks it used its own Qt. |
+| `smoke-test.sh` | Starts an AppImage headless on the system it is run on and checks it used its own Qt; with `--check-extract-cache` it instead checks whether `--appimage-extract-and-run` leaves its unpacked copy behind. |
 | `smoke-test-in-container.sh` | Runs `smoke-test.sh` in a clean container of a given distribution. |
 | `install-smoke-deps-dnf.sh` | Downloads the requested host libraries and test tools, then installs them from cache inside the Fedora container. |
 | `probe/` | A small test program, built against the bundled Qt and run inside the unpacked AppImage: SQLite, TLS, image formats, and playback of two one-second test clips (H.264 with AAC, VP9 with Opus). Not shipped. |
