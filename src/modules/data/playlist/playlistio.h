@@ -43,6 +43,10 @@ namespace PlaylistIo {
 /// is applied — it would reject every production ref.
 [[nodiscard]] bool validateItemRef(const QString &uuid, const QString &path);
 
+/// QSQLITE binds a null QString as SQL NULL. Use empty TEXT for items without
+/// a source collection in both inserts and membership predicates.
+[[nodiscard]] QString sourceUuidForSql(const QString &uuid);
+
 /// Shared INSERT statement for playlist_items — one statement string + one
 /// positional binder (bindPlaylistItemRow) so the four insert sites
 /// (PlaylistManager::addItem, the removeItem re-densify,
