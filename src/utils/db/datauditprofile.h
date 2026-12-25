@@ -126,7 +126,9 @@ loadByCollectionUuid(QSqlDatabase &db, const QString &collectionUuid);
 /// plain int — this header sits below the dataudit module in the layering
 /// DAG, so the enum can't appear here; the dialog maps it on write and the
 /// numeric values are pinned by the dataudit tests. `entryKey` is the
-/// caller-chosen primary-key suffix (unique per profile snapshot).
+/// caller-chosen primary-key suffix (unique per profile snapshot): the audit
+/// runner uses the path for a file-backed row, and source DAT + game + ROM name
+/// for a Missing row. It is opaque here; nothing parses it.
 struct ResultRow {
   QString entryKey;
   int status = 0;
@@ -134,8 +136,9 @@ struct ResultRow {
   QString detail;
   /// Source DAT + game this row belongs to and its MIA flag (Kartend-34lab,
   /// schema v22). Let the browser's global tree and game list be simple grouped
-  /// queries; the entry_key carries no game/source identity. Empty/false on
-  /// pre-v22 snapshots until the profile is next re-audited.
+  /// queries; read the source and game from here, never from the entry_key (a
+  /// file-backed row's key holds only its path). Empty/false on pre-v22
+  /// snapshots until the profile is next re-audited.
   QString sourceName;
   QString gameName;
   bool mia = false;
@@ -149,8 +152,9 @@ struct ResultRow {
 /// Replace profile `id`'s entire result snapshot with `rows`, in one
 /// transaction. An audit is a full re-statement of the world, so the previous
 /// snapshot is deleted wholesale — there is no row-level merge. INSERT OR
-/// REPLACE absorbs duplicate entryKeys (merged catalogues can repeat a name);
-/// last write wins within one snapshot.
+/// REPLACE absorbs duplicate entryKeys (Missing rows that agree in source, game
+/// and ROM name, e.g. a clone's ROM folded under its parent's game in a merged
+/// audit); last write wins within one snapshot.
 [[nodiscard]] ErrorUtils::Result<bool> replaceResults(QSqlDatabase &db, qint64 id,
                                                       const QList<ResultRow> &rows);
 
