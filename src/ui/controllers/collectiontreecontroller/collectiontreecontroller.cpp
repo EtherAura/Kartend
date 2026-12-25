@@ -2542,7 +2542,12 @@ void CollectionTreeController::applyStateForCollection(int collectionIndex) {
   const CollectionTreeSettings &tree = collections.at(collectionIndex).collectionTree;
   const bool wasVisible = isPanelVisible();
   insertPanelAt(tree.treePosition, tree.treeJustification, tree.treeMode);
-  applyPanelWidth(tree.treeWidth, tree.treePosition);
+  // A load or scrape can finish while the edge is being dragged. The width is
+  // the user's then, and the release saves it (Kartend-j8fi7).
+  const bool widthHeld = m_resizingPanel;
+  if (!widthHeld) {
+    applyPanelWidth(tree.treeWidth, tree.treePosition);
+  }
   // Before the icon rebake below. With no overlay attached this changes the
   // native policy, which resizes the viewport the icons are baked against —
   // and refreshIcons stamps m_bakedViewportWidth from that.
@@ -2604,6 +2609,11 @@ void CollectionTreeController::applyStateForCollection(int collectionIndex) {
     if (m_tree->viewport()) m_tree->viewport()->update();
   }
   m_panel->setVisible(tree.treeVisible);
+  // Hiding the panel dropped the drag, so its width goes too: toggleVisible()
+  // shows the panel again without applying one.
+  if (widthHeld && !m_resizingPanel) {
+    applyPanelWidth(tree.treeWidth, tree.treePosition);
+  }
   if (wasVisible != tree.treeVisible) {
     emit visibilityChanged(tree.treeVisible);
   }

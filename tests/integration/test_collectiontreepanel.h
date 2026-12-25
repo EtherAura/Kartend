@@ -183,6 +183,14 @@ private slots:
   void sidebarEdge_hidingOrMovingThePanelDropsTheDrag_data();
   void sidebarEdge_hidingOrMovingThePanelDropsTheDrag();
   void sidebarEdge_droppedDragNeverReachesTheRows();
+
+  // Kartend-j8fi7: a load or scrape that finishes during a drag applies the
+  // active collection again. The panel keeps the dragged width, unless what is
+  // applied ends the drag: then the saved width is back.
+  void sidebarEdge_applyingTheCollectionMidDragKeepsTheWidth_data();
+  void sidebarEdge_applyingTheCollectionMidDragKeepsTheWidth();
+  void sidebarEdge_applyingADropMidDragRestoresTheSavedWidth_data();
+  void sidebarEdge_applyingADropMidDragRestoresTheSavedWidth();
 };
 
 #endif // TEST_COLLECTIONTREEPANEL_H

@@ -47,6 +47,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it instead of resizing the sidebar, also after you hide the sidebar or move it
   to the other side while dragging its edge. Double-clicking the edge no longer
   opens the collection beside it.
+- The navigation sidebar no longer jumps back to its old width when a collection
+  finishes loading, or a scrape finishes, while you are dragging its edge. The
+  width you dragged to is now saved.
 - Newly imported launcher collections now pick up games you install without
   needing a restart or manual sync.
 - JSON playlists now import even when an item has no source collection.
