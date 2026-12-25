@@ -196,6 +196,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Saving a collection's settings no longer clears the **System** chosen for its sidebar
   icon when the selected icon set has no icon for that system. The system also stays
   chosen while you switch between icon sets.
+- Applying a collection's sidebar settings to other collections, or using
+  **Copy Settings From...**, no longer replaces a sidebar icon **System** you picked
+  yourself with the one that matches the collection's name. A system Kartend detected
+  itself is still corrected when a better match is found.
 - In **Settings → Sidebar**, a collection whose sidebar icon set is no longer available
   now shows **Automatic**. Before, it could show the icon set of the collection you had
   selected before it, and saving gave it that set.

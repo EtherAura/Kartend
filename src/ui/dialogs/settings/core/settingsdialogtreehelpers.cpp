@@ -92,9 +92,15 @@ void copyAppearanceAndLayoutFields(const CollectionConfig &src, CollectionConfig
     // in the ones that have none from their OWN names, which is what makes
     // applying a root's settings across the tree actually produce a glyph per
     // platform instead of switching the option on and leaving every row blank.
+    //
+    // systemAutoDetected stays with the name it describes (Kartend-8s6qg). With
+    // the source's flag, that resolve would replace a system the user picked,
+    // or take the target's own wrong guess for a pick and never correct it.
     const QString keptSystem = dst.systemIcon.systemName;
+    const bool keptAutoDetected = dst.systemIcon.systemAutoDetected;
     dst.systemIcon = src.systemIcon;
     dst.systemIcon.systemName = keptSystem;
+    dst.systemIcon.systemAutoDetected = keptAutoDetected;
   }
   dst.clampValues();
 }

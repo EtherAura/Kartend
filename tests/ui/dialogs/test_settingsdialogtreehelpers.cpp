@@ -49,6 +49,8 @@ private slots:
   void resolveSystemIcons_neverOverwritesADeliberatePick();
   void resolveSystemIcons_skipsShellsAndLauncherImports();
   void resolveSystemIcons_refreshesItsOwnGuessButNotAHandPick();
+  void applySidebars_keepsWhoChoseTheTargetsSystem_data();
+  void applySidebars_keepsWhoChoseTheTargetsSystem();
 
   // applySubcollectionDefaults
   void subcollectionDefaults_setLinkageAndInheritedSubset();
@@ -477,6 +479,86 @@ void TestSettingsDialogTreeHelpers::resolveSystemIcons_refreshesItsOwnGuessButNo
 
   // Re-running once the guess is already right is not a change.
   QCOMPARE(SettingsTreeHelpers::resolveSystemIconIdentities(live, nullptr, {0, 1}, systems), 0);
+}
+
+void TestSettingsDialogTreeHelpers::applySidebars_keepsWhoChoseTheTargetsSystem_data() {
+  // The same target name and the same (wrong-looking) NES in both rows; only who
+  // chose it differs, and the source always says the opposite.
+  QTest::addColumn<bool>("sourceDetected");
+  QTest::addColumn<bool>("targetDetected");
+  QTest::addColumn<QString>("expectedSystem");
+
+  QTest::newRow("detected source, hand-picked target")
+      << true << false << QStringLiteral("Nintendo - Nintendo Entertainment System");
+  QTest::newRow("hand-picked source, guessed target")
+      << false << true << QStringLiteral("Nintendo - Super Nintendo Entertainment System");
+}
+
+void TestSettingsDialogTreeHelpers::applySidebars_keepsWhoChoseTheTargetsSystem() {
+  // Kartend-8s6qg: the Sidebars category kept the target's system but stamped
+  // the source's systemAutoDetected onto it. The resolve that follows then
+  // replaced a hand-picked system, or took the target's own wrong guess for a
+  // hand pick and never corrected it. Both steps run here in the order
+  // SettingsDialog::applyCategoriesToIndices runs them.
+  QFETCH(bool, sourceDetected);
+  QFETCH(bool, targetDetected);
+  QFETCH(QString, expectedSystem);
+
+  const QStringList systems{
+      QStringLiteral("Nintendo - Game Boy"),
+      QStringLiteral("Nintendo - Nintendo Entertainment System"),
+      QStringLiteral("Nintendo - Super Nintendo Entertainment System"),
+  };
+  CollectionConfig source = makeCol(QStringLiteral("Handhelds"));
+  source.systemIcon.enabled = true;
+  source.systemIcon.systemName = QStringLiteral("Nintendo - Game Boy");
+  source.systemIcon.systemAutoDetected = sourceDetected;
+  source.systemIcon.subject = SystemIconSubject::Console;
+  source.systemIcon.packOverride = QStringLiteral("systematic");
+  source.systemIcon.style = TreeIconStyle::MonochromeDark;
+  source.systemIcon.placement = SystemIconPlacement::AfterName;
+  source.systemIcon.iconSize = 24;
+
+  CollectionConfig named =
+      makeCol(QStringLiteral("Super Famicom - Super Nintendo Entertainment System"), 0);
+  named.systemIcon.systemName = QStringLiteral("Nintendo - Nintendo Entertainment System");
+  named.systemIcon.systemAutoDetected = targetDetected;
+  named.systemIcon.subject = SystemIconSubject::Content;
+  named.systemIcon.packOverride = QStringLiteral("monochrome");
+  named.systemIcon.style = TreeIconStyle::MonochromeLight;
+  named.systemIcon.placement = SystemIconPlacement::BeforeName;
+  named.systemIcon.iconSize = 32;
+
+  CollectionConfig blank = named;
+  blank.name = QStringLiteral("SNES");
+  blank.systemIcon.systemName.clear();
+  blank.systemIcon.systemAutoDetected = false;
+
+  QList<CollectionConfig> live{source, named, blank};
+  QList<CollectionConfig> working = live;
+
+  QCOMPARE(SettingsTreeHelpers::applyCategoriesToLists(live, working, {1, 2},
+                                                       ApplySettingsDialog::Sidebars, 0),
+           2);
+  SettingsTreeHelpers::resolveSystemIconIdentities(live, &working, {1, 2}, systems);
+
+  for (const QList<CollectionConfig> &list : {live, working}) {
+    QCOMPARE(list[1].systemIcon.systemName, expectedSystem);
+    QCOMPARE(list[1].systemIcon.systemAutoDetected, targetDetected);
+    // A target without a system still gets one from its own name.
+    QCOMPARE(list[2].systemIcon.systemName,
+             QStringLiteral("Nintendo - Super Nintendo Entertainment System"));
+    QVERIFY(list[2].systemIcon.systemAutoDetected);
+    // How the icon looks still comes from the source.
+    for (int idx : {1, 2}) {
+      QVERIFY(list[idx].systemIcon.enabled);
+      QCOMPARE(list[idx].systemIcon.subject, SystemIconSubject::Console);
+      QCOMPARE(list[idx].systemIcon.packOverride, QStringLiteral("systematic"));
+      QCOMPARE(list[idx].systemIcon.style, TreeIconStyle::MonochromeDark);
+      QCOMPARE(list[idx].systemIcon.placement, SystemIconPlacement::AfterName);
+      QCOMPARE(list[idx].systemIcon.iconSize, 24);
+    }
+  }
 }
 
 void TestSettingsDialogTreeHelpers::applyCategories_invalidSourceOrEmptyMaskReturnsZero() {
