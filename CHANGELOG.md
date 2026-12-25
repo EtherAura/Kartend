@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Newly imported launcher collections now pick up games you install without
+  needing a restart or manual sync.
 - JSON playlists now import even when an item has no source collection.
   You can add and remove those items like any other playlist item.
 - Removing an item from a playlist or Favorites no longer risks losing other

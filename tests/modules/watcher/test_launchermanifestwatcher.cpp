@@ -24,6 +24,8 @@ private slots:
   void noCallbackWithoutAChange();
   void onlyExistingDirectoriesAreRegistered();
   void directoryRecreatedAfterDeletionIsWatchedAgain();
+  void refreshingKeepsAPendingBurst_data();
+  void refreshingKeepsAPendingBurst();
   void reconfiguringDropsAPendingBurst();
   void defaultDebounceIsGenerous();
 
@@ -123,6 +125,35 @@ void TestLauncherManifestWatcher::directoryRecreatedAfterDeletionIsWatchedAgain(
   // guarantee. A genuine failure to re-register still fails, just after the
   // timeout instead of instantly.
   QTRY_COMPARE_WITH_TIMEOUT(watcher.activeDirectories(), QStringList{steamapps}, 2000);
+}
+
+void TestLauncherManifestWatcher::refreshingKeepsAPendingBurst_data() {
+  QTest::addColumn<bool>("grow");
+  QTest::newRow("same source") << false;
+  QTest::newRow("additional source") << true;
+}
+
+void TestLauncherManifestWatcher::refreshingKeepsAPendingBurst() {
+  QFETCH(bool, grow);
+  QTemporaryDir root;
+  QVERIFY(root.isValid());
+  const QString first = makeDir(root, "first");
+  const QString second = makeDir(root, "second");
+
+  LauncherManifestWatcher watcher;
+  int syncs = 0;
+  watcher.setSyncCallback([&syncs]() { ++syncs; });
+  watcher.setDebounceInterval(60);
+  watcher.setWatchedDirectories({first});
+  watcher.notifyChangeForTesting(first);
+
+  watcher.setWatchedDirectories(grow ? QStringList{second, first} : QStringList{first});
+  QVERIFY(watcher.activeDirectories().contains(first));
+  QCOMPARE(watcher.activeDirectories().contains(second), grow);
+  QCOMPARE(syncs, 0);
+  QTRY_COMPARE_WITH_TIMEOUT(syncs, 1, 2000);
+  QTest::qWait(150);
+  QCOMPARE(syncs, 1);
 }
 
 void TestLauncherManifestWatcher::reconfiguringDropsAPendingBurst() {

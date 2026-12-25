@@ -86,6 +86,7 @@ private slots:
   void testSelectionWhenSecondCountShrinks();
   void testStartupSelectionDisabledOnFolderTiles();
   void testLauncherSyncKeepsImportedItemsInParentGrid();
+  void launcherImportedAfterStartup();
 
 private:
   enum class StartupCase { Saved, Disabled, Shrunk, SecondCount };
