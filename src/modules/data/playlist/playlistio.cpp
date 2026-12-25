@@ -50,6 +50,10 @@ bool validateItemRef(const QString &uuid, const QString &path) {
   return true;
 }
 
+QString sourceUuidForSql(const QString &uuid) {
+  return uuid.isNull() ? QStringLiteral("") : uuid;
+}
+
 const QString &insertPlaylistItemSql() {
   static const QString sql = QStringLiteral("INSERT INTO playlist_items (playlist_id, position, "
                                             "source_collection_uuid, source_path, added_at) "
@@ -62,7 +66,7 @@ void bindPlaylistItemRow(QSqlQuery &q, const QString &playlistId, int position,
                          const QString &addedAt) {
   q.bindValue(0, playlistId);
   q.bindValue(1, position);
-  q.bindValue(2, sourceCollectionUuid);
+  q.bindValue(2, sourceUuidForSql(sourceCollectionUuid));
   q.bindValue(3, sourcePath);
   q.bindValue(4, addedAt);
 }

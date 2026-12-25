@@ -465,7 +465,7 @@ bool PlaylistManager::removeItem(const QString &playlistId, const QString &sourc
       "DELETE FROM playlist_items WHERE playlist_id = ? AND source_collection_uuid = ? "
       "AND source_path = ?"));
   del.addBindValue(playlistId);
-  del.addBindValue(sourceCollectionUuid);
+  del.addBindValue(PlaylistIo::sourceUuidForSql(sourceCollectionUuid));
   del.addBindValue(sourcePath);
   if (!del.exec()) {
     ErrorUtils::logError(ErrorContext::warning(ErrorCode::DatabaseQueryFailed,
@@ -643,7 +643,7 @@ bool PlaylistManager::containsItem(const QString &playlistId, const QString &sou
       "SELECT 1 FROM playlist_items WHERE playlist_id = ? AND source_collection_uuid = ? "
       "AND source_path = ? LIMIT 1"));
   q.addBindValue(playlistId);
-  q.addBindValue(sourceCollectionUuid);
+  q.addBindValue(PlaylistIo::sourceUuidForSql(sourceCollectionUuid));
   q.addBindValue(sourcePath);
   return q.exec() && q.next();
 }

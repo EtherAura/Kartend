@@ -45,6 +45,8 @@ private slots:
   void renamePlaylist_updatesName();
   void deletePlaylist_cascadesItems();
   void addItem_appendsAtEndAndIsIdempotent();
+  void membership_nullAndEmptySourceUuidsAreEquivalent_data();
+  void membership_nullAndEmptySourceUuidsAreEquivalent();
   void removeItem_redensifiesPositions();
   void removeItem_survivorReadFailureRollsBack_data();
   void removeItem_survivorReadFailureRollsBack();
@@ -79,6 +81,8 @@ private slots:
   void importFromM3U_rollsBackWhenSecondItemInsertFails();
   void importFromJson_rejectsMissingVersion();
   void importFromJson_isAtomicAndDedupsDuplicates();
+  void importFromJson_itemsWithoutSourceCollection_data();
+  void importFromJson_itemsWithoutSourceCollection();
   void importFromJson_rollsBackWhenSecondItemInsertFails();
   void createSmartPlaylist_persistsFlagAndFilter();
   void updateSmartFilter_changesPersistedJson();
@@ -308,6 +312,55 @@ void TestPlaylistManager::addItem_appendsAtEndAndIsIdempotent() {
   // upstream.
   QVERIFY(!m_pm->addItem(id, "uuid-a", "/a.rom"));
   QCOMPARE(m_pm->loadItems(id).size(), 3);
+}
+
+void TestPlaylistManager::membership_nullAndEmptySourceUuidsAreEquivalent_data() {
+  QTest::addColumn<QString>("addedUuid");
+  QTest::addColumn<QString>("otherUuid");
+  QTest::newRow("null-to-empty") << QString() << QStringLiteral("");
+  QTest::newRow("empty-to-null") << QStringLiteral("") << QString();
+}
+
+void TestPlaylistManager::membership_nullAndEmptySourceUuidsAreEquivalent() {
+  QFETCH(QString, addedUuid);
+  QFETCH(QString, otherUuid);
+  QVERIFY(addedUuid.isNull() != otherUuid.isNull());
+  const auto created = m_pm->createPlaylist("Mix");
+  QVERIFY(created.isOk());
+  const QString id = created.value();
+  const QString path = "/games/shared.rom";
+  const QString otherPath = "/games/other.rom";
+  const QString source = "uuid-A";
+  QSignalSpy changed(m_pm, &PlaylistManager::playlistsChanged);
+
+  QVERIFY(m_pm->addItem(id, addedUuid, path));
+  QVERIFY(m_pm->containsItem(id, otherUuid, path));
+  QVERIFY(!m_pm->addItem(id, otherUuid, path));
+  QCOMPARE(changed.count(), 1);
+  QCOMPARE(m_pm->loadItems(id).size(), 1);
+
+  QVERIFY(!m_pm->containsItem(id, source, path));
+  QVERIFY(m_pm->addItem(id, source, path));
+  QVERIFY(m_pm->addItem(id, addedUuid, otherPath));
+  QVERIFY(m_pm->removeItem(id, otherUuid, path));
+  QVERIFY(!m_pm->containsItem(id, addedUuid, path));
+  QVERIFY(m_pm->containsItem(id, source, path));
+  QVERIFY(m_pm->containsItem(id, otherUuid, otherPath));
+  const auto items = m_pm->loadItems(id);
+  QCOMPARE(items.size(), 2);
+  QCOMPARE(items[0].position, 0);
+  QCOMPARE(items[0].sourceCollectionUuid, source);
+  QCOMPARE(items[0].sourcePath, path);
+  QCOMPARE(items[1].position, 1);
+  QVERIFY(items[1].sourceCollectionUuid.isEmpty());
+  QCOMPARE(items[1].sourcePath, otherPath);
+
+  QVERIFY(m_pm->removeItem(id, source, path));
+  const auto remaining = m_pm->loadItems(id);
+  QCOMPARE(remaining.size(), 1);
+  QCOMPARE(remaining[0].position, 0);
+  QVERIFY(remaining[0].sourceCollectionUuid.isEmpty());
+  QCOMPARE(remaining[0].sourcePath, otherPath);
 }
 
 void TestPlaylistManager::removeItem_redensifiesPositions() {
@@ -1281,6 +1334,79 @@ void TestPlaylistManager::importFromJson_isAtomicAndDedupsDuplicates() {
   QCOMPARE(items[0].sourcePath, QString("/games/a.rom"));
   QCOMPARE(items[1].sourceCollectionUuid, QString("uuid-b"));
   QCOMPARE(items[1].sourcePath, QString("/movies/b.mkv"));
+}
+
+void TestPlaylistManager::importFromJson_itemsWithoutSourceCollection_data() {
+  QTest::addColumn<QByteArray>("contents");
+  QTest::addColumn<QStringList>("paths");
+  QTest::addColumn<QStringList>("uuids");
+  QTest::addColumn<int>("expectedSkipped");
+
+  const QByteArray distinctPaths = R"({
+    "kartend_playlist_version": 2,
+    "name": "Mixed sources",
+    "items": [
+      {"source_collection_uuid": "uuid-A", "source_path": "/z.rom"},
+      {"source_path": "/missing.rom"},
+      {"source_collection_uuid": null, "source_path": "/null.rom"},
+      {"source_collection_uuid": "", "source_path": "/empty.rom"},
+      {"source_collection_uuid": "uuid-B", "source_path": "/a.rom"}
+    ]
+  })";
+  QTest::newRow("distinct-paths") << distinctPaths
+                                  << QStringList{"/z.rom", "/missing.rom", "/null.rom",
+                                                 "/empty.rom", "/a.rom"}
+                                  << QStringList{"uuid-A", "", "", "", "uuid-B"} << 0;
+
+  const QByteArray samePath = R"({
+    "kartend_playlist_version": 1,
+    "name": "Shared path",
+    "items": [
+      {"source_path": "/shared.rom"},
+      {"source_collection_uuid": "uuid-A", "source_path": "/shared.rom"},
+      {"source_collection_uuid": null, "source_path": "/shared.rom"},
+      {"source_collection_uuid": "", "source_path": "/shared.rom"},
+      {"source_collection_uuid": "uuid-A\n", "source_path": "/shared.rom"}
+    ]
+  })";
+  QTest::newRow("same-path") << samePath << QStringList{"/shared.rom", "/shared.rom", "/shared.rom"}
+                             << QStringList{"", "uuid-A", "uuid-A\n"} << 2;
+}
+
+void TestPlaylistManager::importFromJson_itemsWithoutSourceCollection() {
+  QFETCH(QByteArray, contents);
+  QFETCH(QStringList, paths);
+  QFETCH(QStringList, uuids);
+  QFETCH(int, expectedSkipped);
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  QFile file(tmp.filePath("items.json"));
+  QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+  QCOMPARE(file.write(contents), contents.size());
+  QVERIFY(file.flush());
+  file.close();
+
+  int skipped = -1;
+  const auto imported = m_pm->importFromJson(file.fileName(), QString(), &skipped);
+  QVERIFY(imported.isOk());
+  QCOMPARE(skipped, expectedSkipped);
+  const auto items = m_pm->loadItems(imported.value());
+  QCOMPARE(items.size(), paths.size());
+  QCOMPARE(items.size(), uuids.size());
+  for (qsizetype i = 0; i < items.size(); ++i) {
+    QCOMPARE(items[i].position, i);
+    QCOMPARE(items[i].sourcePath, paths[i]);
+    QCOMPARE(items[i].sourceCollectionUuid, uuids[i]);
+  }
+
+  // QString comparisons alone cannot distinguish SQL NULL from empty TEXT.
+  QSqlQuery stored(openSharedConnection());
+  QVERIFY(stored.prepare(
+      "SELECT COUNT(*) FROM playlist_items WHERE playlist_id = ? "
+      "AND typeof(source_collection_uuid) = 'text' AND source_collection_uuid = ''"));
+  stored.addBindValue(imported.value());
+  QVERIFY(stored.exec() && stored.next());
+  QCOMPARE(stored.value(0).toInt(), uuids.count(QStringLiteral("")));
 }
 
 void TestPlaylistManager::importFromM3U_rollsBackWhenSecondItemInsertFails() {
