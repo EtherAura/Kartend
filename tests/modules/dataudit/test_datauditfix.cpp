@@ -3,6 +3,7 @@
 // quarantine move), plus the dry-run and collision-guard safety rails.
 
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QMap>
@@ -45,6 +46,35 @@ QString makeFile(const QTemporaryDir &dir, const QString &name, const QByteArray
   f.write(bytes);
   f.close();
   return path;
+}
+
+// The whole content of a file; null when it cannot be opened.
+QByteArray readFile(const QString &path) {
+  QFile f(path);
+  return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+}
+
+// Every file and link below `dir`, relative to it and sorted.
+QStringList filesBelow(const QTemporaryDir &dir) {
+  QStringList out;
+  QDirIterator it(dir.path(), QDir::Files | QDir::Hidden | QDir::System,
+                  QDirIterator::Subdirectories);
+  while (it.hasNext()) {
+    out.append(QDir(dir.path()).relativeFilePath(it.next()));
+  }
+  out.sort();
+  return out;
+}
+
+// Rename and "copy into the sorted folder" both on, as the Fix dialog starts
+// for a profile in managed-output mode.
+FixSettings renameAndSort(const QString &sortedRoot, bool perItemSubfolder) {
+  FixSettings s;
+  s.rename = true;
+  s.relocateToManagedOutput = true;
+  s.managedOutputRoot = sortedRoot;
+  s.managedOutputPerItemSubfolder = perItemSubfolder;
+  return s;
 }
 
 #ifdef KARTEND_HAS_LIBARCHIVE
@@ -129,6 +159,18 @@ private slots:
   void applyDryRunMakesNoChange();
   void applyCollisionGuardSkips();
   void applyRepackRenamesInnerAndContainerAndUndo();
+  void applySortedCopyWithRenameAndUndo_data();
+  void applySortedCopyWithRenameAndUndo();
+  void applySortedCopyIntoOwnFolderOnlyRenames_data();
+  void applySortedCopyIntoOwnFolderOnlyRenames();
+  void applySortedCopyThroughLinkToOwnFolderOnlyRenames_data();
+  void applySortedCopyThroughLinkToOwnFolderOnlyRenames();
+  void applySortedCopyIntoFolderNamedLikeTheFileOnlyRenames_data();
+  void applySortedCopyIntoFolderNamedLikeTheFileOnlyRenames();
+  void applySortedCopyWhenRenameTargetExists();
+  void applyRenameWhenSortedCopyCannotBeMade_data();
+  void applyRenameWhenSortedCopyCannotBeMade();
+  void planSortedCopyWithoutARenameIsUnchanged();
 };
 
 void TestDatAuditFix::planRenameOnlyByDefault() {
@@ -592,6 +634,266 @@ void TestDatAuditFix::applyRepackRenamesInnerAndContainerAndUndo() {
     QVERIFY(!out.contains(QStringLiteral("Game.md")));
   }
 #endif
+}
+
+void TestDatAuditFix::applySortedCopyWithRenameAndUndo_data() {
+  QTest::addColumn<QString>("sortedFolder"); // below the temp dir
+  QTest::addColumn<bool>("perItemSubfolder");
+  QTest::addColumn<QString>("gameName");
+  QTest::addColumn<QString>("copy"); // below the temp dir
+
+  const QString flat = QStringLiteral("sorted/Canonical.bin");
+  QTest::newRow("flat") << QStringLiteral("sorted") << false << QString() << flat;
+  QTest::newRow("flat, trailing slash") << QStringLiteral("sorted/") << false << QString() << flat;
+  QTest::newRow("inside the file's folder") << QStringLiteral("roms/sorted") << false << QString()
+                                            << QStringLiteral("roms/sorted/Canonical.bin");
+  // The file's folder name is only the start of the sorted folder's name.
+  QTest::newRow("longer folder name")
+      << QStringLiteral("roms2") << false << QString() << QStringLiteral("roms2/Canonical.bin");
+  QTest::newRow("subfolder per item")
+      << QStringLiteral("sorted") << true << QStringLiteral("Game Alpha (USA)")
+      << QStringLiteral("sorted/Game Alpha (USA)/Canonical.bin");
+  QTest::newRow("subfolder per item in the file's folder")
+      << QStringLiteral("roms") << true << QStringLiteral("Game Alpha (USA)")
+      << QStringLiteral("roms/Game Alpha (USA)/Canonical.bin");
+  QTest::newRow("subfolder per item, odd game name")
+      << QStringLiteral("sorted") << true << QStringLiteral("Game:\nAlpha")
+      << QStringLiteral("sorted/Game__Alpha/Canonical.bin");
+  QTest::newRow("subfolder per item, no game name")
+      << QStringLiteral("sorted") << true << QString() << flat;
+}
+
+void TestDatAuditFix::applySortedCopyWithRenameAndUndo() {
+  // Both options on: the misnamed file is renamed in place AND copied to the
+  // sorted folder; the copy must not look for the name the rename took away.
+  QFETCH(QString, sortedFolder);
+  QFETCH(bool, perItemSubfolder);
+  QFETCH(QString, gameName);
+  QFETCH(QString, copy);
+
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  QVERIFY(QDir(dir.path()).mkpath(QStringLiteral("roms")));
+  const QByteArray bytes = QByteArrayLiteral("rom \x01\x02 bytes");
+  const QString from = makeFile(dir, QStringLiteral("roms/misnamed.bin"), bytes);
+  QVERIFY(!from.isEmpty());
+
+  AuditRow r = row(Status::WrongName, from, QStringLiteral("Canonical.bin"));
+  r.gameName = gameName;
+  const FixPlan plan = DatAudit::computeFixPlan(
+      {r}, renameAndSort(dir.path() + QLatin1Char('/') + sortedFolder, perItemSubfolder));
+  auto res = DatAudit::applyFixPlan(plan, /*dryRun=*/false);
+  QVERIFY2(res.errors.isEmpty(), qPrintable(res.errors.join(QStringLiteral("; "))));
+  QCOMPARE(res.applied, 2);
+  QCOMPARE(res.skipped, 0);
+  QCOMPARE(res.failed, 0);
+
+  QStringList expected{QStringLiteral("roms/Canonical.bin"), copy};
+  expected.sort();
+  QCOMPARE(filesBelow(dir), expected);
+  QCOMPARE(readFile(dir.filePath(QStringLiteral("roms/Canonical.bin"))), bytes);
+  QCOMPARE(readFile(dir.filePath(copy)), bytes);
+
+  QCOMPARE(DatAudit::applyUndo(res.undo), 2);
+  QCOMPARE(filesBelow(dir), QStringList{QStringLiteral("roms/misnamed.bin")});
+  QCOMPARE(readFile(from), bytes);
+}
+
+void TestDatAuditFix::applySortedCopyIntoOwnFolderOnlyRenames_data() {
+  QTest::addColumn<QString>("sortedFolder"); // appended to the temp dir
+  QTest::addColumn<bool>("perItemSubfolder");
+
+  QTest::newRow("same folder") << QStringLiteral("/roms/Game") << false;
+  QTest::newRow("trailing slash") << QStringLiteral("/roms/Game/") << false;
+  QTest::newRow("doubled slash") << QStringLiteral("//roms//Game") << false;
+  QTest::newRow("dot components") << QStringLiteral("/roms/./x/../Game") << false;
+  QTest::newRow("subfolder per item") << QStringLiteral("/roms") << true;
+}
+
+void TestDatAuditFix::applySortedCopyIntoOwnFolderOnlyRenames() {
+  // The sorted folder is the file's own folder, so the rename already produces
+  // the file the copy would: copying first would leave the misnamed file beside
+  // it and block the rename.
+  QFETCH(QString, sortedFolder);
+  QFETCH(bool, perItemSubfolder);
+
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  QVERIFY(QDir(dir.path()).mkpath(QStringLiteral("roms/Game")));
+  const QString from =
+      makeFile(dir, QStringLiteral("roms/Game/misnamed.bin"), QByteArrayLiteral("data"));
+  QVERIFY(!from.isEmpty());
+
+  AuditRow r = row(Status::WrongName, from, QStringLiteral("Canonical.bin"));
+  r.gameName = QStringLiteral("Game");
+  const FixPlan plan =
+      DatAudit::computeFixPlan({r}, renameAndSort(dir.path() + sortedFolder, perItemSubfolder));
+  QCOMPARE(plan.actions.size(), 1);
+  QCOMPARE(plan.actions.first().kind, FixActionKind::Rename);
+
+  auto res = DatAudit::applyFixPlan(plan, /*dryRun=*/false);
+  QVERIFY2(res.errors.isEmpty(), qPrintable(res.errors.join(QStringLiteral("; "))));
+  QCOMPARE(res.applied, 1);
+  QCOMPARE(filesBelow(dir), QStringList{QStringLiteral("roms/Game/Canonical.bin")});
+
+  QCOMPARE(DatAudit::applyUndo(res.undo), 1);
+  QCOMPARE(filesBelow(dir), QStringList{QStringLiteral("roms/Game/misnamed.bin")});
+}
+
+void TestDatAuditFix::applySortedCopyThroughLinkToOwnFolderOnlyRenames_data() {
+  QTest::addColumn<QString>("expectedName");
+
+  QTest::newRow("plain name") << QStringLiteral("Canonical.bin");
+  // The DAT names a subfolder that does not exist yet.
+  QTest::newRow("name with a new subfolder") << QStringLiteral("disc/Canonical.bin");
+}
+
+void TestDatAuditFix::applySortedCopyThroughLinkToOwnFolderOnlyRenames() {
+#ifndef Q_OS_UNIX
+  QSKIP("needs a symbolic link to a folder");
+#else
+  // Same case, but the sorted folder reaches the file's own folder through a
+  // link: the plan cannot see that (it reads no disk), applying it must.
+  QFETCH(QString, expectedName);
+
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  QVERIFY(QDir(dir.path()).mkpath(QStringLiteral("roms")));
+  const QString link = dir.filePath(QStringLiteral("link"));
+  QVERIFY(QFile::link(dir.filePath(QStringLiteral("roms")), link));
+  const QString from =
+      makeFile(dir, QStringLiteral("roms/misnamed.bin"), QByteArrayLiteral("data"));
+  QVERIFY(!from.isEmpty());
+
+  const FixPlan plan = DatAudit::computeFixPlan({row(Status::WrongName, from, expectedName)},
+                                                renameAndSort(link, false));
+  auto res = DatAudit::applyFixPlan(plan, /*dryRun=*/false);
+  QCOMPARE(res.applied, 1);
+  QCOMPARE(res.skipped, 1); // the copy
+  QCOMPARE(res.failed, 0);
+  QCOMPARE(filesBelow(dir), QStringList{QStringLiteral("roms/") + expectedName});
+
+  QCOMPARE(DatAudit::applyUndo(res.undo), 1);
+  QCOMPARE(filesBelow(dir), QStringList{QStringLiteral("roms/misnamed.bin")});
+#endif
+}
+
+void TestDatAuditFix::applySortedCopyIntoFolderNamedLikeTheFileOnlyRenames_data() {
+  QTest::addColumn<bool>("throughLink");
+
+  QTest::newRow("own folder") << false;
+#ifdef Q_OS_UNIX
+  QTest::newRow("link to the own folder") << true;
+#endif
+}
+
+void TestDatAuditFix::applySortedCopyIntoFolderNamedLikeTheFileOnlyRenames() {
+  // A ROM without extension, named like its game: sorted into a subfolder per
+  // item of its own folder, the copy needs a folder where the rename puts the
+  // file. Only one of them can exist, and the rename wins.
+  QFETCH(bool, throughLink);
+
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString roms = dir.filePath(QStringLiteral("roms"));
+  QVERIFY(QDir().mkpath(roms));
+  const QString link = dir.filePath(QStringLiteral("link"));
+  if (throughLink) {
+    QVERIFY(QFile::link(roms, link));
+  }
+  const QString from = makeFile(dir, QStringLiteral("roms/misnamed"), QByteArrayLiteral("data"));
+  QVERIFY(!from.isEmpty());
+
+  AuditRow r = row(Status::WrongName, from, QStringLiteral("Game"));
+  r.gameName = QStringLiteral("Game");
+  const FixPlan plan =
+      DatAudit::computeFixPlan({r}, renameAndSort(throughLink ? link : roms, true));
+  auto res = DatAudit::applyFixPlan(plan, /*dryRun=*/false);
+  QCOMPARE(res.applied, 1);
+  QCOMPARE(res.skipped, throughLink ? 1 : 0);
+  QCOMPARE(res.failed, 0);
+  QCOMPARE(filesBelow(dir), QStringList{QStringLiteral("roms/Game")});
+
+  QCOMPARE(DatAudit::applyUndo(res.undo), 1);
+  QCOMPARE(filesBelow(dir), QStringList{QStringLiteral("roms/misnamed")});
+}
+
+void TestDatAuditFix::applySortedCopyWhenRenameTargetExists() {
+  // Another file already has the canonical name, so the rename is skipped. The
+  // copy still works, and it holds the audited file, not the one in the way.
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString from = makeFile(dir, QStringLiteral("misnamed.bin"), QByteArrayLiteral("good"));
+  const QString inTheWay =
+      makeFile(dir, QStringLiteral("Canonical.bin"), QByteArrayLiteral("other"));
+
+  const FixPlan plan =
+      DatAudit::computeFixPlan({row(Status::WrongName, from, QStringLiteral("Canonical.bin"))},
+                               renameAndSort(dir.filePath(QStringLiteral("sorted")), false));
+  auto res = DatAudit::applyFixPlan(plan, /*dryRun=*/false);
+  QCOMPARE(res.applied, 1);
+  QCOMPARE(res.skipped, 1);
+  QCOMPARE(res.failed, 0);
+  QCOMPARE(readFile(dir.filePath(QStringLiteral("sorted/Canonical.bin"))),
+           QByteArrayLiteral("good"));
+  QCOMPARE(readFile(from), QByteArrayLiteral("good"));
+  QCOMPARE(readFile(inTheWay), QByteArrayLiteral("other"));
+}
+
+void TestDatAuditFix::applyRenameWhenSortedCopyCannotBeMade_data() {
+  QTest::addColumn<QString>("existing"); // a file already there, below the temp dir
+  QTest::addColumn<int>("skipped");
+  QTest::addColumn<int>("failed");
+
+  QTest::newRow("copy exists") << QStringLiteral("sorted/Canonical.bin") << 1 << 0;
+  QTest::newRow("sorted folder is a file") << QStringLiteral("sorted") << 0 << 1;
+}
+
+void TestDatAuditFix::applyRenameWhenSortedCopyCannotBeMade() {
+  // The copy runs first, but the rename does not depend on it.
+  QFETCH(QString, existing);
+  QFETCH(int, skipped);
+  QFETCH(int, failed);
+
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString from = makeFile(dir, QStringLiteral("misnamed.bin"), QByteArrayLiteral("good"));
+  QVERIFY(QFileInfo(dir.filePath(existing)).dir().mkpath(QStringLiteral(".")));
+  QVERIFY(!makeFile(dir, existing, QByteArrayLiteral("other")).isEmpty());
+
+  const FixPlan plan =
+      DatAudit::computeFixPlan({row(Status::WrongName, from, QStringLiteral("Canonical.bin"))},
+                               renameAndSort(dir.filePath(QStringLiteral("sorted")), false));
+  auto res = DatAudit::applyFixPlan(plan, /*dryRun=*/false);
+  QCOMPARE(res.applied, 1);
+  QCOMPARE(res.skipped, skipped);
+  QCOMPARE(res.failed, failed);
+  QVERIFY(!QFileInfo::exists(from));
+  QCOMPARE(readFile(dir.filePath(QStringLiteral("Canonical.bin"))), QByteArrayLiteral("good"));
+  QCOMPARE(readFile(dir.filePath(existing)), QByteArrayLiteral("other"));
+}
+
+void TestDatAuditFix::planSortedCopyWithoutARenameIsUnchanged() {
+  // Rows that get no rename keep their copy, also when it lands in the file's
+  // own folder: a Have row, a WrongName row already at the canonical path, and a
+  // WrongName row with the rename option off.
+  const QList<AuditRow> rows{
+      row(Status::Have, QStringLiteral("/roms/a.bin"), QStringLiteral("a.bin")),
+      row(Status::WrongName, QStringLiteral("/roms/b.bin"), QStringLiteral("b.bin"))};
+  FixPlan plan = DatAudit::computeFixPlan(rows, renameAndSort(QStringLiteral("/roms"), false));
+  QCOMPARE(plan.actions.size(), 2);
+  QCOMPARE(plan.actions.at(0).kind, FixActionKind::Relocate);
+  QCOMPARE(plan.actions.at(0).toPath, QStringLiteral("/roms/a.bin"));
+  QCOMPARE(plan.actions.at(1).kind, FixActionKind::Relocate);
+  QCOMPARE(plan.actions.at(1).toPath, QStringLiteral("/roms/b.bin"));
+
+  FixSettings copyOnly = renameAndSort(QStringLiteral("/roms"), false);
+  copyOnly.rename = false;
+  plan = DatAudit::computeFixPlan(
+      {row(Status::WrongName, QStringLiteral("/roms/old.bin"), QStringLiteral("c.bin"))}, copyOnly);
+  QCOMPARE(plan.actions.size(), 1);
+  QCOMPARE(plan.actions.first().kind, FixActionKind::Relocate);
+  QCOMPARE(plan.actions.first().toPath, QStringLiteral("/roms/c.bin"));
 }
 
 QTEST_MAIN(TestDatAuditFix)

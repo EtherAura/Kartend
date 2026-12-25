@@ -77,7 +77,7 @@ struct UndoEntry {
 
 struct ApplyResult {
   int applied = 0;
-  int skipped = 0; ///< Destination already existed; not overwritten.
+  int skipped = 0; ///< Destination existed (not overwritten), or a copy would block a rename.
   int failed = 0;
   QStringList errors;
   QList<UndoEntry> undo; ///< Reverse with applyUndo(); empty on dryRun.
