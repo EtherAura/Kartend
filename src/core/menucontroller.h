@@ -261,10 +261,9 @@ private:
   // Repopulate the Most Launched submenu from items.play_count.
   void rebuildMostLaunchedMenu();
   // Shared row → menu-action wiring used by both Recent and Most Launched.
-  // Forward-declares avoid a hard include of usagestatsstore.h here; the
-  // real include is in menucontroller.cpp.
-  void populateLaunchEntriesIntoMenu(QMenu *menu, const QList<UsageStatsStore::ItemUsageRow> &rows,
-                                     IDatabaseManager *db);
+  [[nodiscard]] int resolveLaunchCollectionIndex(const QString &collectionUuid,
+                                                 const QString &path) const;
+  void populateLaunchEntriesIntoMenu(QMenu *menu, const QList<UsageStatsStore::ItemUsageRow> &rows);
 
   // Mirror menu-bar visibility onto the toolbar hamburger button so the user
   // always has menu access whether the menu bar is hidden by F11 or F10.
