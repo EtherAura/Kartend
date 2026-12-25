@@ -24,20 +24,13 @@
 
 class DetailsPaneManager;
 class LoadingOverlay;
-class NavigationManager;
-struct CollectionConfig;
-
-template <typename T> class QList;
 
 struct DbEventsControllerContext {
   /// Loading-overlay handle. Read across 4 of the 8 slots; MainWindow still
   /// owns the widget so we route through a getter rather than a raw cached
   /// pointer.
   std::function<LoadingOverlay *()> getLoadingOverlay;
-  std::function<NavigationManager *()> getNavigationManager;
   std::function<DetailsPaneManager *()> getDetailsPaneManager;
-  std::function<int()> getCurrentCollectionIndex;
-  std::function<const QList<CollectionConfig> *()> getCollections;
 
   /// Callbacks back into MainWindow for surfaces the controller doesn't own.
   /// refreshTitleCounts updates the window-title item counts after a cached
@@ -81,7 +74,7 @@ public slots:
   // Kartend-sg1lf: single scan-completion slot. Was two slots
   // (onCollectionScanCompletedStartup + onCollectionScanCompletedOverlay) wired
   // to the same signal, where the connection order decided whether startup
-  // overlay suppression released before the final reload decision read it.
+  // overlay suppression released before the final overlay decision read it.
   // Folding them into one ordered slot removes that emit-order dependency.
   void onCollectionScanCompleted(const QString &uuid);
   void onScanItemsProgress(int itemsProcessed, int totalItems);

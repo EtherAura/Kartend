@@ -30,8 +30,10 @@ public:
                                    const QList<CollectionConfig> &) override {}
   void updateCachedCounts(const QList<CollectionConfig> &) override {}
 
+  void rescanCollection(const QString &, const CollectionContext &,
+                        const QList<CollectionConfig> &) override {}
   void fetchItemCount(const CollectionContext &, const QList<CollectionConfig> &, const QString &,
-                      int) override {}
+                      int, ScanPolicy) override {}
   void fetchItemsRange(const CollectionContext &, const QList<CollectionConfig> &, int, int,
                        const QString &) override {}
 

@@ -47,6 +47,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a blank database if yours is missing.
 - If you launch the same item twice in quick succession, **Recent** and
   your play statistics now use the latest launch time.
+- When several watched folders change at once, Kartend now updates each
+  collection's counts and search results without clearing Home or resetting
+  your place in another collection.
 - Kartend now flags folders and symbolic links to folders in the launch preview
   instead of trying to run them as launchers.
 - When a file belongs to more than one collection, **Recent** and

@@ -16,9 +16,11 @@
 #include <atomic>
 #include <memory>
 
+#include <QCoreApplication>
 #include <QDeadlineTimer>
 #include <QElapsedTimer>
 #include <QMetaType>
+#include <QPointer>
 #include <QSemaphore>
 #include <QStandardPaths>
 #include <QtGlobal>
@@ -237,10 +239,12 @@ DatabaseManager::DatabaseManager(const ApplicationContext *ctx, QObject *parent)
   // Same forward for the per-item state-flags result (Kartend-h7xnr.6).
   connect(m_worker, &QueryManager::itemStateFlagsLoaded, this,
           &IDatabaseManager::itemStateFlagsLoaded);
-  connect(m_worker, &QueryManager::errorOccurred, this, &DatabaseManager::errorOccurred);
+  connect(m_worker, &QueryManager::errorOccurred, this,
+          [this](const ErrorUtils::ErrorContext &error) { emit errorOccurred(error); });
   connect(m_worker, &QueryManager::cacheInvalidated, this, &DatabaseManager::cacheInvalidated);
 
-  connect(m_scanWorker, &QueryManager::errorOccurred, this, &DatabaseManager::errorOccurred);
+  connect(m_scanWorker, &QueryManager::errorOccurred, this,
+          [this](const ErrorUtils::ErrorContext &error) { emit errorOccurred(error, true); });
   connect(m_scanWorker, &QueryManager::scanProgress, this, &DatabaseManager::scanProgress);
   connect(m_scanWorker, &QueryManager::scanStarting, this, &DatabaseManager::scanStarting);
   connect(m_scanWorker, &QueryManager::scanItemsProgress, this,
@@ -457,16 +461,42 @@ void DatabaseManager::loadItems(const CollectionContext &context,
   emit requestLoadItems(context, allCollections, ++m_loadGeneration);
 }
 
+void DatabaseManager::rescanCollection(const QString &uuid, const CollectionContext &context,
+                                       const QList<CollectionConfig> &allCollections) {
+  if (!context.config.isPlaylist) {
+    emit requestEnsureScannedForContext(context, allCollections);
+  }
+
+  // Follow the ensure on the same worker queue. A missing mount, an unchanged
+  // signature after a failed marker write, etc. produce NO scan signals. This
+  // acknowledges the request, not success (only collectionScanSummary does that).
+  // As in queueWorkerWrite, only resolve the weak pointer on the GUI thread.
+  QMetaObject::invokeMethod(
+      m_scanWorker,
+      [self = QPointer<DatabaseManager>(this), uuid]() {
+        QMetaObject::invokeMethod(
+            qApp,
+            [self, uuid]() {
+              if (self) {
+                emit self->rescanSettled(uuid);
+              }
+            },
+            Qt::QueuedConnection);
+      },
+      Qt::QueuedConnection);
+}
+
 void DatabaseManager::fetchItemCount(const CollectionContext &context,
                                      const QList<CollectionConfig> &allCollections,
-                                     const QString &filter, int requestToken) {
+                                     const QString &filter, int requestToken, ScanPolicy policy) {
   qCDebug(lcSearchDiag) << "[DatabaseManager] fetchItemCount: collIndex=" << context.currentIndex
                         << "filter='" << filter << "'"
                         << "token=" << requestToken;
   // Avoid scheduling scans on every search keystroke — scan completion can
   // invalidate in-flight paginated range loads (blank views + repeated CPU
   // rebuilds). Playlists have no filesystem to scan, so skip them too.
-  if (filter.trimmed().isEmpty() && !context.config.isPlaylist) {
+  if (policy == ScanPolicy::EnsureScanned && filter.trimmed().isEmpty() &&
+      !context.config.isPlaylist) {
     emit requestEnsureScannedForContext(context, allCollections);
   }
   emit requestFetchItemCount(context, allCollections, filter, requestToken);

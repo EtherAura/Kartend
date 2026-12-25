@@ -373,10 +373,7 @@ void MainWindow::connectDatabaseManager() {
   // callback the controller reads back is already resolved above.
   DbEventsControllerContext dec;
   dec.getLoadingOverlay = [this]() { return m_loadingOverlay; };
-  dec.getNavigationManager = [this]() { return m_appManager->getNavigationManager(); };
   dec.getDetailsPaneManager = [this]() { return m_appManager->getDetailsPaneManager(); };
-  dec.getCurrentCollectionIndex = [this]() { return m_currentCollectionIndex; };
-  dec.getCollections = [this]() -> const QList<CollectionConfig> * { return &m_collections; };
   dec.refreshTitleCounts = [this]() { refreshTitleCounts(); };
   dec.refreshFilterToolbar = [this]() { refreshFilterToolbar(); };
   dec.setWindowTitle = [this](const QString &title) { setWindowTitle(title); };

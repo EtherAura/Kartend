@@ -52,6 +52,8 @@
 #include <QObject>
 #include <QPointer>
 #include <QScopeGuard>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QSignalSpy>
 #include <QSqlError>
 #include <QSqlQuery>
@@ -103,6 +105,71 @@ bool needsRescan(const KartendTest::InspectorDb &inspector, const CollectionConf
   ScanService service(connection, cache, depth);
   return service.needsRescan(0, cfg);
 }
+
+bool createClip(const QString &path) {
+  QFile file(path);
+  return file.open(QIODevice::WriteOnly | QIODevice::NewOnly) && file.write("clip") == 4;
+}
+
+bool sawSuccessfulScan(const QSignalSpy &summaries, const QString &uuid) {
+  return std::ranges::any_of(summaries, [&](const auto &summary) {
+    return summary.at(0).toString() == uuid && summary.at(3).toBool();
+  });
+}
+
+// The first count can already see the scan's commit before the GUI receives
+// its completion. Wait for the refresh too, before measuring explicit rescans.
+class InitialViewRefresh : public QObject {
+public:
+  explicit InitialViewRefresh(DatabaseManager *db, bool flattened = false)
+      : m_scans(db, &IDatabaseManager::collectionScanSummary),
+        m_requests(db, &DatabaseManager::requestFetchItemCount),
+        m_replies(db, &IDatabaseManager::itemCountLoadedWithToken) {
+    if (flattened) {
+      // A normal view requests its refresh on completion, before the summary.
+      // A flattened view debounces it until after the last descendant scan.
+      connect(db, &IDatabaseManager::collectionScanSummary, this, [this] { m_requests.clear(); });
+    }
+  }
+
+  bool ready(const CollectionConfig &lastScan) const {
+    return sawSuccessfulScan(m_scans, CollectionUtils::computeCollectionUuid(lastScan)) &&
+           !m_requests.isEmpty() && !m_replies.isEmpty() &&
+           m_replies.last().at(1).toInt() == m_requests.last().at(3).toInt();
+  }
+
+private:
+  QSignalSpy m_scans;
+  QSignalSpy m_requests;
+  QSignalSpy m_replies;
+};
+
+QStringList indexedPaths(const KartendTest::InspectorDb &inspector, const QString &uuid) {
+  QSqlQuery read(inspector.db());
+  if (!read.prepare(
+          QStringLiteral("SELECT path FROM items WHERE collection_uuid=? ORDER BY path"))) {
+    return {};
+  }
+  read.addBindValue(uuid);
+  if (!read.exec()) {
+    return {};
+  }
+  QStringList paths;
+  while (read.next()) {
+    paths.append(read.value(0).toString());
+  }
+  return read.lastError().isValid() ? QStringList{} : paths;
+}
+
+bool hasLeafCount(const SessionManager *session, const QList<CollectionConfig> &collections,
+                  int index, int expected) {
+  qint64 direct = -1;
+  qint64 recursive = -1;
+  return session->getCollectionCounts(collections.at(index), collections, direct, recursive) &&
+         direct == expected && recursive == expected;
+}
+
+enum class RescanCase { NoPath, Missing, File, LinkToFile, MarkerRejected, ApplyRejected, Empty };
 
 } // namespace
 
@@ -1184,6 +1251,551 @@ void TestNavigationManager::testWatchedRescanKeepsUsage() {
   QCOMPARE(query.value(1).toInt(), 90);
   query.finish();
   QVERIFY(!needsRescan(inspector, cfg));
+}
+
+void TestNavigationManager::testWatchedRescanAtHome() {
+  QTemporaryDir media;
+  QTemporaryDir other;
+  QVERIFY(media.isValid() && other.isValid());
+  const QString first = media.filePath(QStringLiteral("Alpha.mp4"));
+  const QString added = media.filePath(QStringLiteral("Beta.mp4"));
+  QVERIFY(createClip(first));
+  auto watched = searchCollection(QStringLiteral("Watched"), media);
+  watched.watchFilesystem = true;
+  const QString uuid = CollectionUtils::computeCollectionUuid(watched);
+  KartendTest::MainWindowFixture fixture([&] {
+    seedSearchCollections({watched, searchCollection(QStringLiteral("Watched Extras"), other)});
+  });
+  auto *win = fixture.window();
+  auto *app = win->getApplicationManager();
+  auto *db = qobject_cast<DatabaseManager *>(app->getDatabaseManager());
+  auto *nav = app->getNavigationManager();
+  auto *scroll = app->getScrollManager();
+  auto *session = app->getSessionManager();
+  auto *selection = app->getInteractionManager()->selectionManager();
+  QVERIFY(db && nav && scroll && session && selection && win->m_loadingOverlay);
+  QSignalSpy summaries(db, &IDatabaseManager::collectionScanSummary);
+  QVERIFY(summaries.isValid());
+  QTRY_VERIFY_WITH_TIMEOUT(sawSuccessfulScan(summaries, uuid), 30000);
+  QTRY_COMPARE_WITH_TIMEOUT(scroll->getFilePaths(), QStringList{first}, 30000);
+  QTRY_VERIFY_WITH_TIMEOUT(hasLeafCount(session, win->collections(), 0, 1), 10000);
+  KartendTest::InspectorDb inspector(db->databaseFilePath(), QStringLiteral("home-rescan"));
+  QVERIFY(inspector.isOpen());
+  QCOMPARE(indexedPaths(inspector, uuid), QStringList{first});
+
+  nav->loadRootView();
+  const auto tiles = [scroll] {
+    QList<int> indices;
+    for (int i = 0; i < scroll->getSubcollectionCount(); ++i) {
+      indices.append(scroll->subcollectionIndexFromActual(i));
+    }
+    return indices;
+  };
+  const auto original = tiles();
+  QVERIFY(original.contains(0) && original.contains(1));
+  selection->setSelectedIndex(1);
+  QCOMPARE(win->windowTitle(), QCoreApplication::applicationName());
+  summaries.clear();
+  QSignalSpy marks(db, &IDatabaseManager::cacheInvalidated);
+  QSignalSpy counts(db, &DatabaseManager::requestFetchItemCount);
+  QSignalSpy rebuilds(scroll, &ScrollManager::virtualScrollSetupComplete);
+  QVERIFY(marks.isValid() && counts.isValid() && rebuilds.isValid());
+
+  // No manual request or navigation: only the real watcher can initiate the scan.
+  QVERIFY(createClip(added));
+  QTRY_VERIFY_WITH_TIMEOUT(!marks.isEmpty(), 15000);
+  QCOMPARE(marks.first().at(0).toString(), uuid);
+  QTRY_VERIFY_WITH_TIMEOUT(sawSuccessfulScan(summaries, uuid), 15000);
+  QCOMPARE(indexedPaths(inspector, uuid), QStringList({first, added}));
+  QTRY_VERIFY_WITH_TIMEOUT(hasLeafCount(session, win->collections(), 0, 2), 10000);
+  QCOMPARE(session->getGlobalItemCount(), 2);
+  QVERIFY(nav->isInRootView());
+  QCOMPARE(win->m_currentCollectionIndex, -1);
+  QCOMPARE(scroll->getTotalItems(), original.size());
+  QCOMPARE(tiles(), original);
+  QCOMPARE(selection->currentSelectedIndex(), 1);
+  QVERIFY(counts.isEmpty() && rebuilds.isEmpty());
+  QCOMPARE(win->windowTitle(), QCoreApplication::applicationName());
+  QVERIFY(!win->m_loadingOverlay->isActive());
+}
+
+void TestNavigationManager::testOverlappingOffscreenRescans() {
+  QTemporaryDir a;
+  QTemporaryDir b;
+  QTemporaryDir c;
+  QVERIFY(a.isValid() && b.isValid() && c.isValid());
+  const QString firstA = a.filePath(QStringLiteral("Alpha.mp4"));
+  const QString firstB = b.filePath(QStringLiteral("Beta.mp4"));
+  const QString addedA = a.filePath(QStringLiteral("New A.mp4"));
+  const QString addedB = b.filePath(QStringLiteral("New B.mp4"));
+  QVERIFY(createClip(firstA) && createClip(firstB));
+  QStringList grid;
+  for (int i = 0; i < 50; ++i) {
+    grid.append(c.filePath(QStringLiteral("Clip %1.mp4").arg(i, 2, 10, QLatin1Char('0'))));
+    QVERIFY(createClip(grid.last()));
+  }
+  const auto cfgA = searchCollection(QStringLiteral("A"), a);
+  const auto cfgB = searchCollection(QStringLiteral("B"), b);
+  const QString uuidA = CollectionUtils::computeCollectionUuid(cfgA);
+  const QString uuidB = CollectionUtils::computeCollectionUuid(cfgB);
+  KartendTest::MainWindowFixture fixture(
+      [&] { seedSearchCollections({cfgA, cfgB, searchCollection(QStringLiteral("C"), c)}); });
+  auto *win = fixture.window();
+  auto *app = win->getApplicationManager();
+  auto *db = qobject_cast<DatabaseManager *>(app->getDatabaseManager());
+  auto *nav = app->getNavigationManager();
+  auto *scroll = app->getScrollManager();
+  auto *session = app->getSessionManager();
+  auto *selection = app->getInteractionManager()->selectionManager();
+  auto *area = win->findChild<QScrollArea *>(QStringLiteral("itemScrollArea"));
+  QVERIFY(db && nav && scroll && session && selection && area && win->m_loadingOverlay);
+  win->m_generalSettings.input.rememberSelection = false;
+  win->show();
+  QTRY_COMPARE_WITH_TIMEOUT(scroll->getFilePaths(), QStringList{firstA}, 30000);
+  QVERIFY(nav->showCollectionItems(1));
+  QTRY_COMPARE_WITH_TIMEOUT(scroll->getFilePaths(), QStringList{firstB}, 30000);
+  InitialViewRefresh initial(db);
+  QVERIFY(nav->showCollectionItems(2));
+  QTRY_VERIFY_WITH_TIMEOUT(initial.ready(win->collections().at(2)), 30000);
+  QTRY_COMPARE_WITH_TIMEOUT(scroll->getTotalItems(), grid.size(), 30000);
+  QTRY_COMPARE_WITH_TIMEOUT(session->getGlobalItemCount(), grid.size() + 2, 10000);
+  QVERIFY(hasLeafCount(session, win->collections(), 0, 1));
+  QVERIFY(hasLeafCount(session, win->collections(), 1, 1));
+  KartendTest::InspectorDb inspector(db->databaseFilePath(), QStringLiteral("overlapping-rescans"));
+  QVERIFY(inspector.isOpen());
+  QCOMPARE(indexedPaths(inspector, uuidA), QStringList{firstA});
+  QCOMPARE(indexedPaths(inspector, uuidB), QStringList{firstB});
+
+  auto *bar = area->verticalScrollBar();
+  QTRY_VERIFY_WITH_TIMEOUT(bar->maximum() > 0, 10000);
+  bar->setValue(bar->maximum());
+  const int last = grid.size() - 1;
+  selection->setSelectedIndex(last);
+  QTRY_COMPARE_WITH_TIMEOUT(scroll->filePathForVisualIndex(last), grid.last(), 10000);
+  const int position = bar->value();
+  QVERIFY(position > 0);
+  const QString title = win->windowTitle();
+  QVERIFY(title.startsWith(QStringLiteral("C (50")));
+  QSignalSpy summaries(db, &IDatabaseManager::collectionScanSummary);
+  QSignalSpy counts(db, &DatabaseManager::requestFetchItemCount);
+  QSignalSpy rebuilds(scroll, &ScrollManager::virtualScrollSetupComplete);
+  QVERIFY(summaries.isValid() && counts.isValid() && rebuilds.isValid());
+
+  QVERIFY(createClip(addedA) && createClip(addedB));
+  // Both requests must be outstanding before the GUI thread processes either reply.
+  nav->forceRescanCollection(0);
+  nav->forceRescanCollection(1);
+  QTRY_VERIFY_WITH_TIMEOUT(sawSuccessfulScan(summaries, uuidA), 15000);
+  QTRY_VERIFY_WITH_TIMEOUT(sawSuccessfulScan(summaries, uuidB), 15000);
+  QCOMPARE(indexedPaths(inspector, uuidA), QStringList({firstA, addedA}));
+  QCOMPARE(indexedPaths(inspector, uuidB), QStringList({firstB, addedB}));
+  QTRY_COMPARE_WITH_TIMEOUT(session->getGlobalItemCount(), grid.size() + 4, 10000);
+  QVERIFY(hasLeafCount(session, win->collections(), 0, 2));
+  QVERIFY(hasLeafCount(session, win->collections(), 1, 2));
+  QCOMPARE(summaries.size(), 2);
+  QVERIFY(counts.isEmpty() && rebuilds.isEmpty());
+  QCOMPARE(win->m_currentCollectionIndex, 2);
+  QCOMPARE(scroll->getTotalItems(), grid.size());
+  QCOMPARE(scroll->filePathForVisualIndex(last), grid.last());
+  QCOMPARE(selection->currentSelectedIndex(), last);
+  QCOMPARE(bar->value(), position);
+  QCOMPARE(win->windowTitle(), title);
+  QVERIFY(!win->m_loadingOverlay->isActive());
+}
+
+void TestNavigationManager::testRescanAfterCollectionEdits() {
+  QTemporaryDir current;
+  QTemporaryDir media;
+  QVERIFY(current.isValid() && media.isValid());
+  const QString visible = current.filePath(QStringLiteral("Visible.mp4"));
+  QVERIFY(createClip(visible));
+  KartendTest::MainWindowFixture fixture(
+      [&] { seedSearchCollections({searchCollection(QStringLiteral("Current"), current)}); });
+  auto *win = fixture.window();
+  auto *app = win->getApplicationManager();
+  auto *db = qobject_cast<DatabaseManager *>(app->getDatabaseManager());
+  auto *nav = app->getNavigationManager();
+  auto *scroll = app->getScrollManager();
+  QVERIFY(db && nav && scroll);
+  InitialViewRefresh initial(db);
+  QTRY_VERIFY_WITH_TIMEOUT(initial.ready(win->collections().at(0)), 30000);
+  QTRY_COMPARE_WITH_TIMEOUT(scroll->getFilePaths(), QStringList{visible}, 30000);
+
+  const int first = win->m_collections.size();
+  auto moved = searchCollection(QStringLiteral("Films Extended"), media);
+  moved.mediaDirectory = media.filePath(QStringLiteral("%collection%"));
+  const QString expanded = media.filePath(moved.name);
+#ifdef Q_OS_UNIX
+  QTemporaryDir target;
+  QVERIFY(target.isValid() && QFile::link(target.path(), expanded));
+  const QString added = target.filePath(QStringLiteral("Part\nTwo.mp4"));
+#else
+  QVERIFY(QDir().mkpath(expanded));
+  const QString added = QDir(expanded).filePath(QStringLiteral("Part Two.mp4"));
+#endif
+  QVERIFY(createClip(added));
+  win->m_collections.append(searchCollection(QStringLiteral("Films"), media));
+  win->m_collections.append(moved);
+  win->rebuildHierarchyCache();
+  const QString uuid = CollectionUtils::computeCollectionUuid(moved.name, expanded);
+  QSignalSpy marks(db, &DatabaseManager::requestInvalidateCache);
+  QSignalSpy dispatches(db, &DatabaseManager::requestEnsureScannedForContext);
+  QSignalSpy summaries(db, &IDatabaseManager::collectionScanSummary);
+  QSignalSpy settled(db, &IDatabaseManager::rescanSettled);
+  nav->forceRescanCollection(first + 1);
+  nav->forceRescanCollection(first + 1);
+  nav->forceRescanCollection(first);
+  QCOMPARE(marks.size(), 2);
+  emit db->cacheInvalidated({});
+  emit db->cacheInvalidated(uuid + QStringLiteral("extra"));
+  QVERIFY(dispatches.isEmpty());
+
+  // The removed UUID's slot now belongs to the other pending UUID, whose
+  // original index is out of range. Both marker replies are still queued.
+  win->m_collections.removeAt(first);
+  win->rebuildHierarchyCache();
+  QTRY_COMPARE_WITH_TIMEOUT(nav->pendingRescanCollectionIndexForTesting(), -1, 15000);
+  QTRY_COMPARE_WITH_TIMEOUT(settled.size(), 1, 15000);
+  QCOMPARE(settled.first().at(0).toString(), uuid);
+  emit db->cacheInvalidated(uuid);
+  QCOMPARE(dispatches.size(), 1);
+  QCOMPARE(dispatches.first().at(0).value<CollectionContext>().currentIndex, first);
+  QCOMPARE(summaries.size(), 1);
+  QVERIFY(sawSuccessfulScan(summaries, uuid));
+  KartendTest::InspectorDb inspector(db->databaseFilePath(), QStringLiteral("rescan-edits"));
+  QVERIFY(inspector.isOpen());
+  const auto paths = indexedPaths(inspector, uuid);
+  QCOMPARE(paths.size(), 1);
+  QCOMPARE(QFileInfo(paths.first()).canonicalFilePath(), QFileInfo(added).canonicalFilePath());
+  QCOMPARE(scroll->getFilePaths(), QStringList{visible});
+}
+
+void TestNavigationManager::testOffscreenRescanSettlement_data() {
+  QTest::addColumn<RescanCase>("scenario");
+  QTest::newRow("empty-path") << RescanCase::NoPath;
+  QTest::newRow("missing-directory") << RescanCase::Missing;
+  QTest::newRow("file") << RescanCase::File;
+#ifdef Q_OS_UNIX
+  QTest::newRow("symlink-to-file") << RescanCase::LinkToFile;
+#endif
+  QTest::newRow("rejected-marker") << RescanCase::MarkerRejected;
+  QTest::newRow("rejected-apply") << RescanCase::ApplyRejected;
+  QTest::newRow("emptied-directory") << RescanCase::Empty;
+}
+
+void TestNavigationManager::testOffscreenRescanSettlement() {
+  QFETCH(RescanCase, scenario);
+  QTemporaryDir a;
+  QTemporaryDir c;
+  QVERIFY(a.isValid() && c.isValid());
+  const QString first = a.filePath(QStringLiteral("First.mp4"));
+  const QString visible = c.filePath(QStringLiteral("Visible.mp4"));
+  QVERIFY(createClip(first) && createClip(visible));
+  const auto cfg = searchCollection(QStringLiteral("A"), a);
+  auto unrelated = searchCollection(QStringLiteral("C"), c);
+  unrelated.showAllSubcollectionItems = true;
+  KartendTest::MainWindowFixture fixture([&] { seedSearchCollections({cfg, unrelated}); });
+  auto *win = fixture.window();
+  auto *app = win->getApplicationManager();
+  auto *db = qobject_cast<DatabaseManager *>(app->getDatabaseManager());
+  auto *nav = app->getNavigationManager();
+  auto *scroll = app->getScrollManager();
+  auto *session = app->getSessionManager();
+  QVERIFY(db && nav && scroll && session && win->m_loadingOverlay);
+  QTRY_COMPARE_WITH_TIMEOUT(scroll->getFilePaths(), QStringList{first}, 30000);
+  InitialViewRefresh initial(db, unrelated.showAllSubcollectionItems);
+  QVERIFY(nav->showCollectionItems(1));
+  QTRY_VERIFY_WITH_TIMEOUT(initial.ready(unrelated), 30000);
+  QTRY_COMPARE_WITH_TIMEOUT(scroll->getFilePaths(), QStringList{visible}, 30000);
+  QTRY_COMPARE_WITH_TIMEOUT(session->getGlobalItemCount(), 2, 10000);
+  const QString title = win->windowTitle();
+  QVERIFY(title.startsWith(QStringLiteral("C (1")));
+  KartendTest::InspectorDb inspector(db->databaseFilePath(), QStringLiteral("rescan-settlement"));
+  QVERIFY(inspector.isOpen());
+  QSqlQuery query(inspector.db());
+  QVERIFY(query.exec(QStringLiteral("PRAGMA busy_timeout=5000")));
+  auto &path = win->m_collections[0].mediaDirectory;
+  switch (scenario) {
+  case RescanCase::NoPath:
+    path.clear();
+    break;
+  case RescanCase::Missing:
+    path = a.filePath(QStringLiteral("absent"));
+    break;
+  case RescanCase::File:
+    path = first;
+    break;
+  case RescanCase::LinkToFile:
+    path = a.filePath(QStringLiteral("alias"));
+    QVERIFY(QFile::link(first, path));
+    break;
+  case RescanCase::MarkerRejected:
+    QVERIFY(!needsRescan(inspector, cfg));
+    QVERIFY(query.exec(QStringLiteral(
+        "CREATE TRIGGER reject_marker BEFORE UPDATE OF last_scanned ON collections "
+        "WHEN NEW.last_scanned = '' BEGIN SELECT RAISE(ABORT, 'reject marker'); END")));
+    break;
+  case RescanCase::ApplyRejected:
+    QVERIFY(query.exec(QStringLiteral(
+        "CREATE TRIGGER reject_apply BEFORE UPDATE OF last_scanned ON collections "
+        "WHEN NEW.last_scanned <> '' BEGIN SELECT RAISE(ABORT, 'reject stamp'); END")));
+    [[fallthrough]];
+  case RescanCase::Empty:
+    QVERIFY(QFile::remove(first));
+    break;
+  }
+  win->rebuildHierarchyCache();
+  const QString uuid = CollectionUtils::computeCollectionUuid(win->collections().at(0));
+  QSignalSpy settled(db, &IDatabaseManager::rescanSettled);
+  QSignalSpy summaries(db, &IDatabaseManager::collectionScanSummary);
+  QSignalSpy starts(db, &IDatabaseManager::scanStarting);
+  QSignalSpy updates(db, &IDatabaseManager::cachedCountsUpdated);
+  QSignalSpy counts(db, &DatabaseManager::requestFetchItemCount);
+  QSignalSpy errors(nav, &NavigationManager::mediaLibraryErrorRaised);
+  nav->forceRescanCollection(0);
+  QVERIFY(!win->m_loadingOverlay->isActive());
+  QTRY_COMPARE_WITH_TIMEOUT(settled.size(), 1, 15000);
+  QCOMPARE(settled.first().at(0).toString(), uuid);
+  QCOMPARE(nav->pendingRescanCollectionIndexForTesting(), -1);
+  const bool failed = scenario == RescanCase::ApplyRejected;
+  const bool emptied = scenario == RescanCase::Empty;
+  QCOMPARE(starts.size(), (failed || emptied) ? 1 : 0);
+  QCOMPARE(summaries.size(), starts.size());
+  QCOMPARE(sawSuccessfulScan(summaries, uuid), emptied);
+  QCOMPARE(errors.size(), failed ? 1 : 0);
+  if (!emptied) {
+    QCOMPARE(indexedPaths(inspector, CollectionUtils::computeCollectionUuid(cfg)),
+             QStringList{first});
+  }
+  QTRY_VERIFY_WITH_TIMEOUT(!updates.isEmpty(), 10000);
+  const int expected = failed || scenario == RescanCase::MarkerRejected ? 1 : 0;
+  QTRY_VERIFY_WITH_TIMEOUT(hasLeafCount(session, win->collections(), 0, expected), 10000);
+  QVERIFY(counts.isEmpty());
+  QCOMPARE(scroll->getFilePaths(), QStringList{visible});
+  QVERIFY(!win->m_gridContainer->findChild<QWidget *>(QStringLiteral("noItemsWidget")));
+  QCOMPARE(win->windowTitle(), title);
+  QVERIFY(!win->m_loadingOverlay->isActive());
+}
+
+void TestNavigationManager::testRescanViewScope_data() {
+  QTest::addColumn<SearchMode>("mode");
+  QTest::addColumn<bool>("filtered");
+  QTest::addColumn<bool>("home");
+  QTest::newRow("displayed") << SearchMode::CurrentCollection << false << false;
+  QTest::newRow("flattened-parent") << SearchMode::CurrentAndSubcollections << false << false;
+  QTest::newRow("search-displayed") << SearchMode::CurrentCollection << true << false;
+  QTest::newRow("search-descendants") << SearchMode::CurrentAndSubcollections << true << false;
+  QTest::newRow("search-all") << SearchMode::AllCollections << true << false;
+  QTest::newRow("search-home") << SearchMode::AllCollections << true << true;
+}
+
+void TestNavigationManager::testRescanViewScope() {
+  QFETCH(SearchMode, mode);
+  QFETCH(bool, filtered);
+  QFETCH(bool, home);
+  QTemporaryDir a;
+  QTemporaryDir b;
+  QVERIFY(a.isValid() && b.isValid());
+  const QString jade = a.filePath(QStringLiteral("Jade.mp4"));
+  const QString orbit = a.filePath(QStringLiteral("Orbit Alpha.mp4"));
+  QVERIFY(createClip(jade) && createClip(orbit));
+  auto host = searchCollection(QStringLiteral("A"), a);
+  auto other = searchCollection(QStringLiteral("B"), b);
+  if (mode == SearchMode::CurrentAndSubcollections) {
+    other.isSubcollection = true;
+    other.parentCollectionIndex = 0;
+    host.showAllSubcollectionItems = !filtered;
+  }
+  KartendTest::MainWindowFixture fixture([&] { seedSearchCollections({host, other}); });
+  auto *win = fixture.window();
+  auto *app = win->getApplicationManager();
+  auto *db = qobject_cast<DatabaseManager *>(app->getDatabaseManager());
+  auto *nav = app->getNavigationManager();
+  auto *scroll = app->getScrollManager();
+  auto *search = app->getInteractionManager()->searchManager();
+  auto *bar = win->findChild<QLineEdit *>(QStringLiteral("searchBar"));
+  QVERIFY(db && nav && scroll && search && bar && win->m_loadingOverlay);
+  InitialViewRefresh initial(db, host.showAllSubcollectionItems);
+  win->show();
+  QStringList expected{jade, orbit};
+  QTRY_VERIFY_WITH_TIMEOUT(initial.ready(host.showAllSubcollectionItems ? other : host), 30000);
+  QTRY_COMPARE_WITH_TIMEOUT(scroll->getFilePaths(), expected, 30000);
+  if (home) nav->loadRootView();
+  if (filtered) {
+    search->setCurrentMode(mode);
+    bar->setText(QStringLiteral("Orbit"));
+    expected.removeFirst();
+    QTRY_COMPARE_WITH_TIMEOUT(scroll->getFilePaths(), expected, 10000);
+  }
+  QSignalSpy dispatches(db, &DatabaseManager::requestEnsureScannedForContext);
+  QSignalSpy counts(db, &DatabaseManager::requestFetchItemCount);
+  QSignalSpy summaries(db, &IDatabaseManager::collectionScanSummary);
+  const int target = mode == SearchMode::CurrentCollection ? 0 : 1;
+  const QString uuid = CollectionUtils::computeCollectionUuid(win->collections().at(target));
+  expected.append((target == 0 ? a : b).filePath(QStringLiteral("Orbit Zeta.mp4")));
+  QVERIFY(createClip(expected.last()));
+  nav->forceRescanCollection(target);
+  QTRY_VERIFY_WITH_TIMEOUT(sawSuccessfulScan(summaries, uuid), 15000);
+  QTRY_COMPARE_WITH_TIMEOUT(scroll->getFilePaths(), expected, 10000);
+  QCOMPARE(dispatches.size(), 1);
+  QCOMPARE(counts.size(), 1);
+  const auto context = counts.first().at(0).value<CollectionContext>();
+  QCOMPARE(context.currentIndex, home ? -1 : 0);
+  QCOMPARE(context.config.showAllSubcollectionItems, host.showAllSubcollectionItems);
+  QCOMPARE(context.queryIncludeDescendants,
+           filtered && mode == SearchMode::CurrentAndSubcollections);
+  QCOMPARE(context.queryIncludeAllCollections, mode == SearchMode::AllCollections);
+  QCOMPARE(counts.first().at(2).toString(), filtered ? QStringLiteral("Orbit") : QString());
+  QCOMPARE(bar->text(), counts.first().at(2).toString());
+  QVERIFY(!win->windowTitle().contains(QStringLiteral("Scanning")));
+  QVERIFY(!win->m_loadingOverlay->isActive());
+}
+
+void TestNavigationManager::testRescanAfterClearedSearch_data() {
+  QTest::addColumn<SearchMode>("mode");
+  QTest::addColumn<QString>("folder");
+  QTest::newRow("all-collections") << SearchMode::AllCollections << QString();
+  QTest::newRow("descendants") << SearchMode::CurrentAndSubcollections << QString();
+  QTest::newRow("open-folder") << SearchMode::AllCollections << QStringLiteral("Season");
+}
+
+void TestNavigationManager::testRescanAfterClearedSearch() {
+  QFETCH(SearchMode, mode);
+  QFETCH(QString, folder);
+  const bool child = mode == SearchMode::CurrentAndSubcollections;
+  QTemporaryDir c;
+  QTemporaryDir other;
+  QVERIFY(c.isValid() && other.isValid());
+  QDir local(c.path());
+  QDir outside(other.path());
+  const QString rootC = c.filePath(QStringLiteral("Root.mp4"));
+  const QString rootA = other.filePath(QStringLiteral("Root.mp4"));
+  if (!folder.isEmpty()) {
+    QVERIFY(createClip(rootC) && createClip(rootA));
+    QVERIFY(local.mkdir(folder) && local.cd(folder));
+    QVERIFY(outside.mkdir(folder) && outside.cd(folder));
+  }
+  QVERIFY(local.mkdir(QStringLiteral("Extras")));
+  QStringList own{local.filePath(QStringLiteral("Pearl.mp4")),
+                  local.filePath(QStringLiteral("Orbit Beta.mp4"))};
+  const QString match = outside.filePath(QStringLiteral("Orbit Alpha.mp4"));
+  QVERIFY(createClip(own.first()) && createClip(own.last()) && createClip(match));
+
+  auto host = searchCollection(QStringLiteral("C"), c);
+  auto target = searchCollection(child ? QStringLiteral("D") : QStringLiteral("A"), other);
+  const int targetIndex = child ? 2 : 0;
+  KartendTest::MainWindowFixture fixture([&] {
+    if (child) {
+      // Only a non-root parent with direct items offers both Current and Current + subs.
+      host.isSubcollection = target.isSubcollection = true;
+      host.parentCollectionIndex = 0;
+      target.parentCollectionIndex = 1;
+      seedSearchCollections({makeCollectionStub(QStringLiteral("A")), host, target});
+    } else {
+      seedSearchCollections({target, host});
+    }
+  });
+  auto *win = fixture.window();
+  auto *app = win->getApplicationManager();
+  auto *db = qobject_cast<DatabaseManager *>(app->getDatabaseManager());
+  auto *nav = app->getNavigationManager();
+  auto *scroll = app->getScrollManager();
+  auto *interaction = app->getInteractionManager();
+  auto *search = interaction->searchManager();
+  auto *bar = win->findChild<QLineEdit *>(QStringLiteral("searchBar"));
+  QVERIFY(db && nav && scroll && search && bar && win->m_loadingOverlay);
+  auto &view = win->m_generalSettings.view;
+  view.sortMode = SortMode::NameDescending;
+  view.excludeSubfoldersFromSort = true;
+  view.collectionTypeFilter = QStringLiteral("video");
+  view.hideSubcollectionTiles = !child;
+  win->show();
+  if (child) {
+    QTRY_COMPARE_WITH_TIMEOUT(win->m_currentCollectionIndex, 0, 10000);
+    QVERIFY(nav->showCollectionItems(targetIndex));
+  }
+  QTRY_COMPARE_WITH_TIMEOUT(scroll->getFilePaths(), QStringList{folder.isEmpty() ? match : rootA},
+                            30000);
+  InitialViewRefresh initial(db);
+  QVERIFY(nav->showCollectionItems(1));
+  QTRY_VERIFY_WITH_TIMEOUT(initial.ready(host), 30000);
+  if (!folder.isEmpty()) {
+    QTRY_COMPARE_WITH_TIMEOUT(scroll->getFilePaths(), QStringList{rootC}, 30000);
+    nav->onVirtualFolderEntered(folder);
+  }
+  QTRY_COMPARE_WITH_TIMEOUT(scroll->getFilePaths(), own, 30000);
+  QCOMPARE(scroll->getSubcollectionCount(), child ? 1 : 0);
+  QCOMPARE(scroll->getVirtualFolderCount(), 1);
+  QCOMPARE(search->currentMode(), SearchMode::CurrentCollection);
+
+  QSignalSpy counts(db, &DatabaseManager::requestFetchItemCount);
+  bar->setText(QStringLiteral("Orbit"));
+  QVERIFY(scroll->hasPreSearchState());
+  QTRY_COMPARE_WITH_TIMEOUT(scroll->getFilePaths(), QStringList{own.last()}, 10000);
+  interaction->toggleSearchMode();
+  if (child) interaction->toggleSearchMode(); // Current -> All -> Current + subs
+  QCOMPARE(search->currentMode(), mode);
+  QTRY_COMPARE_WITH_TIMEOUT(scroll->getFilePaths(), QStringList({own.last(), match}), 10000);
+  QVERIFY(!counts.isEmpty());
+  const auto widened = counts.last().at(0).value<CollectionContext>();
+  QCOMPARE(widened.queryIncludeAllCollections, !child);
+  QCOMPARE(widened.queryIncludeDescendants, child);
+
+  // The pre-search restore pages C without issuing a replacement count.
+  counts.clear();
+  QSignalSpy pages(db, &DatabaseManager::requestFetchItemsRange);
+  QSignalSpy replies(db, &IDatabaseManager::itemsRangeLoaded);
+  bar->clear();
+  QVERIFY(!scroll->hasPreSearchState() && !search->isSearchActive());
+  QTRY_VERIFY_WITH_TIMEOUT(!replies.isEmpty(), 10000);
+  QVERIFY(!pages.isEmpty() && counts.isEmpty());
+  QCOMPARE(scroll->getFilePaths(), own);
+
+  KartendTest::InspectorDb inspector(db->databaseFilePath(), QStringLiteral("cleared-search"));
+  QVERIFY(inspector.isOpen());
+  QSignalSpy summaries(db, &IDatabaseManager::collectionScanSummary);
+  QSignalSpy rebuilds(scroll, &ScrollManager::virtualScrollSetupComplete);
+  const QString targetUuid = CollectionUtils::computeCollectionUuid(target);
+  const QString addedOutside = outside.filePath(QStringLiteral("Amber.mp4"));
+  QVERIFY(createClip(addedOutside));
+  nav->forceRescanCollection(targetIndex);
+  QTRY_VERIFY_WITH_TIMEOUT(sawSuccessfulScan(summaries, targetUuid), 15000);
+  QVERIFY(indexedPaths(inspector, targetUuid).contains(addedOutside));
+  QTRY_VERIFY_WITH_TIMEOUT(hasLeafCount(app->getSessionManager(), win->collections(), targetIndex,
+                                        folder.isEmpty() ? 2 : 3),
+                           10000);
+  QVERIFY(counts.isEmpty() && rebuilds.isEmpty());
+  QCOMPARE(scroll->getFilePaths(), own);
+
+  const auto checkScope = [&](const CollectionContext &ctx) {
+    QCOMPARE(ctx.currentIndex, 1);
+    QVERIFY(!ctx.queryIncludeAllCollections && !ctx.queryIncludeDescendants);
+    QVERIFY(!ctx.hasSubcollectionOverride && !ctx.suppressVirtualFolders);
+    QCOMPARE(ctx.config.folderBrowsing.currentSubfolder, folder);
+    QCOMPARE(ctx.sortMode, SortMode::NameDescending);
+    QVERIFY(ctx.excludeSubfoldersFromSort);
+    QCOMPARE(ctx.collectionTypeFilter, QStringLiteral("video"));
+    QCOMPARE(ctx.hideSubcollectionTiles, !child);
+  };
+  checkScope(pages.first().at(0).value<CollectionContext>());
+  QVERIFY(pages.first().at(4).toString().isEmpty());
+  QCOMPARE(replies.first().at(1).toStringList(), own);
+
+  const QString hostUuid = CollectionUtils::computeCollectionUuid(host);
+  own.append(local.filePath(QStringLiteral("Jade.mp4")));
+  QVERIFY(createClip(own.last()));
+  nav->forceRescanCollection(1);
+  QTRY_VERIFY_WITH_TIMEOUT(sawSuccessfulScan(summaries, hostUuid), 15000);
+  QTRY_COMPARE_WITH_TIMEOUT(counts.size(), 1, 10000);
+  checkScope(counts.first().at(0).value<CollectionContext>());
+  QVERIFY(counts.first().at(2).toString().isEmpty());
+  QTRY_COMPARE_WITH_TIMEOUT(scroll->getFilePaths(), own, 10000);
+  QCOMPARE(rebuilds.size(), 1);
+  QCOMPARE(scroll->getSubcollectionCount(), child ? 1 : 0);
+  if (child) QCOMPARE(scroll->subcollectionIndexFromActual(0), targetIndex);
+  QCOMPARE(scroll->getVirtualFolderCount(), 1);
+  QVERIFY(!win->windowTitle().contains(QStringLiteral("Scanning")));
+  QVERIFY(!win->m_loadingOverlay->isActive());
 }
 
 void TestNavigationManager::testManualRescan_data() {

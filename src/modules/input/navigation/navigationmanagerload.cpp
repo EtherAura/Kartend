@@ -21,7 +21,6 @@
 #include "loggingcategories.h"
 #include "navigationhelpers.h"
 #include "navigationstackmanager.h"
-#include "pathutils.h"
 #include "scrollmanager.h"
 #include "selectionrestorecoordinator.h"
 #include "sessionmanager.h"
@@ -353,6 +352,13 @@ void NavigationManager::invalidatePendingItemCount() {
   // and clear the filter so nothing can re-derive search state from it.
   ++m_itemCountRequestToken;
   m_backgroundCountRefreshToken.reset();
+  if (!m_itemsQueryFilter.isEmpty() && m_currentCollectionIndex && *m_currentCollectionIndex >= 0) {
+    // Restoring the pre-search grid can page immediately without another count.
+    // Retire the search pages and restore the collection's scope for ranges and rescans.
+    ++m_itemsViewGeneration;
+    m_pendingRangeGenerations.clear();
+    m_itemsQueryContext = getOrBuildExpandedContext(*m_currentCollectionIndex);
+  }
   m_itemsQueryFilter.clear();
   // Restoring Home tiles doesn't load another count to dismiss "No matches".
   if (m_inRootView && m_itemsQueryContext.queryIncludeAllCollections && m_loadingLabel) {
@@ -386,13 +392,17 @@ void NavigationManager::requestItemCountForContext(const CollectionContext &cont
              .arg(m_itemsQueryContext.queryIncludeAllCollections);
 
   ++m_itemCountRequestToken;
+  m_isRescanInProgress = purpose == CountPurpose::AfterScan;
   m_backgroundCountRefreshToken = purpose == CountPurpose::BackgroundRefresh
                                       ? std::optional{m_itemCountRequestToken}
                                       : std::nullopt;
   qCDebug(lcScanFlow) << "requestItemCountForContext: newToken=" << m_itemCountRequestToken
                       << "collIdx=" << context.currentIndex << "filter='" << filter << "'";
+  const auto policy = purpose == CountPurpose::AfterScan
+                          ? IDatabaseManager::ScanPolicy::CountOnly
+                          : IDatabaseManager::ScanPolicy::EnsureScanned;
   databaseMgr()->fetchItemCount(m_itemsQueryContext, (*m_collections), m_itemsQueryFilter,
-                                m_itemCountRequestToken);
+                                m_itemCountRequestToken, policy);
 }
 
 void NavigationManager::onItemsLoaded(const QStringList &filePaths,
@@ -475,7 +485,16 @@ void NavigationManager::onItemsLoaded(const QStringList &filePaths,
   schedulePostLoadOperations();
 }
 
-void NavigationManager::onMediaLibraryError(const ErrorUtils::ErrorContext &error) {
+void NavigationManager::onMediaLibraryError(const ErrorUtils::ErrorContext &error,
+                                            bool fromScanWorker) {
+  if (fromScanWorker && !m_dispatchedRescans.isEmpty()) {
+    // Report the error, but don't cover a working grid with a load-failure
+    // widget. The scan completion owns its overlay and the settled request
+    // will refresh counts from the last committed rows.
+    emit mediaLibraryErrorRaised(error);
+    return;
+  }
+
   if (m_loadingLabel) {
     m_loadingLabel->hide();
   }
@@ -532,94 +551,38 @@ void NavigationManager::onMediaLibraryError(const ErrorUtils::ErrorContext &erro
 void NavigationManager::onBackgroundCollectionScanCompleted(const QString &collectionUuid) {
   qCDebug(lcScanFlow) << "onBackgroundCollectionScanCompleted: uuid=" << collectionUuid;
 
-  if (!databaseMgr() || !m_collections || !m_currentCollectionIndex) {
-    qCDebug(lcScanFlow) << "Early return: missing deps";
+  // An explicit ensure owns a single post-scan refresh, even if it produced
+  // no scan signals. Don't re-enter fetchItemCount's automatic scan path.
+  if (m_dispatchedRescans.contains(collectionUuid) || !databaseMgr() || !m_collections ||
+      !m_currentCollectionIndex) {
     return;
   }
 
-  // If the user is actively searching, don't force a background refresh.
-  // A scan completion-triggered refresh rebuilds the items view with an empty
-  // filter, which can invalidate search paging requests and cause a tight
-  // rebuild loop (blank search results + high CPU).
-  if ((m_searchBar) && !m_searchBar->text().trimmed().isEmpty()) {
-    return;
-  }
-  if (!m_itemsQueryFilter.trimmed().isEmpty()) {
+  const int idx = *m_currentCollectionIndex;
+  if (idx < 0 || idx >= m_collections->size()) {
     return;
   }
 
-  const int idx = (*m_currentCollectionIndex);
-  if (idx < 0 || idx >= (*m_collections).size()) {
-    return;
-  }
-
-  // Resolve UUIDs through the hierarchy cache when available (O(1) lookup of
-  // pre-computed values); fall back to path expansion + SHA1 only when the
-  // cache hasn't been built yet. An empty result means the collection has no
-  // usable media directory, matching the cache's own skip rule.
+  // Aggregate grids need a full reload after a descendant commits. Coalesce
+  // those here, where we know the scope, not for every scan that hides an overlay.
   const bool cacheValid = m_hierarchyCache && m_hierarchyCache->isValid();
-  auto resolveUuid = [this, cacheValid](int collectionIndex) -> QString {
-    if (cacheValid) {
-      return m_hierarchyCache->collectionUuid(collectionIndex);
+  if (m_collections->at(idx).showAllSubcollectionItems) {
+    const int hint = cacheValid ? m_hierarchyCache->uuidToCollectionIndex(collectionUuid) : -1;
+    if (viewIncludesCollection(resolveRescanIndex(collectionUuid, hint))) {
+      scheduleReload(idx, CountPurpose::AfterScan);
     }
-    CollectionConfig cfg = (*m_collections)[collectionIndex];
-    cfg.mediaDirectory = PathUtils::validateAndExpandPath(cfg.mediaDirectory, cfg.name);
-    if (cfg.mediaDirectory.trimmed().isEmpty()) {
-      return QString();
-    }
-    return CollectionUtils::computeCollectionUuid(cfg.name, cfg.mediaDirectory);
-  };
-
-  // Only refresh counts if the completed scan affects the currently visible
-  // collection (or its descendants when showAllSubcollectionItems is active).
-  const CollectionConfig &cur = (*m_collections)[idx];
-  const QString curUuid = resolveUuid(idx);
-
-  if (!curUuid.isEmpty()) {
-    qCDebug(lcScanFlow) << "UUID compare: cur=" << curUuid << "incoming=" << collectionUuid
-                        << "match=" << (curUuid == collectionUuid);
-    if (curUuid == collectionUuid) {
-      qCDebug(lcScanFlow) << "UUID MATCH - calling loadCollectionData for idx=" << idx;
-      loadCollectionData(idx, CountPurpose::BackgroundRefresh);
-      return;
-    }
-  } else {
-    qCDebug(lcScanFlow) << "mediaDirectory empty for" << cur.name;
+    return;
   }
 
-  // For descendant scans when showAllSubcollectionItems is enabled:
-  // Don't trigger intermediate refreshes while the loading overlay is still
-  // active (indicating more scans are pending). MainWindow will trigger a
-  // final reload once all scans complete.
-  qCDebug(lcScanFlow) << "Checking descendants: showAllSubcollectionItems="
-                      << cur.showAllSubcollectionItems;
-  if (cur.showAllSubcollectionItems) {
-    // Skip intermediate reloads if loading overlay is active (batch scan in
-    // progress)
-    if (m_loadingOverlay && m_loadingOverlay->isActive()) {
-      qCDebug(lcScanFlow) << "Skipping - loading overlay is active";
-      return;
-    }
-
-    QList<int> descendants = CollectionUtils::collectDescendantIndices(idx, (*m_collections));
-    qCDebug(lcScanFlow) << "descendant count=" << descendants.size();
-    for (int descendantIndex : descendants) {
-      if (descendantIndex < 0 || descendantIndex >= (*m_collections).size()) {
-        continue;
-      }
-      const QString subUuid = resolveUuid(descendantIndex);
-      qCDebug(lcScanFlow) << "Checking descendant" << descendantIndex
-                          << "name=" << (*m_collections)[descendantIndex].name << "uuid=" << subUuid
-                          << "match=" << (subUuid == collectionUuid);
-      if (subUuid.isEmpty()) {
-        continue;
-      }
-      if (subUuid == collectionUuid) {
-        qCDebug(lcScanFlow) << "DESCENDANT MATCH - calling loadCollectionData";
-        loadCollectionData(idx, CountPurpose::BackgroundRefresh);
-        return;
-      }
-    }
+  // Never replace an active search with an unfiltered background count.
+  if ((m_searchBar && !m_searchBar->text().trimmed().isEmpty()) || !m_itemsQueryFilter.isEmpty()) {
+    return;
+  }
+  const QString curUuid = cacheValid
+                              ? m_hierarchyCache->collectionUuid(idx)
+                              : CollectionUtils::computeCollectionUuid(m_collections->at(idx));
+  if (!curUuid.isEmpty() && curUuid == collectionUuid) {
+    loadCollectionData(idx, CountPurpose::BackgroundRefresh);
   }
 }
 

@@ -5,12 +5,9 @@
 #include "dbeventscontroller.h"
 
 #include <QApplication>
-#include <QTimer>
 
-#include "collectiontypes.h"
 #include "detailspanemanager.h"
 #include "loadingoverlay.h"
-#include "navigationmanager.h"
 
 DbEventsController::DbEventsController(QObject *parent) : QObject(parent) {}
 DbEventsController::~DbEventsController() = default;
@@ -94,7 +91,7 @@ void DbEventsController::onScanStarting(const QString &name, int estimatedItems)
 void DbEventsController::onCollectionScanCompleted(const QString & /*uuid*/) {
   // Kartend-sg1lf: single slot for collectionScanCompleted (was two slots wired
   // to the same signal). The startup-suppression bookkeeping must settle before
-  // the overlay/reload decision reads m_suppressStartupScanOverlays, so do it
+  // the overlay/title decision reads m_suppressStartupScanOverlays, so do it
   // first here — the prior split relied on the two connections firing in that
   // order, which nothing enforced.
   //
@@ -132,28 +129,9 @@ void DbEventsController::onCollectionScanCompleted(const QString & /*uuid*/) {
   if (overlay && overlay->isActive()) {
     overlay->hide();
   }
-  // When showAllSubcollectionItems is enabled and all descendant scans have
-  // finished, reload the collection to get accurate counts. NavigationManager
-  // skips intermediate reloads while the overlay is active, so we trigger the
-  // final reload here after hiding it.
-  const int curIndex = m_ctx.getCurrentCollectionIndex ? m_ctx.getCurrentCollectionIndex() : -1;
-  const auto *collections = m_ctx.getCollections ? m_ctx.getCollections() : nullptr;
-  if (!collections || curIndex < 0 || curIndex >= collections->size() ||
-      !(*collections)[curIndex].showAllSubcollectionItems) {
-    return;
-  }
-  // Kartend-sg1lf: defer to the next event-loop tick (not an arbitrary 150ms).
-  // The old delay guessed at cross-connection WAL-visibility lag, but the query
-  // worker's fetch paths (fetchItemCountImpl / fetchItemsRange) already call
-  // refreshWalView() — a BEGIN/COMMIT that forces a fresh read snapshot — so a
-  // reload issued after this commit is guaranteed to see the scan worker's rows
-  // regardless of timing. singleShot(0) only sidesteps reentrancy with the
-  // running signal emission; correctness no longer rides on the delay length.
-  QTimer::singleShot(0, this, [this, curIndex]() {
-    if (auto *nav = m_ctx.getNavigationManager ? m_ctx.getNavigationManager() : nullptr) {
-      nav->safeReloadCollection(curIndex);
-    }
-  });
+  // Title refresh is suppressed while the overlay is active. Restore the
+  // displayed title even on failure or when navigation needs no grid reload.
+  refreshTitleCountsIfActive();
 }
 
 void DbEventsController::onScanItemsProgress(int itemsProcessed, int totalItems) {

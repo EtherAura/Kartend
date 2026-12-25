@@ -133,13 +133,13 @@ public:
   void setupReferences(const NavigationManagerSetup &setup);
 
   /// Kartend-1fhgz test seam (same precedent as CacheManager's *ForTesting
-  /// accessors): the collection index a forceRescanCollection() is still
+  /// accessors): one collection index forceRescanCollection() is still
   /// holding while it waits for ITS uuid's cacheInvalidated echo, -1 when
   /// none. Lets a test pin that a foreign collection's invalidation (routine
   /// since Kartend-xkdxn's background enrichment) does not consume the
   /// pending rescan.
   [[nodiscard]] int pendingRescanCollectionIndexForTesting() const {
-    return m_pendingRescanCollectionIndex;
+    return m_pendingRescans.isEmpty() ? -1 : m_pendingRescans.cbegin().value();
   }
   /// Kartend-rxaru test seam: the index the cached-viewport start-up path
   /// (tryUseCachedCountForStartup) last handed to scheduleSelectionRestore(),
@@ -185,7 +185,7 @@ public slots:
                           const QHash<QString, int> &fileToCollectionIndex,
                           int requestedCollectionIndex);
   void fetchItemsRange(int offset, int limit);
-  void onMediaLibraryError(const ErrorUtils::ErrorContext &error);
+  void onMediaLibraryError(const ErrorUtils::ErrorContext &error, bool fromScanWorker = false);
   void onViewportChanged();
   /// Handles clicks on breadcrumb links in the toolbar title
   void onBreadcrumbLinkClicked(const QString &link);
@@ -356,7 +356,7 @@ private:
   [[nodiscard]] auto validateCollectionIndex(int collectionIndex) const -> bool;
   [[nodiscard]] auto handleSharedItemsNavigation(int collectionIndex) -> bool;
   auto prepareNonSharedNavigation(int collectionIndex) -> void;
-  enum class CountPurpose { Foreground, BackgroundRefresh };
+  enum class CountPurpose { Foreground, BackgroundRefresh, AfterScan };
   auto loadCollectionData(int collectionIndex, CountPurpose purpose = CountPurpose::Foreground)
       -> void;
 
@@ -368,6 +368,11 @@ private:
   [[nodiscard]] CollectionContext getOrBuildExpandedContext(int collectionIndex);
   void requestItemCountForContext(const CollectionContext &context, const QString &filter,
                                   CountPurpose purpose = CountPurpose::Foreground);
+  void onRescanCacheInvalidated(const QString &uuid);
+  void onRescanSettled(const QString &uuid);
+  [[nodiscard]] int resolveRescanIndex(const QString &uuid, int hint) const;
+  [[nodiscard]] bool viewIncludesCollection(int index) const;
+  void scheduleReload(int collectionIndex, CountPurpose purpose);
 
   void persistCurrentSelection();
   void prepareForNonSharedNavigationHelper();
@@ -376,11 +381,12 @@ private:
   void applyUiPoliciesForCollection(int collectionIndex);
 
   QList<CollectionConfig> *m_collections = nullptr;
-  bool m_isRescanInProgress = false;       // Track when force rescan is active
-  int m_pendingRescanCollectionIndex = -1; // Collection to reload after cache invalidation
+  // GUI thread only. The original index is a hint, never the identity.
+  QHash<QString, int> m_pendingRescans;
+  // Explicit ensures have their own settlement, including when no scan starts.
+  QHash<QString, int> m_dispatchedRescans;
+  bool m_isRescanInProgress = false;
   int m_startupSelectionRestoreIndex = -1; // See startupSelectionRestoreIndexForTesting
-  QMetaObject::Connection m_cacheInvalidatedConnection; // One-shot connection for cache
-                                                        // invalidation
 
   // Set while the synthetic "Home" view (all root collections as tiles) is
   // active. While true, *m_currentCollectionIndex is -1 and Back is a no-op.
@@ -411,6 +417,9 @@ private:
   QTimer m_safeReloadTimer; // Kartend-a911.5: value member
   bool m_safeReloadTimerInited = false;
   int m_pendingSafeReloadCollectionIndex = -1;
+  // Keep the configured name/path across the debounce. Mount availability
+  // can change without the user switching views.
+  std::optional<std::pair<QString, QString>> m_postScanReloadHost;
 
   // Active query context for the current items view (count + on-demand ranges).
   // This decouples DB query scope from the current collection's config.
