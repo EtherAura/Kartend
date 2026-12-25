@@ -6,6 +6,8 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMap>
 #include <QObject>
 #include <QPair>
@@ -45,6 +47,14 @@ private slots:
   void initialSyncWritesStubs();
   void resyncIsIdempotent();
   void removesOnlyOwnedStaleStubs();
+  void paddedTargetIsStoredTrimmed_data();
+  void paddedTargetIsStoredTrimmed();
+  void paddedTargetKeepsExistingStubName_data();
+  void paddedTargetKeepsExistingStubName();
+  void targetsDifferingOnlyInPaddingBothStay();
+  void blankTargetIsSkippedAndReported_data();
+  void blankTargetIsSkippedAndReported();
+  void blankTargetKeepsOwnershipRule();
   void lutrisSyncRequiresReadableLibrary_data();
   void lutrisSyncRequiresReadableLibrary();
   void mediaSurvivesVanishAndReturn();
@@ -64,6 +74,7 @@ private slots:
   void bottlesSyncKeepsSameNamedBottlesApart();
   void bottlesSyncKeepsUniqueNameTitlesAndArgs();
   void bottlesSyncRecordsEachBottleFolder();
+  void bottlesSyncHandlesPaddedAndBlankProgramNames();
 #ifndef Q_OS_WIN
   void bottlesSyncLabelsLinkedSameNamedBottles();
 #endif
@@ -288,6 +299,196 @@ void TestLauncherImportService::removesOnlyOwnedStaleStubs() {
   // The ownership contract: foreign and unparseable files survive.
   QVERIFY(QFileInfo::exists(stubDir + QStringLiteral("/Foreign.kartlink")));
   QVERIFY(QFileInfo::exists(stubDir + QStringLiteral("/handmade.kartlink")));
+}
+
+void TestLauncherImportService::paddedTargetIsStoredTrimmed_data() {
+  QTest::addColumn<QString>("target");
+  QTest::addColumn<QString>("stored");
+  QTest::newRow("trailing space") << QStringLiteral("Game ") << QStringLiteral("Game");
+  QTest::newRow("leading space") << QStringLiteral(" Game") << QStringLiteral("Game");
+  QTest::newRow("tab and newline") << QStringLiteral("\tGame\r\n") << QStringLiteral("Game");
+  QTest::newRow("inner whitespace kept")
+      << QStringLiteral(" My  Game\n2 ") << QStringLiteral("My  Game\n2");
+}
+
+// Kartend-c4oel: KartLink::read trims the target, so a stub holding a padded
+// one never compared equal and was rewritten by every sync.
+void TestLauncherImportService::paddedTargetIsStoredTrimmed() {
+  QFETCH(QString, target);
+  QFETCH(QString, stored);
+  QString stubDir;
+  QString artworkDir;
+  freshDirs(stubDir, artworkDir);
+  const QString source = QStringLiteral("bottles");
+  GameEntry game = entry(QStringLiteral("Game"), target);
+  game.launchArgs = {QStringLiteral("-b"), QStringLiteral("Gaming"), QStringLiteral("--")};
+  const QStringList expectedNames = {QStringLiteral("Game.kartlink")};
+
+  const auto first = LauncherImportService::syncEntries({game}, source, stubDir, artworkDir);
+  QVERIFY(first.errors.isEmpty());
+  QCOMPARE(first.written, 1);
+  QCOMPARE(readStubs(stubDir).keys(), expectedNames);
+
+  const auto second = LauncherImportService::syncEntries({game}, source, stubDir, artworkDir);
+  QVERIFY(second.errors.isEmpty());
+  QCOMPARE(second.written, 0);
+  QCOMPARE(second.unchanged, 1);
+  QCOMPARE(second.removed, 0);
+  QVERIFY(!second.changed());
+
+  const auto stubs = readStubs(stubDir);
+  QCOMPARE(stubs.keys(), expectedNames);
+  QCOMPARE(stubs.first().target, stored);
+  QCOMPARE(stubs.first().args, game.launchArgs);
+  for (const SyncResult &result : {first, second}) {
+    QCOMPARE(result.syncedStubs.size(), 1);
+    QCOMPARE(result.syncedStubs.front().target, stored);
+  }
+  // Read the file itself too, as KartLink::read would hide any padding.
+  QFile raw(QDir(stubDir).filePath(expectedNames.first()));
+  QVERIFY(raw.open(QIODevice::ReadOnly));
+  const QJsonObject json = QJsonDocument::fromJson(raw.readAll()).object();
+  QCOMPARE(json.value(QStringLiteral("target")).toString(), stored);
+}
+
+void TestLauncherImportService::paddedTargetKeepsExistingStubName_data() {
+  QTest::addColumn<QString>("stubTarget");
+  QTest::addColumn<QString>("target");
+  QTest::addColumn<QString>("previousTarget");
+  QTest::addColumn<int>("written");
+  // A stub from an older version still holds the padded target. It reads back
+  // trimmed, so it is up to date as it is.
+  QTest::newRow("target") << QStringLiteral("Game ") << QStringLiteral("Game ") << QString() << 0;
+  QTest::newRow("previous target")
+      << QStringLiteral("lutris:rungame/game") << QStringLiteral("lutris:rungameid/4 ")
+      << QStringLiteral(" lutris:rungame/game\n") << 1;
+}
+
+// A numbered stub name carries the game's artwork and metadata, so a padded
+// target has to find it like any other.
+void TestLauncherImportService::paddedTargetKeepsExistingStubName() {
+  QFETCH(QString, stubTarget);
+  QFETCH(QString, target);
+  QFETCH(QString, previousTarget);
+  QFETCH(int, written);
+  QString stubDir;
+  QString artworkDir;
+  freshDirs(stubDir, artworkDir);
+  QVERIFY(QDir().mkpath(stubDir));
+  KartLink::LinkData existing;
+  existing.source = QStringLiteral("lutris");
+  existing.target = stubTarget;
+  existing.title = QStringLiteral("Game");
+  const QString fileName = QStringLiteral("Game (3).kartlink");
+  QVERIFY(KartLink::write(QDir(stubDir).filePath(fileName), existing));
+
+  GameEntry game = entry(existing.title, target);
+  game.previousTarget = previousTarget;
+  const auto result =
+      LauncherImportService::syncEntries({game}, existing.source, stubDir, artworkDir);
+  QVERIFY(result.errors.isEmpty());
+  const auto stubs = readStubs(stubDir);
+  QCOMPARE(stubs.keys(), QStringList{fileName});
+  QCOMPARE(stubs.first().target, target.trimmed());
+  QCOMPARE(result.removed, 0);
+  QCOMPARE(result.written, written);
+  QCOMPARE(result.unchanged, 1 - written);
+}
+
+void TestLauncherImportService::targetsDifferingOnlyInPaddingBothStay() {
+  QString stubDir;
+  QString artworkDir;
+  freshDirs(stubDir, artworkDir);
+  const QString source = QStringLiteral("bottles");
+  const QList<GameEntry> entries = {entry(QStringLiteral("Game"), QStringLiteral("Game")),
+                                    entry(QStringLiteral("Game "), QStringLiteral("Game "))};
+  const QStringList expectedNames = {QStringLiteral("Game (2).kartlink"),
+                                     QStringLiteral("Game.kartlink")};
+
+  const auto first = LauncherImportService::syncEntries(entries, source, stubDir, artworkDir);
+  QCOMPARE(first.written, 2);
+  QCOMPARE(readStubs(stubDir).keys(), expectedNames);
+  // Both now share one target, so the second sync may still pair the two
+  // titles with the two files the other way round. After that they settle.
+  const auto second = LauncherImportService::syncEntries(entries, source, stubDir, artworkDir);
+  QCOMPARE(second.removed, 0);
+  QCOMPARE(second.totalPresent(), 2);
+  const auto third = LauncherImportService::syncEntries(entries, source, stubDir, artworkDir);
+  QCOMPARE(third.written, 0);
+  QCOMPARE(third.unchanged, 2);
+  QVERIFY(!third.changed());
+  QCOMPARE(readStubs(stubDir).keys(), expectedNames);
+}
+
+void TestLauncherImportService::blankTargetIsSkippedAndReported_data() {
+  QTest::addColumn<QString>("target");
+  QTest::newRow("empty") << QString();
+  QTest::newRow("whitespace only") << QStringLiteral(" \t\n");
+}
+
+void TestLauncherImportService::blankTargetIsSkippedAndReported() {
+  QFETCH(QString, target);
+  QString stubDir;
+  QString artworkDir;
+  freshDirs(stubDir, artworkDir);
+  const QString cover = m_dir.filePath(QStringLiteral("blank-target-cover.jpg"));
+  {
+    QFile file(cover);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write("cover"), 5);
+  }
+  const QString source = QStringLiteral("bottles");
+  const GameEntry valid = entry(QStringLiteral("Game"), QStringLiteral("Game"));
+  GameEntry blank = entry(QStringLiteral("Broken"), target);
+  blank.coverPath = cover;
+  // Shares the valid game's title and sorts before it, so it would take the
+  // unnumbered name if it reserved one.
+  GameEntry blankTwin = entry(valid.title, target);
+  blankTwin.coverPath = cover;
+  const QList<GameEntry> entries = {blank, valid, blankTwin};
+  const QStringList expectedErrors = {
+      QStringLiteral("Cannot import 'Broken': its launch target is empty"),
+      QStringLiteral("Cannot import 'Game': its launch target is empty")};
+
+  for (const bool resync : {false, true}) {
+    const auto result = LauncherImportService::syncEntries(entries, source, stubDir, artworkDir);
+    QCOMPARE(result.written, resync ? 0 : 1);
+    QCOMPARE(result.unchanged, resync ? 1 : 0);
+    QCOMPARE(result.removed, 0);
+    QCOMPARE(result.errors, expectedErrors);
+    QCOMPARE(QDir(stubDir).entryList(QDir::Files), QStringList{QStringLiteral("Game.kartlink")});
+    QCOMPARE(result.syncedStubs.size(), 1);
+    QCOMPARE(result.syncedStubs.front().target, valid.target);
+    QCOMPARE(result.artworkCopied, 0);
+    QVERIFY(!QFileInfo::exists(artworkDir + QStringLiteral("/front")));
+  }
+}
+
+void TestLauncherImportService::blankTargetKeepsOwnershipRule() {
+  QString stubDir;
+  QString artworkDir;
+  freshDirs(stubDir, artworkDir);
+  const QString source = QStringLiteral("bottles");
+  const QString title = QStringLiteral("Game");
+  const auto seed = LauncherImportService::syncEntries({entry(title, QStringLiteral("Game"))},
+                                                       source, stubDir, artworkDir);
+  QCOMPARE(seed.written, 1);
+  // What an older version left behind for a blank target: unreadable, so it is
+  // not recognised as this source's own.
+  KartLink::LinkData older;
+  older.source = source;
+  older.title = QStringLiteral("Older");
+  const QString olderPath = QDir(stubDir).filePath(QStringLiteral("Older.kartlink"));
+  QVERIFY(KartLink::write(olderPath, older));
+  QVERIFY(KartLink::read(olderPath).isError());
+
+  const auto result = LauncherImportService::syncEntries({entry(title, QStringLiteral(" "))},
+                                                         source, stubDir, artworkDir);
+  QCOMPARE(result.written, 0);
+  QCOMPARE(result.errors.size(), 1);
+  // The game's own stub is stale without a target; the unreadable one stays.
+  QCOMPARE(result.removed, 1);
+  QCOMPARE(QDir(stubDir).entryList(QDir::Files), QStringList{QStringLiteral("Older.kartlink")});
 }
 
 void TestLauncherImportService::lutrisSyncRequiresReadableLibrary_data() {
@@ -1271,6 +1472,32 @@ void TestLauncherImportService::bottlesSyncRecordsEachBottleFolder() {
   const QByteArray content = raw.readAll();
   QVERIFY(content.contains("rungameid/400"));
   QVERIFY2(!content.contains("bottleDirectory"), content.constData());
+}
+
+void TestLauncherImportService::bottlesSyncHandlesPaddedAndBlankProgramNames() {
+  QString stubDir;
+  QString artworkDir;
+  freshDirs(stubDir, artworkDir);
+  const QString dataHome = QFileInfo(stubDir).absolutePath() + QStringLiteral("/share");
+  // PyYAML quotes a name with surrounding whitespace, and the reader keeps it.
+  stageBottle(dataHome + QStringLiteral("/bottles/bottles"), QStringLiteral("Gaming"),
+              QStringLiteral("Gaming"),
+              {{QStringLiteral("'Game '"), QStringLiteral("game.exe")},
+               {QStringLiteral("'  '"), QStringLiteral("blank.exe")}});
+  const auto restoreDataHome = useBottlesDataHome(dataHome);
+  const QString bottles = QStringLiteral("bottles");
+
+  const auto first = LauncherImportService::syncSource(bottles, stubDir, artworkDir);
+  QCOMPARE(first.written, 1);
+  QCOMPARE(first.errors.size(), 1);
+  const auto again = LauncherImportService::syncSource(bottles, stubDir, artworkDir);
+  QCOMPARE(again.unchanged, 1);
+  QVERIFY(!again.changed());
+  QCOMPARE(QDir(stubDir).entryList(QDir::Files), QStringList{QStringLiteral("Game.kartlink")});
+  const auto stub = readStubs(stubDir).value(QStringLiteral("Game.kartlink"));
+  QCOMPARE(stub.target, QStringLiteral("Game"));
+  // Only the target is normalised; the title stays as Bottles has it.
+  QCOMPARE(stub.title, QStringLiteral("Game "));
 }
 
 #ifndef Q_OS_WIN

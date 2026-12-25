@@ -172,6 +172,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   selected before it, and saving gave it that set.
 - If you close an item's detail page with the mouse while its details are still
   loading, the page now stays closed.
+- A Bottles program whose name starts or ends with a space no longer makes Kartend
+  update its shortcut and refresh the collection on every sync. Launcher imports
+  also skip games that have nothing to launch instead of adding shortcuts that
+  don't work. Such shortcuts from earlier versions stay until you delete them.
 - With runtime detection on, Kartend now counts play time for items launched
   from an archive or a multi-disc playlist with archived discs.
 - Smart playlists with a **By collection** rule keep showing their games
