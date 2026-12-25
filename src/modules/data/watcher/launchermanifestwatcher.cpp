@@ -1,5 +1,7 @@
 #include "launchermanifestwatcher.h"
 
+#include <algorithm>
+
 #include <QFileInfo>
 #include <QFileSystemWatcher>
 #include <QTimer>
@@ -52,14 +54,18 @@ void LauncherManifestWatcher::configureForSources(const QStringList &sourceIds) 
 }
 
 void LauncherManifestWatcher::setWatchedDirectories(const QStringList &directories) {
-  m_requested = directories;
-  const QStringList registered = m_watcher->directories();
-  if (!registered.isEmpty()) {
-    m_watcher->removePaths(registered);
+  // Adding a launcher must not cancel a pending sync for an existing one.
+  // Only discard the burst if a previously requested path was dropped.
+  if (std::ranges::any_of(m_requested, [&directories](const QString &path) {
+        return !directories.contains(path);
+      })) {
+    m_debounce->stop();
+    const QStringList registered = m_watcher->directories();
+    if (!registered.isEmpty()) {
+      m_watcher->removePaths(registered);
+    }
   }
-  // A pending burst belongs to the old watch set; dropping it avoids firing a
-  // sync for directories nobody is watching any more.
-  m_debounce->stop();
+  m_requested = directories;
   reconcileWatchSet();
 }
 

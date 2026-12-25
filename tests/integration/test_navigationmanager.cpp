@@ -15,6 +15,7 @@
 #include "idatabasemanager.h"
 #include "interactionmanager.h"
 #include "isettingsmanager.h"
+#include "kartlink.h"
 #include "launcherimportservice.h"
 #include "loadingoverlay.h"
 #include "mainwindow.h"
@@ -1709,5 +1710,68 @@ void TestNavigationManager::testLauncherSyncKeepsImportedItemsInParentGrid() {
   query.addBindValue(existingPath);
   QVERIFY(query.exec() && query.next());
   QCOMPARE(query.value(0).toInt(), 7);
+#endif
+}
+
+void TestNavigationManager::launcherImportedAfterStartup() {
+#ifdef Q_OS_WIN
+  QSKIP("The Desktop Menu launcher source uses XDG directories.");
+#else
+  QTemporaryDir root;
+  QTemporaryDir videos;
+  QVERIFY(root.isValid() && videos.isValid());
+  const QString share = root.filePath(QStringLiteral("share"));
+  const QString applications = QDir(share).filePath(QStringLiteral("applications"));
+  QVERIFY(QDir().mkpath(applications));
+
+  const QByteArray oldHome = qgetenv("XDG_DATA_HOME");
+  const QByteArray oldDirs = qgetenv("XDG_DATA_DIRS");
+  const auto restoreXdg = qScopeGuard([&]() {
+    oldHome.isNull() ? qunsetenv("XDG_DATA_HOME") : qputenv("XDG_DATA_HOME", oldHome);
+    oldDirs.isNull() ? qunsetenv("XDG_DATA_DIRS") : qputenv("XDG_DATA_DIRS", oldDirs);
+  });
+  QVERIFY(qputenv("XDG_DATA_HOME", share.toUtf8()));
+  QVERIFY(qputenv("XDG_DATA_DIRS", share.toUtf8()));
+
+  // Startup navigation needs an item in the non-launcher collection.
+  QFile clip(videos.filePath(QStringLiteral("clip.mp4")));
+  QVERIFY(clip.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+  QCOMPARE(clip.write("clip"), 4);
+  clip.close();
+  KartendTest::MainWindowFixture fixture(
+      [&] { seedSearchCollections({searchCollection(QStringLiteral("Videos"), videos)}); });
+  auto *win = fixture.window();
+  QCOMPARE(win->collections().size(), 1);
+  QTRY_COMPARE_WITH_TIMEOUT(win->m_currentCollectionIndex, 0, 10000);
+  // Startup also adds the built-in Favorites playlist.
+  for (const auto &collection : win->collections()) {
+    QVERIFY(collection.importSource.isEmpty());
+  }
+
+  auto imported = LauncherImportService::makeCollectionConfig(
+      QString::fromLatin1(LauncherImportService::kSourceXdg));
+  imported.mediaDirectory = root.filePath(QStringLiteral("stubs"));
+  imported.artworkDirectory = root.filePath(QStringLiteral("artwork"));
+  QVERIFY(QDir().mkpath(imported.mediaDirectory));
+  QVERIFY(QDir().mkpath(imported.artworkDirectory));
+  win->appendCollectionAndPersist(imported, /*navigate=*/false);
+
+  // The fixture never starts the splash timer. Only a real directory change
+  // after the import can cause the new game to be synced.
+  const QString stubPath =
+      QDir(imported.mediaDirectory).filePath(QStringLiteral("New Game.kartlink"));
+  QVERIFY(!QFileInfo::exists(stubPath));
+  const QString desktopPath = QDir(applications).filePath(QStringLiteral("new-game.desktop"));
+  QFile desktop(desktopPath);
+  QVERIFY(desktop.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+  const QByteArray entry =
+      "[Desktop Entry]\nType=Application\nExec=example-game\nCategories=Game;\nName=New Game\n";
+  QCOMPARE(desktop.write(entry), entry.size());
+  desktop.close();
+
+  QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(stubPath), 45000);
+  const auto link = KartLink::read(stubPath);
+  QVERIFY(!link.isError());
+  QCOMPARE(link.value().target, desktopPath);
 #endif
 }

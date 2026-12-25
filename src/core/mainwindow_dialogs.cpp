@@ -45,6 +45,7 @@
 #include "idatabasemanager.h"
 #include "interactionmanager.h"
 #include "isettingsmanager.h"
+#include "launcherimportcontroller.h"
 #include "layoutprofilesdialog.h"
 #include "libraryonboardingwizard.h"
 #include "librarytoolscontroller.h"
@@ -151,6 +152,9 @@ void MainWindow::appendCollectionAndPersist(const CollectionConfig &config, bool
   // append → save → rebuild hierarchy → (optionally) navigate. Skipping any
   // step leaves the freshly-created collection invisible until restart.
   m_collections.append(config);
+  if (m_launcherImportController && !m_collections.constLast().importSource.isEmpty()) {
+    m_launcherImportController->startWatchingLaunchers();
+  }
   if (m_appManager->getSettingsManager()) {
     ErrorPresentation::reportSaveResult(
         m_appManager->getSettingsManager()->saveCollections(m_collections), "collections", true);
