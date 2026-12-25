@@ -29,6 +29,7 @@
 #include "attractmanager.h"
 #include "collection/collectionconfig.h"
 #include "collection/generalsettings.h"
+#include "collection/hierarchyhelpers.h"
 #include "collection/searchpreset.h"
 #include "collection/typehelpers.h"
 #include "collectionfilesystemwatcher.h"
@@ -922,17 +923,44 @@ void MainWindow::resyncPlaylistCollections() {
   }
   m_playlistResyncInProgress = true;
   const auto resyncGuard = qScopeGuard([this]() { m_playlistResyncInProgress = false; });
-  // Strip any prior playlist-backed configs so a rename/delete in PlaylistManager
-  // doesn't leave stale entries behind. INI-backed configs (isPlaylist=false)
-  // are preserved verbatim because they're the canonical state — only the
-  // synthesized rows are owned by this routine.
-  m_collections.erase(std::remove_if(m_collections.begin(), m_collections.end(),
-                                     [](const CollectionConfig &c) { return c.isPlaylist; }),
-                      m_collections.end());
+
+  // The library wizard can append real collections after synthesized playlists.
+  // Map each real slot to its position among the survivors, even for duplicate
+  // names. A playlist, in contrast, can only be identified by its database ID.
+  QList<int> oldToNew(m_collections.size(), -1);
+  QString activePlaylistId;
+  int realCount = 0;
+  bool realRowsMoved = false;
+  for (int i = 0; i < m_collections.size(); ++i) {
+    const auto &cfg = m_collections.at(i);
+    if (!cfg.isPlaylist) {
+      if (i != realCount) {
+        realRowsMoved = true;
+      }
+      oldToNew[i] = realCount++;
+    } else if (i == m_currentCollectionIndex) {
+      activePlaylistId = cfg.playlistId;
+    }
+  }
+
+  if (realRowsMoved) {
+    // Translate parentCollectionIndex through the same map as the selection.
+    m_collections = CollectionUtils::applyCollectionRemoval(m_collections, oldToNew);
+  } else {
+    // Ordinary playlist edits only replace the tail; avoid copying every config.
+    m_collections.resize(realCount);
+  }
+  m_currentCollectionIndex = oldToNew.value(m_currentCollectionIndex, -1);
+  const auto finishResync = [this, &oldToNew]() {
+    if (auto *details = m_appManager->getDetailsPaneManager()) {
+      details->remapCollectionIndices(m_currentCollectionIndex, oldToNew);
+    }
+    rebuildHierarchyCache();
+  };
 
   PlaylistManager *playlistManager = m_appManager->getPlaylistManager();
   if (!playlistManager) {
-    rebuildHierarchyCache();
+    finishResync();
     return;
   }
 
@@ -974,9 +1002,17 @@ void MainWindow::resyncPlaylistCollections() {
       }
     }
     m_collections.append(cfg);
+    if (!activePlaylistId.isEmpty() && row.id == activePlaylistId) {
+      m_currentCollectionIndex = static_cast<int>(m_collections.size()) - 1;
+    }
   }
 
-  rebuildHierarchyCache();
+  if (!activePlaylistId.isEmpty() && m_currentCollectionIndex < 0 && !m_collections.isEmpty()) {
+    // deletePlaylistConfirm requests safeReloadCollection(0). Its timer follows
+    // the current index instead if they differ, and aborts altogether at -1.
+    m_currentCollectionIndex = 0;
+  }
+  finishResync();
 }
 
 // Per-manager accessors removed in Kartend-qjtz — the settings dialog now

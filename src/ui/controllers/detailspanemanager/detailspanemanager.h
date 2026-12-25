@@ -141,6 +141,14 @@ public:
   void saveSidebarStateForCollection(const QString &collectionName, bool visible);
   [[nodiscard]] int currentCollectionIndex() const { return m_currentCollectionIndex; }
 
+  /// Playlist resync moves slots without navigating. Keep the pane and the
+  /// displayed item's real owner in sync without reapplying or saving layout.
+  void remapCollectionIndices(int currentIndex, const QList<int> &oldToNew) {
+    m_currentCollectionIndex = currentIndex;
+    m_currentItemOwningIndex = oldToNew.value(m_currentItemOwningIndex, -1);
+    m_currentItemContext.owningIndex = oldToNew.value(m_currentItemContext.owningIndex, -1);
+  }
+
   /// external override that hides the sidebar without touching
   /// the persisted per-collection sidebarVisible flag. Cover flow uses this
   /// to take the full viewport while preserving the user's sidebar
