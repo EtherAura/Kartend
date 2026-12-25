@@ -1,8 +1,13 @@
-// DetailsPane's preview video while the pane is hidden (Kartend-dtffi).
+// When DetailsPane may start an item's preview video.
 //
-// Cover Flow and F9 hide the pane, but the selection is still pushed to it for
-// the info page. The clip must not start (with sound) behind the hidden pane;
-// the start waits until the pane is shown.
+// Hidden pane (Kartend-dtffi): Cover Flow and F9 hide the pane, but the
+// selection is still pushed to it for the info page. The clip must not start
+// (with sound) behind the hidden pane; the start waits until the pane is shown.
+//
+// Top and Bottom dock (Kartend-dfkr7): laying out the clip's tile must not start
+// the clip. As in the side docks, the start waits for the delay and for the end
+// of a scroll, and it does not happen at all under an artwork overlay or a
+// launched program.
 //
 // No case here lets a clip start: the scroll-idle predicate either is never
 // asked or answers "still scrolling", so QtMultimedia is not brought up on CI
@@ -10,10 +15,12 @@
 // that a start is pending.
 #include <QDir>
 #include <QFile>
+#include <QImage>
 #include <QLabel>
 #include <QObject>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QToolButton>
 
 #include "collectiontypes.h"
 #include "detailspane.h"
@@ -36,6 +43,16 @@ private slots:
   void nothingPendingMeansNothingOnShow_data();
   void nothingPendingMeansNothingOnShow();
   void clipTileDoesNotLeakIntoSideDock();
+  void horizontalDockWaitsForScrollIdle_data() { addHorizontalDockRows(); }
+  void horizontalDockWaitsForScrollIdle();
+  void horizontalDockResizesDoNotPutOffStart_data() { addHorizontalDockRows(); }
+  void horizontalDockResizesDoNotPutOffStart();
+  void horizontalDockResizeKeepsHeldStart_data() { addHorizontalDockRows(); }
+  void horizontalDockResizeKeepsHeldStart();
+  void horizontalDockLateCoverKeepsHeldStart_data() { addHorizontalDockRows(); }
+  void horizontalDockLateCoverKeepsHeldStart();
+  void horizontalDockItemTabRearmsStart_data() { addHorizontalDockRows(); }
+  void horizontalDockItemTabRearmsStart();
 
 private:
   // Comfortably past the start debounce.
@@ -73,6 +90,22 @@ private:
       ++attempts;
       return false;
     });
+  }
+
+  static void addHorizontalDockRows() {
+    QTest::addColumn<DetailsPanePosition>("position");
+    QTest::newRow("top") << DetailsPanePosition::Top;
+    QTest::newRow("bottom") << DetailsPanePosition::Bottom;
+  }
+
+  // The thumbnail of the item's own cover, which the pane adds once the cover
+  // has been loaded.
+  static bool coverThumbShown(const DetailsPane &pane) {
+    const auto buttons = pane.findChildren<QToolButton *>();
+    for (const QToolButton *button : buttons) {
+      if (button->accessibleName() == QLatin1String("Artwork") && button->isVisible()) return true;
+    }
+    return false;
   }
 };
 
@@ -237,6 +270,133 @@ void TestDetailsPaneVideoPreview::clipTileDoesNotLeakIntoSideDock() {
 
   pane.show();
   QVERIFY(!preview(pane)->isVisible());
+}
+
+void TestDetailsPaneVideoPreview::horizontalDockWaitsForScrollIdle() {
+  QFETCH(const DetailsPanePosition, position);
+
+  int attempts = 0;
+  DetailsPane pane;
+  countStartAttempts(pane, attempts);
+  pane.applyAppearance(docked(position));
+  pane.show();
+
+  selectItemWithVideo(pane);
+  QCOMPARE(preview(pane)->currentVideoPath(), QString());
+  // The tile is there from the start, so the thumbnails do not move later.
+  QVERIFY(preview(pane)->isVisible());
+
+  QTest::qWait(SETTLE_MS);
+  QVERIFY(attempts > 0);
+  QCOMPARE(preview(pane)->currentVideoPath(), QString());
+}
+
+void TestDetailsPaneVideoPreview::horizontalDockResizesDoNotPutOffStart() {
+  QFETCH(const DetailsPanePosition, position);
+
+  int attempts = 0;
+  DetailsPane pane;
+  countStartAttempts(pane, attempts);
+  pane.applyAppearance(docked(position));
+  pane.show();
+  selectItemWithVideo(pane);
+
+  // A drag of the window's edge: resizes that follow each other faster than the
+  // start delay, for longer than that delay.
+  constexpr int STEP_MS = 50;
+  static_assert(2 * STEP_MS < UIConstants::DetailsPane::VIDEO_PREVIEW_DEBOUNCE_MS);
+  for (int waited = 0; waited < SETTLE_MS; waited += STEP_MS) {
+    pane.resize(pane.width(), pane.height() + 1);
+    QTest::qWait(STEP_MS);
+  }
+  QVERIFY(attempts > 0);
+  QCOMPARE(preview(pane)->currentVideoPath(), QString());
+}
+
+void TestDetailsPaneVideoPreview::horizontalDockResizeKeepsHeldStart() {
+  QFETCH(const DetailsPanePosition, position);
+
+  int attempts = 0;
+  DetailsPane pane;
+  countStartAttempts(pane, attempts);
+  pane.applyAppearance(docked(position));
+  pane.show();
+  selectItemWithVideo(pane);
+  QTRY_VERIFY(attempts > 0);
+
+  // An artwork overlay opens or the item is launched, then the window changes
+  // its size.
+  pane.pausePreviewVideo();
+  const int attemptsWhenHeld = attempts;
+  const QSize tileSize = preview(pane)->size();
+  pane.resize(pane.width() + 40, pane.height() + 40);
+  QVERIFY(preview(pane)->size() != tileSize); // the resize did reach the tile
+  QVERIFY(!preview(pane)->isVisible());
+  QTest::qWait(SETTLE_MS);
+  QVERIFY(!preview(pane)->isVisible());
+  QCOMPARE(preview(pane)->currentVideoPath(), QString());
+  QCOMPARE(attempts, attemptsWhenHeld);
+  // Resuming a loaded clip only shows the tile, so what holds the tile has to
+  // stay visible.
+  QVERIFY(preview(pane)->parentWidget()->isVisible());
+
+  pane.resumePreviewVideo();
+  QTRY_VERIFY(attempts > attemptsWhenHeld);
+  QCOMPARE(preview(pane)->currentVideoPath(), QString());
+}
+
+void TestDetailsPaneVideoPreview::horizontalDockLateCoverKeepsHeldStart() {
+  QFETCH(const DetailsPanePosition, position);
+
+  // A folder of its own for each row: the pane adds the cover's thumbnail by
+  // itself only for a folder it has not looked into before.
+  const QString coverDir =
+      m_dir.filePath(QStringLiteral("covers-") + QLatin1String(QTest::currentDataTag()));
+  QVERIFY(QDir().mkpath(coverDir));
+  QImage cover(8, 8, QImage::Format_RGB32);
+  cover.fill(Qt::red);
+  QVERIFY(cover.save(QDir(coverDir).filePath(QStringLiteral("game.png")), "PNG"));
+
+  int attempts = 0;
+  DetailsPane pane;
+  countStartAttempts(pane, attempts);
+  pane.applyAppearance(docked(position));
+  pane.show();
+  pane.setMetadata(m_itemPath, QStringLiteral("A Game"), coverDir, m_videoDir);
+
+  // Launched before the cover has been loaded; no event has run since.
+  pane.pausePreviewVideo();
+  QVERIFY(!coverThumbShown(pane));
+  QTRY_VERIFY(coverThumbShown(pane));
+  QVERIFY(!preview(pane)->isVisible());
+  QTest::qWait(SETTLE_MS);
+  QVERIFY(!preview(pane)->isVisible());
+  QCOMPARE(preview(pane)->currentVideoPath(), QString());
+  QCOMPARE(attempts, 0);
+}
+
+void TestDetailsPaneVideoPreview::horizontalDockItemTabRearmsStart() {
+  QFETCH(const DetailsPanePosition, position);
+
+  int attempts = 0;
+  DetailsPane pane;
+  countStartAttempts(pane, attempts);
+  pane.applyAppearance(docked(position));
+  pane.show();
+  selectItemWithVideo(pane);
+  QTRY_VERIFY(attempts > 0);
+
+  // Long enough for the pending timer to run out on the File tab.
+  pane.setActiveTab(DetailsPaneTab::File);
+  const int attemptsOnFileTab = attempts;
+  QTest::qWait(SETTLE_MS);
+  QCOMPARE(attempts, attemptsOnFileTab);
+  QVERIFY(!preview(pane)->isVisible());
+
+  pane.setActiveTab(DetailsPaneTab::Item);
+  QTRY_VERIFY(attempts > attemptsOnFileTab);
+  QVERIFY(preview(pane)->isVisible());
+  QCOMPARE(preview(pane)->currentVideoPath(), QString());
 }
 
 QTEST_MAIN(TestDetailsPaneVideoPreview)

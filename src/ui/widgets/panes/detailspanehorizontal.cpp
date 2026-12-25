@@ -15,6 +15,7 @@
 #include <QPushButton>
 #include <QTabBar>
 #include <QtConcurrent/QtConcurrentRun>
+#include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
 
@@ -25,6 +26,7 @@
 #include "extensionutils.h"
 #include "imagedecodeutils.h"
 #include "ui_detailspane.h"
+#include "uiconstants/detailspaneconstants.h"
 #include "uiconstants/metadata.h"
 #include "videopreviewwidget.h"
 
@@ -276,24 +278,32 @@ void DetailsPane::updateHorizontalView() {
     m_hEditButton->setVisible(isItemTab && editEnabled);
   }
 
-  // Live video preview tile — Item-tab only.
+  // Live video preview tile — Item-tab only. This lays the tile out and never
+  // calls playVideo(): videoStartTimer's callback does, once the start delay is
+  // over, no scroll is running and the pane is visible (Kartend-dfkr7). While
+  // pausePreviewVideo() holds the start (artwork overlay on top, or a program
+  // was launched) the tile stays hidden; showing it would resume a loaded clip.
   const int previewSize = horizontalPreviewSize();
   if (m_videoPlayback.videoPreview) {
     m_videoPlayback.videoPreview->setFixedSize(previewSize, previewSize);
     const bool hasVideo = !m_videoPlayback.pendingVideoPath.isEmpty();
-    if (hasVideo && isItemTab) {
-      const bool wasHidden = !m_videoPlayback.videoPreview->isVisible();
+    if (hasVideo && isItemTab && !m_previewStartHeld) {
       m_videoPlayback.videoPreview->show();
-      // Kartend-dtffi: nothing starts while the pane itself is hidden. The tile
-      // is laid out all the same, so it is not "newly shown" once the pane
-      // appears and the timer armed in showEvent is the only thing to start it.
-      if (wasHidden && isVisible()) {
-        m_videoPlayback.videoPreview->playVideo(m_videoPlayback.pendingVideoPath);
+      // The timer runs out without a start on another tab, so arm it again
+      // here. Not while it is running: every resize comes through here and
+      // would push the start back. A clip that is already loaded needs no
+      // start, showing the tile resumes it. The interval is explicit because
+      // the scroll deferral leaves a shorter one on the timer.
+      QTimer *startTimer = m_videoPlayback.videoStartTimer;
+      if (startTimer && !startTimer->isActive() &&
+          m_videoPlayback.pendingVideoPath != m_videoPlayback.videoPreview->currentVideoPath()) {
+        startTimer->start(UIConstants::DetailsPane::VIDEO_PREVIEW_DEBOUNCE_MS);
       }
     } else {
       m_videoPlayback.videoPreview->hide();
     }
   }
+  // Not hidden along with a held tile: resumePreviewVideo() shows only the tile.
   if (m_hPreviewArea) {
     const bool hasVideo =
         m_videoPlayback.videoPreview && !m_videoPlayback.pendingVideoPath.isEmpty();
