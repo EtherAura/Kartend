@@ -671,9 +671,14 @@ auto coverHostAllowlist(const QString &sourceId) -> QStringList {
     // belongs to: Epic (cdn*.epicgames.com, some assets on unrealengine.com),
     // GOG (images.gog.com, images-N.gog-statics.com) and Amazon via Nile
     // (m.media-amazon.com).
-    return {QStringLiteral("epicgames.com"), QStringLiteral("unrealengine.com"),
-            QStringLiteral("gog.com"), QStringLiteral("gog-statics.com"),
-            QStringLiteral("media-amazon.com")};
+    //
+    // cdn2.steamgriddb.com is the exception to the registrable-domain rule
+    // above, on purpose a single host: it serves the covers the user picks
+    // with Heroic's SteamGridDB picker, and nothing else of that site is
+    // needed (Kartend-vqltk).
+    return {QStringLiteral("epicgames.com"),    QStringLiteral("unrealengine.com"),
+            QStringLiteral("gog.com"),          QStringLiteral("gog-statics.com"),
+            QStringLiteral("media-amazon.com"), QStringLiteral("cdn2.steamgriddb.com")};
   }
   // Every other source ships local artwork or none at all. Empty is a refusal
   // here — see the header.

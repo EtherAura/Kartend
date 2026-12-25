@@ -25,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The installation guide now explains that starting the AppImage with
   `--appimage-extract-and-run` leaves an unpacked copy of roughly 180 MB behind,
   and how to remove it or avoid it by unpacking the AppImage once.
+- Covers you picked with Heroic's SteamGridDB picker are now used when you
+  import or sync Heroic games. Before, Kartend kept the store's cover. Games
+  that already have a cover in Kartend keep it.
 
 ### Fixed
 

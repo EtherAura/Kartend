@@ -31,6 +31,7 @@ private slots:
   void refusedCustomArtKeepsStoreArtButTitleApplies();
   void customCoverHostBoundary_data();
   void customCoverHostBoundary();
+  void steamGridDbCoverIsTakenFromEitherArtField();
   void blankAndWrongTypeEditsAreIgnored();
   void malformedOverridesStoreHidesNothing();
   void unknownRunnersAreSkippedAndLogged();
@@ -395,6 +396,19 @@ void TestHeroicLibrary::customCoverHostBoundary_data() {
   // QUrl lowercases the host before the fetch matches it; so does the reader.
   accepted("mixed-case-host", "https://CDN1.EpicGames.com/a.png",
            "https://CDN1.EpicGames.com/a.png");
+  // Heroic's SteamGridDB picker (Kartend-vqltk): its one cover host, and
+  // nothing else of that site.
+  accepted("steamgriddb", "https://cdn2.steamgriddb.com/grid/a.png",
+           "https://cdn2.steamgriddb.com/grid/a.png");
+  refused("steamgriddb-http", "http://cdn2.steamgriddb.com/grid/a.png");
+  refused("steamgriddb-apex", "https://steamgriddb.com/grid/a.png");
+  refused("steamgriddb-www", "https://www.steamgriddb.com/grid/a.png");
+  refused("steamgriddb-other-cdn", "https://cdn.steamgriddb.com/grid/a.png");
+  refused("steamgriddb-lookalike-prefix", "https://evilcdn2.steamgriddb.com/grid/a.png");
+  refused("steamgriddb-as-subdomain", "https://cdn2.steamgriddb.com.attacker.invalid/grid/a.png");
+  refused("steamgriddb-longer-tld", "https://cdn2.steamgriddb.community/grid/a.png");
+  refused("steamgriddb-userinfo-decoy", "https://cdn2.steamgriddb.com@attacker.invalid/a.png");
+  refused("steamgriddb-newline-in-host", "https://attacker.invalid\n.cdn2.steamgriddb.com/a.png");
   // Refused by the fetch, so the store art stays.
   refused("plain-http", "http://cdn1.epicgames.com/a.png");
   refused("ftp", "ftp://images.gog.com/a.png");
@@ -423,6 +437,30 @@ void TestHeroicLibrary::customCoverHostBoundary() {
   const QList<HeroicLibrary::Game> games = HeroicLibrary::installedGames(configDir);
   QCOMPARE(games.size(), 1);
   QCOMPARE(games.at(0).coverUrl, expectedCover);
+}
+
+// Kartend-vqltk: a cover picked with Heroic's SteamGridDB picker is a
+// cdn2.steamgriddb.com URL in either art field.
+void TestHeroicLibrary::steamGridDbCoverIsTakenFromEitherArtField() {
+  const QString configDir = newConfigDir();
+  writeEpicStoreGame(configDir);
+  const auto coverWith = [&configDir](const QByteArray &edits) {
+    writeOverrides(configDir, QByteArrayLiteral("{\"overrides\":{\"Quail\":{") + edits +
+                                  QByteArrayLiteral("}}}"));
+    const QList<HeroicLibrary::Game> games = HeroicLibrary::installedGames(configDir);
+    return games.size() == 1 ? games.at(0).coverUrl : QStringLiteral("(not one game)");
+  };
+  const QByteArray square = R"("art_square":"https://cdn2.steamgriddb.com/grid/square.png")";
+  const QByteArray wide = R"("art_cover":"https://cdn2.steamgriddb.com/grid/wide.jpg")";
+  const QString squareUrl = QStringLiteral("https://cdn2.steamgriddb.com/grid/square.png");
+  const QString wideUrl = QStringLiteral("https://cdn2.steamgriddb.com/grid/wide.jpg");
+
+  QCOMPARE(coverWith(square), squareUrl);
+  QCOMPARE(coverWith(wide), wideUrl);
+  QCOMPARE(coverWith(wide + ',' + square), squareUrl);
+  // A portrait the fetch would refuse gives way to the usable wide pick.
+  const QByteArray httpSquare = R"("art_square":"http://cdn2.steamgriddb.com/grid/square.png")";
+  QCOMPARE(coverWith(httpSquare + ',' + wide), wideUrl);
 }
 
 void TestHeroicLibrary::blankAndWrongTypeEditsAreIgnored() {
