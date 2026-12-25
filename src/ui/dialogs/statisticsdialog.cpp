@@ -26,6 +26,7 @@
 #include <QtConcurrent>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
+#include <QVariant>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -368,8 +369,8 @@ void StatisticsDialog::populateAggregate(const UsageStatsStore::AggregateStats &
 }
 
 namespace {
-// Numeric column items use UserRole-as-Int sorting so the Tree widget sorts
-// "12" < "100" instead of lexically ("100" < "12").
+// Each column uses a single UserRole type: counts and seconds sort numerically,
+// while fixed-width UTC ISO strings sort chronologically (empty strings first).
 class NumericTreeItem : public QTreeWidgetItem {
 public:
   using QTreeWidgetItem::QTreeWidgetItem;
@@ -383,7 +384,7 @@ public:
     const QVariant a = data(col, Qt::UserRole);
     const QVariant b = other.data(col, Qt::UserRole);
     if (a.isValid() && b.isValid()) {
-      return a.toLongLong() < b.toLongLong();
+      return QVariant::compare(a, b) == QPartialOrdering::Less;
     }
     return text(col) < other.text(col);
   }
