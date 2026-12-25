@@ -95,6 +95,7 @@ struct Harness {
   ApplicationContext ctx;
   QList<CollectionConfig> collections;
   int currentIndex = 0;
+  ItemMetadataActionControllerSetup setup;
   ItemMetadataActionController controller;
 
   using DialogRunner = std::function<std::optional<EditMetadataPayload>(
@@ -114,10 +115,16 @@ struct Harness {
     ctx.managers.databaseManager = &db;
     ctx.managers.detailsPaneManager = &pane;
 
-    ItemMetadataActionControllerSetup setup;
     setup.ctx = &ctx;
     setup.collections = &collections;
     setup.currentCollectionIndex = &currentIndex;
+    setDialog(std::move(dialog));
+  }
+
+  /// For a dialog closure that uses the harness itself. MSVC rejects a lambda
+  /// that names `h` inside `h`'s own initializer (C2326), so such a test makes
+  /// the harness first.
+  void setDialog(DialogRunner dialog) {
     setup.runEditMetadataDialog = std::move(dialog);
     controller.setupReferences(setup);
   }
@@ -299,8 +306,9 @@ void TestItemMetadataActionController::editMetadataCancelledLeavesNoSaveAndNoRef
 
 void TestItemMetadataActionController::editMetadataKeepsFieldsScrapedWhileDialogOpen() {
   const QString file = QStringLiteral("/media/game.rom");
-  Harness h([&](const QString &,
-                const EditMetadataPayload &initial) -> std::optional<EditMetadataPayload> {
+  Harness h;
+  h.setDialog([&](const QString &,
+                  const EditMetadataPayload &initial) -> std::optional<EditMetadataPayload> {
     auto &row = h.storedRow(file);
     row.title = QStringLiteral("Scraped title");
     row.description = QStringLiteral("Scraped description");
@@ -342,8 +350,9 @@ void TestItemMetadataActionController::
   const QString file = QStringLiteral("/media/game.rom");
   const QString scrapedTags = QStringLiteral(R"(["co-op","arcade"])");
   const QString scrapedFields = QStringLiteral(R"({"Region":"EU"})");
-  Harness h([&](const QString &,
-                const EditMetadataPayload &initial) -> std::optional<EditMetadataPayload> {
+  Harness h;
+  h.setDialog([&](const QString &,
+                  const EditMetadataPayload &initial) -> std::optional<EditMetadataPayload> {
     // First scrape of this item: there was no row when the dialog opened.
     auto &row = h.storedRow(file);
     row.tags = scrapedTags;
@@ -365,8 +374,9 @@ void TestItemMetadataActionController::
 
 void TestItemMetadataActionController::editMetadataUserTagsWinOverTagsStoredWhileDialogOpen() {
   const QString file = QStringLiteral("/media/game.rom");
-  Harness h([&](const QString &,
-                const EditMetadataPayload &initial) -> std::optional<EditMetadataPayload> {
+  Harness h;
+  h.setDialog([&](const QString &,
+                  const EditMetadataPayload &initial) -> std::optional<EditMetadataPayload> {
     auto &row = h.storedRow(file);
     row.title = QStringLiteral("Scraped title");
     row.tags = QStringLiteral(R"(["scraped"])");
@@ -418,7 +428,8 @@ void TestItemMetadataActionController::editMetadataSavesToOriginalPathWhenCaller
 
 void TestItemMetadataActionController::editMetadataCancelledAfterRowChangedSavesNothing() {
   const QString file = QStringLiteral("/media/game.rom");
-  Harness h(
+  Harness h;
+  h.setDialog(
       [&](const QString &, const EditMetadataPayload &) -> std::optional<EditMetadataPayload> {
         h.storedRow(file).title = QStringLiteral("Scraped title");
         return std::nullopt;
@@ -442,7 +453,8 @@ void TestItemMetadataActionController::
     row.sourceUrl = QStringLiteral("https://example.com/") + text;
     row.customFields = ItemMetadataStore::serializeCustomFields({{QStringLiteral("Key"), text}});
   };
-  Harness h(
+  Harness h;
+  h.setDialog(
       [&](const QString &, const EditMetadataPayload &) -> std::optional<EditMetadataPayload> {
         fill(h.storedRow(file), QStringLiteral("new"), 9);
         return EditMetadataPayload{}; // the user emptied every field
@@ -465,8 +477,9 @@ void TestItemMetadataActionController::editMetadataBlankCustomFieldRowIsNotAnEdi
   // must not make the old custom fields replace the scraped ones.
   const QString file = QStringLiteral("/media/game.rom");
   const QString scrapedFields = QStringLiteral(R"({"Region":"EU"})");
-  Harness h([&](const QString &,
-                const EditMetadataPayload &initial) -> std::optional<EditMetadataPayload> {
+  Harness h;
+  h.setDialog([&](const QString &,
+                  const EditMetadataPayload &initial) -> std::optional<EditMetadataPayload> {
     h.storedRow(file).customFields = scrapedFields;
     EditMetadataPayload edited = initial;
     edited.customFields.append({QString(), QString()});
@@ -486,8 +499,9 @@ void TestItemMetadataActionController::editMetadataFailedReloadKeepsRowLoadedBef
   // the same as a missing one. Saving the edits on top of that would wipe the
   // item, so the row loaded before the dialog is used instead.
   const QString file = QStringLiteral("/media/game.rom");
-  Harness h([&](const QString &,
-                const EditMetadataPayload &initial) -> std::optional<EditMetadataPayload> {
+  Harness h;
+  h.setDialog([&](const QString &,
+                  const EditMetadataPayload &initial) -> std::optional<EditMetadataPayload> {
     h.db.rows.clear();
     EditMetadataPayload edited = initial;
     edited.notes = QStringLiteral("my notes");
