@@ -213,6 +213,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from an archive or a multi-disc playlist with archived discs.
 - Smart playlists with a **By collection** rule keep showing their games
   after you rename the collection.
+- Renaming or moving a collection whose media path uses `~`, `%collection%` or a
+  trailing slash now keeps its play history, metadata, artwork links and playlist
+  entries, as long as its folder exists when you save the change.
 - If the Scraper updates a game while you have **Edit metadata** open for it, saving your
   changes no longer discards the title, description, genre and other details it found.
 - In the **Artwork links** window, a file you pick or type yourself no longer looks

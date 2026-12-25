@@ -25,11 +25,14 @@
 #include "iscrollmanager.h"
 #include "isettingsdialog.h"
 #include "isettingsmanager.h"
+#include "pathutils.h"
 #include "settingsutils.h"
 #include "timerutils.h"
 #include "uiconstants/timing.h"
+#include <algorithm>
 #include <memory>
 #include <QDialog>
+#include <QDir>
 #include <QLabel>
 #include <QList>
 #include <QMessageBox>
@@ -300,6 +303,27 @@ auto detectChanges(const QList<CollectionConfig> &newCollections,
   return hasChanges;
 }
 
+// The uuid scans and launches store a collection's rows under: the media path
+// as PathUtils::validateAndExpandPath returns it, but without its existence
+// check, because the old directory of a moved collection may be gone. A path
+// that is not absolute after expansion is never scanned, so only its typed
+// form applies; it is not resolved against the working directory.
+QString storedCollectionUuid(const CollectionConfig &config) {
+  const QDir dir(PathUtils::expandPathWithoutExistenceCheck(config.mediaDirectory, config.name));
+  return CollectionUtils::computeCollectionUuid(
+      config.name, dir.isAbsolute() ? dir.absolutePath() : config.mediaDirectory);
+}
+
+// Whether any of the items (stored by absolute path) lies in the directory.
+bool hasItemsIn(const QList<IDatabaseManager::ItemPathRow> &items, const QString &directory) {
+  const QString prefix =
+      directory.endsWith(QLatin1Char('/')) ? directory : directory + QLatin1Char('/');
+  return std::any_of(items.cbegin(), items.cend(),
+                     [&prefix](const IDatabaseManager::ItemPathRow &item) {
+                       return item.path.startsWith(prefix);
+                     });
+}
+
 } // namespace
 
 void SettingsDialogController::openSettingsDialog(const SettingsDialogContext &context) {
@@ -467,6 +491,16 @@ void SettingsDialogController::openSettingsDialog(const SettingsDialogContext &c
       }
       return false;
     };
+    const auto storedUuids = [](const QList<CollectionConfig> &list) {
+      QSet<QString> uuids;
+      uuids.reserve(list.size());
+      for (const CollectionConfig &c : list) {
+        uuids.insert(storedCollectionUuid(c));
+      }
+      return uuids;
+    };
+    const QSet<QString> storedBefore = storedUuids(originalCollections);
+    const QSet<QString> storedAfter = storedUuids(newCollections);
     const int pairCount = qMin(newCollections.size(), originalCollections.size());
     for (int i = 0; i < pairCount; ++i) {
       const CollectionConfig &oldC = originalCollections[i];
@@ -488,9 +522,62 @@ void SettingsDialogController::openSettingsDialog(const SettingsDialogContext &c
         // no longer trustworthy from here on.
         break;
       }
-      databaseManager->migrateCollectionUuid(
-          CollectionUtils::computeCollectionUuid(oldC.name, oldC.mediaDirectory),
-          CollectionUtils::computeCollectionUuid(newC.name, newC.mediaDirectory));
+      // Scans and launches key rows by the EXPANDED path, so for a path with
+      // ~, %collection% or a trailing slash the real rows are not under the
+      // typed uuid. Both forms are migrated because the purge below keeps
+      // both (Kartend-wri0e).
+      const QString oldTyped =
+          CollectionUtils::computeCollectionUuid(oldC.name, oldC.mediaDirectory);
+      const QString newTyped =
+          CollectionUtils::computeCollectionUuid(newC.name, newC.mediaDirectory);
+      const QString oldStored = storedCollectionUuid(oldC);
+      const QString newStored = storedCollectionUuid(newC);
+      // The purge keeps the typed uuid always, the expanded one only while its
+      // folder exists. If the new folder is missing (a typo, an unmounted
+      // drive), the real rows of a clean old path go to the typed uuid: they
+      // survive there, and correcting the path to a clean one brings them back.
+      if (oldTyped == oldStored && newTyped != newStored &&
+          PathUtils::validateAndExpandPath(newC.mediaDirectory, newC.name).isEmpty()) {
+        databaseManager->migrateCollectionUuid(oldStored, newTyped);
+        continue;
+      }
+      // Collections often share one typed path (a %collection% template, one
+      // ~ folder), so after a removal the shifted rows still pair up here.
+      // Their stored rows belong to a collection that did not change: leave
+      // them alone. Plain paths keep their single, unconditional migration.
+      const bool plainPaths = oldTyped == oldStored && newTyped == newStored;
+      const bool ownedByOther =
+          !plainPaths && (storedAfter.contains(oldStored) || storedBefore.contains(newStored));
+      // A migration replaces the target's collections row, and the items left
+      // under that row are deleted with it. An old uuid without items must
+      // therefore not be moved onto a target that has some.
+      const auto migrate = [databaseManager, plainPaths](const QString &from, const QString &to) {
+        if (!plainPaths && databaseManager->loadAllItemPathsForCollection(from).isEmpty() &&
+            !databaseManager->loadAllItemPathsForCollection(to).isEmpty()) {
+          return;
+        }
+        databaseManager->migrateCollectionUuid(from, to);
+      };
+      // If the old typed uuid IS the stored one, its rows are the real rows
+      // and go to the new stored uuid only.
+      const bool migrateTyped = oldTyped != oldStored && oldTyped != newTyped;
+      const bool migrateStored = oldStored != newStored && !ownedByOther;
+      // Typed first: the rows migrated last win a conflict on a shared target,
+      // and those must be the real ones. The exception is a path corrected
+      // back after the missing folder above turned up and was scanned: then
+      // the typed rows are the real ones of the folder it returns to.
+      const bool typedLast = migrateTyped && migrateStored && newTyped == newStored &&
+                             hasItemsIn(databaseManager->loadAllItemPathsForCollection(oldTyped),
+                                        newC.mediaDirectory.trimmed());
+      if (migrateTyped && !typedLast) {
+        migrate(oldTyped, newTyped);
+      }
+      if (migrateStored) {
+        migrate(oldStored, newStored);
+      }
+      if (typedLast) {
+        migrate(oldTyped, newTyped);
+      }
     }
   }
 
