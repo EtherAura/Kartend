@@ -263,6 +263,40 @@ bool repackAndSwap(const QString &src, const QString &dst,
   return true;
 }
 
+/// Whether a copy to `copyTo` would block the rename of the same file to
+/// `renameTo`: it writes that very path, or it needs a folder of that name (a
+/// ROM without extension, sorted into a subfolder named like it). Separators and
+/// "."/".." components do not matter: the sorted folder is typed by the user.
+/// Pure string work — no filesystem access (keeps computeFixPlan pure).
+bool copyBlocksRename(const QString &copyTo, const QString &renameTo) {
+  const QString copy = QDir::cleanPath(QDir::fromNativeSeparators(copyTo));
+  const QString rename = QDir::cleanPath(QDir::fromNativeSeparators(renameTo));
+  return copy == rename || copy.startsWith(rename + QLatin1Char('/'));
+}
+
+/// `path` with the links in its existing part resolved; what does not exist yet
+/// is kept as written.
+QString resolvedPath(const QString &path) {
+  QString existing = QFileInfo(path).absoluteFilePath();
+  QString rest;
+  for (;;) {
+    const QString canonical = QFileInfo(existing).canonicalFilePath();
+    const int slash = existing.lastIndexOf(QLatin1Char('/'));
+    if (!canonical.isEmpty() || slash <= 0) {
+      return QDir::cleanPath((canonical.isEmpty() ? existing : canonical) + rest);
+    }
+    rest.prepend(existing.mid(slash));
+    existing.truncate(slash);
+  }
+}
+
+/// copyBlocksRename() for two planned actions on the same file, links resolved.
+bool copyBlocksRenameOnDisk(const FixAction &copy, const FixAction &rename) {
+  return copy.kind == FixActionKind::Relocate && rename.kind == FixActionKind::Rename &&
+         copy.fromPath == rename.fromPath &&
+         copyBlocksRename(resolvedPath(copy.toPath), resolvedPath(rename.toPath));
+}
+
 } // namespace
 
 QString fixActionKindToken(FixActionKind k) {
@@ -298,7 +332,9 @@ FixPlan computeFixPlan(const QList<AuditRow> &rows, const FixSettings &settings)
         continue;
       }
     }
-    // Rename in place: content is correct, only the name is wrong.
+    // Rename in place: content is correct, only the name is wrong. Planned after
+    // the relocate below, which still needs the old path.
+    QString renameTo; // empty: this row gets no rename
     if (settings.rename && r.status == Status::WrongName && !r.filePath.isEmpty() &&
         !r.expectedName.isEmpty()) {
       // path() (not absolutePath()): keep the file's own directory string
@@ -307,7 +343,7 @@ FixPlan computeFixPlan(const QList<AuditRow> &rows, const FixSettings &settings)
       const QString dir = QFileInfo(r.filePath).path();
       const QString to = dir + QLatin1Char('/') + r.expectedName;
       if (to != r.filePath) {
-        plan.actions.append(FixAction{FixActionKind::Rename, r.filePath, to, r.status, {}});
+        renameTo = to;
       }
     }
     // Relocate present entries into the managed-output root (a clean sorted
@@ -325,7 +361,14 @@ FixPlan computeFixPlan(const QList<AuditRow> &rows, const FixSettings &settings)
         }
       }
       const QString to = destDir + QLatin1Char('/') + r.expectedName;
-      plan.actions.append(FixAction{FixActionKind::Relocate, r.filePath, to, r.status, {}});
+      // Sorting into the file's own folder: the rename alone puts the file
+      // there, and a copy made first would block it.
+      if (renameTo.isEmpty() || !copyBlocksRename(to, renameTo)) {
+        plan.actions.append(FixAction{FixActionKind::Relocate, r.filePath, to, r.status, {}});
+      }
+    }
+    if (!renameTo.isEmpty()) {
+      plan.actions.append(FixAction{FixActionKind::Rename, r.filePath, renameTo, r.status, {}});
     }
     // Quarantine unknown and wrong-content files (move out, never delete): an
     // Unknown file matches no DAT entry, and a WrongHash file claims (by name) to
@@ -349,7 +392,8 @@ FixPlan computeFixPlan(const QList<AuditRow> &rows, const FixSettings &settings)
 
 ApplyResult applyFixPlan(const FixPlan &plan, bool dryRun) {
   ApplyResult res;
-  for (const FixAction &a : plan.actions) {
+  for (qsizetype i = 0; i < plan.actions.size(); ++i) {
+    const FixAction &a = plan.actions.at(i);
     if (dryRun) {
       ++res.applied;
       continue;
@@ -368,6 +412,15 @@ ApplyResult applyFixPlan(const FixPlan &plan, bool dryRun) {
         QFileInfo(a.toPath).canonicalFilePath() != QFileInfo(a.fromPath).canonicalFilePath()) {
       ++res.skipped;
       res.errors.append(QStringLiteral("destination exists, skipped: %1").arg(a.toPath));
+      continue;
+    }
+    // The sorted folder can be the file's own folder reached through a link,
+    // which the plan cannot see. Leave that file to the rename that follows: a
+    // copy made here would only block it.
+    if (i + 1 < plan.actions.size() && copyBlocksRenameOnDisk(a, plan.actions.at(i + 1))) {
+      ++res.skipped;
+      res.errors.append(
+          QStringLiteral("sorted folder is the file's own, only renamed: %1").arg(a.fromPath));
       continue;
     }
     const QString parent = QFileInfo(a.toPath).absolutePath();
