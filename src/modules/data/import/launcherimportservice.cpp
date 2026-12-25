@@ -944,9 +944,24 @@ auto syncEntries(const QList<GameEntry> &entries, const QString &sourceId, const
     result.errors.append(QStringLiteral("Cannot create artwork directory %1").arg(artworkDir));
   }
 
+  // KartLink::read trims a stub's target and rejects a blank one. Match, compare
+  // and write that same form, or a padded target would be rewritten by every
+  // sync and a blank one would leave a stub nothing recognises (Kartend-c4oel).
+  QList<GameEntry> sorted;
+  sorted.reserve(entries.size());
+  for (GameEntry entry : entries) {
+    entry.target = entry.target.trimmed();
+    entry.previousTarget = entry.previousTarget.trimmed();
+    if (entry.target.isEmpty()) {
+      result.errors.append(
+          QStringLiteral("Cannot import '%1': its launch target is empty").arg(entry.title));
+      continue;
+    }
+    sorted.append(std::move(entry));
+  }
+
   // Keep existing paths before assigning new names in stable (title, target)
   // order. Metadata and artwork are looked up using those paths.
-  QList<GameEntry> sorted = entries;
   std::sort(sorted.begin(), sorted.end(), [](const GameEntry &a, const GameEntry &b) {
     if (const int byTitle = a.title.compare(b.title); byTitle != 0) {
       return byTitle < 0;
