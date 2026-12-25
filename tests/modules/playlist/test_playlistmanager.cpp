@@ -70,6 +70,7 @@ private slots:
   void export_itemReadFailurePreservesDestination();
   void importFromM3U_skipsUnresolvableEntries();
   void importFromM3U_resolvesMultiCollectionPathDeterministically();
+  void importFromM3U_bomCrlfAndDuplicatesPreserveOrderAndCounts();
   void importFromM3U_lookupFailureLeavesPlaylistsUnchanged_data();
   void importFromM3U_lookupFailureLeavesPlaylistsUnchanged();
   void importFromM3U_skipsLookupWhenNoPathIsEligible();
@@ -978,6 +979,91 @@ void TestPlaylistManager::importFromM3U_resolvesMultiCollectionPathDeterministic
   const auto items = m_pm->loadItems(created.value());
   QCOMPARE(items.size(), 1);
   QCOMPARE(items[0].sourceCollectionUuid, QString("uuid-alpha")); // lowest uuid wins, deterministic
+}
+
+void TestPlaylistManager::importFromM3U_bomCrlfAndDuplicatesPreserveOrderAndCounts() {
+  const QByteArray firstPathUtf8 = "/games/zo\xC3\xAB.rom";
+  const QString firstPath = QString::fromUtf8(firstPathUtf8);
+  const QString sharedPath = "/games/shared.rom";
+  const auto db = openSharedConnection();
+  seedItemsTable(db);
+  // Neither insertion order nor sorting by path or UUID matches the file order.
+  insertItem(db, "uuid-zeta", sharedPath);
+  insertItem(db, "uuid-alpha", sharedPath);
+  insertItem(db, "uuid-solo", firstPath);
+
+  QTemporaryDir tmp;
+  QVERIFY(tmp.isValid());
+  QFile file(tmp.filePath("mixed.m3u"));
+  // Put the BOM on the first path, not a header, and leave the last path unterminated.
+  const QByteArray contents =
+      QByteArrayLiteral("\xEF\xBB\xBF") + firstPathUtf8 + "\r\n# duplicate\r\n\r\n" +
+      firstPathUtf8 + "\r\nrelative/missing.rom\r\n#EXTINF:-1,Shared\r\n" + sharedPath.toUtf8();
+  QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+  QCOMPARE(file.write(contents), contents.size());
+  QVERIFY(file.flush());
+  file.close();
+
+  const QString name = "Imported";
+  int skipped = -1;
+  int ambiguous = -1;
+  const auto first = m_pm->importFromM3U(file.fileName(), name, &skipped, &ambiguous);
+  QVERIFY(first.isOk());
+  QCOMPARE(skipped, 1); // Only the unresolved relative path, not the duplicate.
+  QCOMPARE(ambiguous, 1);
+
+  const auto initialRows = m_pm->loadAll();
+  QCOMPARE(initialRows.size(), 1);
+  const auto &before = initialRows.first();
+  QCOMPARE(before.id, first.value());
+  QCOMPARE(before.name, name);
+  const auto items = m_pm->loadItems(first.value());
+  QCOMPARE(items.size(), 2);
+  QCOMPARE(items[0].sourcePath, firstPath);
+  QCOMPARE(items[0].sourceCollectionUuid, QString("uuid-solo"));
+  QCOMPARE(items[0].position, 0);
+  QCOMPARE(items[1].sourcePath, sharedPath);
+  QCOMPARE(items[1].sourceCollectionUuid, QString("uuid-alpha"));
+  QCOMPARE(items[1].position, 1);
+
+  int skippedAgain = -1;
+  int ambiguousAgain = -1;
+  const auto second = m_pm->importFromM3U(file.fileName(), name, &skippedAgain, &ambiguousAgain);
+  QVERIFY(second.isOk());
+  QVERIFY(second.value() != first.value());
+  QCOMPARE(skippedAgain, skipped);
+  QCOMPARE(ambiguousAgain, ambiguous);
+
+  const auto rows = m_pm->loadAll();
+  QCOMPARE(rows.size(), 2);
+  // loadAll() does not guarantee row order.
+  const int originalIndex = rows[0].id == first.value() ? 0 : 1;
+  const auto &original = rows[originalIndex];
+  const auto &copy = rows[1 - originalIndex];
+  QCOMPARE(copy.id, second.value());
+  QCOMPARE(copy.name, name);
+  QCOMPARE(original.id, before.id);
+  QCOMPARE(original.name, before.name);
+  QCOMPARE(original.icon, before.icon);
+  QCOMPARE(original.parentCollectionUuid, before.parentCollectionUuid);
+  QCOMPARE(original.reservedKind, before.reservedKind);
+  QCOMPARE(original.createdAt, before.createdAt);
+  QCOMPARE(original.updatedAt, before.updatedAt);
+  QCOMPARE(original.isSmart, before.isSmart);
+  QCOMPARE(original.smartFilterJson, before.smartFilterJson);
+
+  for (const auto &id : {first.value(), second.value()}) {
+    const auto reloaded = m_pm->loadItems(id);
+    QCOMPARE(reloaded.size(), items.size());
+    for (qsizetype i = 0; i < items.size(); ++i) {
+      QCOMPARE(reloaded[i].sourcePath, items[i].sourcePath);
+      QCOMPARE(reloaded[i].sourceCollectionUuid, items[i].sourceCollectionUuid);
+      QCOMPARE(reloaded[i].position, items[i].position);
+      if (id == first.value()) {
+        QCOMPARE(reloaded[i].addedAt, items[i].addedAt);
+      }
+    }
+  }
 }
 
 void TestPlaylistManager::importFromM3U_lookupFailureLeavesPlaylistsUnchanged_data() {
