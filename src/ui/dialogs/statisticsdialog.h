@@ -115,6 +115,7 @@ private:
   GeneralSettings *m_generalSettings = nullptr;
   ISettingsManager *m_settingsManager = nullptr;
 
+  QLabel *m_readError = nullptr;
   QLabel *m_totalItemsValue = nullptr;
   QLabel *m_totalLaunchesValue = nullptr;
   QLabel *m_totalTimeValue = nullptr;

@@ -1181,7 +1181,7 @@ Skipped %3 items that already had artwork.</translation>
         <translation>Assigning item %1 of %2</translation>
     </message>
     <message>
-        <location line="+68"/>
+        <location line="+78"/>
         <location line="+10"/>
         <source>(failed to load preview)</source>
         <translation>(failed to load preview)</translation>
@@ -1680,12 +1680,12 @@ Skipped %3 items that already had artwork.</translation>
 <context>
     <name>CollectionTreeController</name>
     <message>
-        <location filename="../src/ui/controllers/collectiontreecontroller/collectiontreecontroller.cpp" line="+1628"/>
+        <location filename="../src/ui/controllers/collectiontreecontroller/collectiontreecontroller.cpp" line="+1630"/>
         <source>Playlists</source>
         <translation>Playlists</translation>
     </message>
     <message>
-        <location line="+779"/>
+        <location line="+799"/>
         <source>Set Custom Icon…</source>
         <translation>Set Custom Icon…</translation>
     </message>
@@ -4221,7 +4221,7 @@ Please remove shell metacharacters, backslashes, or other special characters.</t
 <context>
     <name>DetailPageOverlay</name>
     <message>
-        <location filename="../src/ui/widgets/overlays/detailpageoverlay.cpp" line="+92"/>
+        <location filename="../src/ui/widgets/overlays/detailpageoverlay.cpp" line="+91"/>
         <source>✕</source>
         <translation>✕</translation>
     </message>
@@ -4355,7 +4355,7 @@ Please remove shell metacharacters, backslashes, or other special characters.</t
         <translation>color: palette(mid);</translation>
     </message>
     <message>
-        <location filename="../src/ui/widgets/panes/detailspanesummary.cpp" line="+100"/>
+        <location filename="../src/ui/widgets/panes/detailspanesummary.cpp" line="+104"/>
         <location line="+88"/>
         <source>Artwork</source>
         <translation>Artwork</translation>
@@ -4685,7 +4685,7 @@ Please remove shell metacharacters, backslashes, or other special characters.</t
         <translation>Video</translation>
     </message>
     <message>
-        <location filename="../src/ui/controllers/detailspanemanager/detailspanemanager.cpp" line="+417"/>
+        <location filename="../src/ui/controllers/detailspanemanager/detailspanemanager.cpp" line="+415"/>
         <source>CPU</source>
         <translation>CPU</translation>
     </message>
@@ -5631,7 +5631,7 @@ Click Next to continue, or Cancel to skip — you can re-run this wizard any tim
         <translation>Hide</translation>
     </message>
     <message>
-        <location line="+43"/>
+        <location line="+30"/>
         <source>Look up online</source>
         <translation>Look up online</translation>
     </message>
@@ -6063,7 +6063,7 @@ Click Next to continue, or Cancel to skip — you can re-run this wizard any tim
 <context>
     <name>KartPreflight</name>
     <message>
-        <location filename="../src/modules/data/kart/kartpreflight.cpp" line="+35"/>
+        <location filename="../src/modules/data/kart/kartpreflight.cpp" line="+29"/>
         <source>OK</source>
         <translation>OK</translation>
     </message>
@@ -6273,7 +6273,7 @@ Click Next to continue, or Cancel to skip — you can re-run this wizard any tim
 <context>
     <name>LaunchManager</name>
     <message>
-        <location filename="../src/modules/input/launch/launchmanager.cpp" line="+276"/>
+        <location filename="../src/modules/input/launch/launchmanager.cpp" line="+282"/>
         <source>Invalid collection specified.</source>
         <translation>Invalid collection specified.</translation>
     </message>
@@ -6313,7 +6313,7 @@ Click Next to continue, or Cancel to skip — you can re-run this wizard any tim
 %1</translation>
     </message>
     <message>
-        <location line="+95"/>
+        <location line="+96"/>
         <source>Failed to start tracked launcher:
 %1</source>
         <translation>Failed to start tracked launcher:
@@ -7405,12 +7405,12 @@ Click Next to continue, or Cancel to skip — you can re-run this wizard any tim
         <translation>Return to the root collection view showing every top-level collection</translation>
     </message>
     <message>
-        <location line="+25"/>
+        <location line="+31"/>
         <source>Collection</source>
         <translation>Collection</translation>
     </message>
     <message>
-        <location line="+64"/>
+        <location line="+70"/>
         <source>Current item position within the collection</source>
         <translation>Current item position within the collection</translation>
     </message>
@@ -7522,7 +7522,7 @@ Click Next to continue, or Cancel to skip — you can re-run this wizard any tim
         <translation>&amp;Layout</translation>
     </message>
     <message>
-        <location line="+17"/>
+        <location line="+18"/>
         <source>&amp;Sort</source>
         <translation>&amp;Sort</translation>
     </message>
@@ -7748,7 +7748,7 @@ Click Next to continue, or Cancel to skip — you can re-run this wizard any tim
         <translation>Ctrl+4</translation>
     </message>
     <message>
-        <location filename="../src/core/mainwindow.cpp" line="+573"/>
+        <location filename="../src/core/mainwindow.cpp" line="+576"/>
         <source>Import Kart</source>
         <translation>Import Kart</translation>
     </message>
@@ -7886,7 +7886,7 @@ Will change:
         <translation>The collection that owns this item is no longer in your library.</translation>
     </message>
     <message>
-        <location line="+107"/>
+        <location line="+133"/>
         <source>Create a collection for the catalogue &quot;%1&quot;. It will be attached to the new collection; point it at the folder holding the matching files.</source>
         <translation>Create a collection for the catalogue &quot;%1&quot;. It will be attached to the new collection; point it at the folder holding the matching files.</translation>
     </message>
@@ -7936,7 +7936,7 @@ Will change:
         <translation>Pause/Resume Preview Video</translation>
     </message>
     <message>
-        <location filename="../src/core/mainwindow_managerwiring.cpp" line="+195"/>
+        <location filename="../src/core/mainwindow_managerwiring.cpp" line="+199"/>
         <source>Extracting Archive</source>
         <translation>Extracting Archive</translation>
     </message>
@@ -7976,7 +7976,7 @@ Will change:
         <translation>The imported collection &apos;%1&apos; references launcher paths that do not resolve on this host. The collection was imported successfully; fix the paths in Settings → Launchers before launching items.</translation>
     </message>
     <message>
-        <location filename="../src/core/mainwindow_setup.cpp" line="+122"/>
+        <location filename="../src/core/mainwindow_setup.cpp" line="+123"/>
         <source>Collection configuration problem</source>
         <translation>Collection configuration problem</translation>
     </message>
@@ -8143,7 +8143,7 @@ The app will still load, but please fix these — collections that share an iden
         <translation>Fullscreen</translation>
     </message>
     <message>
-        <location line="+102"/>
+        <location line="+106"/>
         <source>Keyboard Shortcuts</source>
         <translation>Keyboard Shortcuts</translation>
     </message>
@@ -8153,7 +8153,7 @@ The app will still load, but please fix these — collections that share an iden
         <translation>Usage Statistics…</translation>
     </message>
     <message>
-        <location line="+35"/>
+        <location line="+33"/>
         <source>Setup Wizard…</source>
         <translation>Setup Wizard…</translation>
     </message>
@@ -8275,12 +8275,12 @@ The app will still load, but please fix these — collections that share an iden
         <translation>(no launched items)</translation>
     </message>
     <message>
-        <location line="+90"/>
+        <location line="+88"/>
         <source>Details Pane Orientation</source>
         <translation>Details Pane Orientation</translation>
     </message>
     <message>
-        <location filename="../src/core/menucontroller.cpp" line="-454"/>
+        <location filename="../src/core/menucontroller.cpp" line="-466"/>
         <location filename="../src/core/menucontroller_dynamicmenus.cpp" line="+41"/>
         <source>Right</source>
         <translation>Right</translation>
@@ -8834,7 +8834,7 @@ The app will still load, but please fix these — collections that share an iden
         <translation>ScreenScraper is busy right now (%1) — expect slower downloads.</translation>
     </message>
     <message>
-        <location filename="../src/modules/data/scraper/providers/screenscraperprovider.cpp" line="+601"/>
+        <location filename="../src/modules/data/scraper/providers/screenscraperprovider.cpp" line="+605"/>
         <source>Extracting archive for hash ID…</source>
         <translation>Extracting archive for hash ID…</translation>
     </message>
@@ -9339,12 +9339,12 @@ The app will still load, but please fix these — collections that share an iden
         <translation>Select none</translation>
     </message>
     <message>
-        <location filename="../src/ui/dialogs/scraper/result/scraperesultdialog.cpp" line="+85"/>
+        <location filename="../src/ui/dialogs/scraper/result/scraperesultdialog.cpp" line="+86"/>
         <source>Scraper</source>
         <translation>Scraper</translation>
     </message>
     <message>
-        <location line="+232"/>
+        <location line="+231"/>
         <source>Skip this item</source>
         <translation>Skip this item</translation>
     </message>
@@ -9387,7 +9387,7 @@ The app will still load, but please fix these — collections that share an iden
 <context>
     <name>ScrapeResultDialogUnified</name>
     <message>
-        <location filename="../src/ui/dialogs/scraper/result/scraperesultdialogunified.cpp" line="+181"/>
+        <location filename="../src/ui/dialogs/scraper/result/scraperesultdialogunified.cpp" line="+180"/>
         <source>Collection info only — skip items</source>
         <translation>Collection info only — skip items</translation>
     </message>
@@ -9397,7 +9397,7 @@ The app will still load, but please fix these — collections that share an iden
         <translation>Scrape description, manufacturer, dates and logo art for every checked collection without scraping any items. Turning this on pre-checks your shell collections (parents whose items live in subcollections); adjust the checks freely.</translation>
     </message>
     <message>
-        <location line="+43"/>
+        <location line="+49"/>
         <source>Collections</source>
         <translation>Collections</translation>
     </message>
@@ -9417,7 +9417,7 @@ The app will still load, but please fix these — collections that share an iden
         <translation>Select none</translation>
     </message>
     <message>
-        <location line="+53"/>
+        <location line="+51"/>
         <source>Mode:</source>
         <translation>Mode:</translation>
     </message>
@@ -9437,7 +9437,7 @@ The app will still load, but please fix these — collections that share an iden
         <translation>Scrape options</translation>
     </message>
     <message>
-        <location line="+10"/>
+        <location line="+9"/>
         <source>Overwrite — replace existing assets</source>
         <translation>Overwrite — replace existing assets</translation>
     </message>
@@ -9661,12 +9661,12 @@ The app will still load, but please fix these — collections that share an iden
         <translation>Tags:</translation>
     </message>
     <message>
-        <location line="+87"/>
+        <location line="+86"/>
         <source>Recent media</source>
         <translation>Recent media</translation>
     </message>
     <message>
-        <location line="+195"/>
+        <location line="+194"/>
         <source>Collection: %1 — scraping: %2</source>
         <translation>Collection: %1 — scraping: %2</translation>
     </message>
@@ -9741,7 +9741,7 @@ The app will still load, but please fix these — collections that share an iden
         <translation>Re-scrape failed items</translation>
     </message>
     <message>
-        <location line="+111"/>
+        <location line="+108"/>
         <location line="+17"/>
         <location line="+8"/>
         <source>Scrape collection info</source>
@@ -9867,7 +9867,7 @@ Media written: %5</source>
 %1</translation>
     </message>
     <message>
-        <location filename="../src/core/scrapercontroller.cpp" line="+305"/>
+        <location filename="../src/core/scrapercontroller.cpp" line="+304"/>
         <source>Resume scrape?</source>
         <translation>Resume scrape?</translation>
     </message>
@@ -10507,7 +10507,7 @@ The file is size-capped; the previous run rolls over to scrape.log.old. Leave of
 <context>
     <name>SearchManager</name>
     <message>
-        <location filename="../src/modules/input/search/searchmanager.cpp" line="+125"/>
+        <location filename="../src/modules/input/search/searchmanager.cpp" line="+132"/>
         <source>Search: Current collection (click to cycle modes)</source>
         <translation>Search: Current collection (click to cycle modes)</translation>
     </message>
@@ -10837,7 +10837,7 @@ The file is size-capped; the previous run rolls over to scrape.log.old. Leave of
         <translation>Controls</translation>
     </message>
     <message>
-        <location filename="../src/ui/dialogs/settings/core/settingsdialog.cpp" line="+370"/>
+        <location filename="../src/ui/dialogs/settings/core/settingsdialog.cpp" line="+376"/>
         <source>deselecting</source>
         <translation>deselecting</translation>
     </message>
@@ -11511,7 +11511,7 @@ Please remove shell metacharacters, backslashes, or other special characters.</t
     <name>SidebarPanel</name>
     <message>
         <location filename="../src/ui/dialogs/settings/appearance/sidebarpanel.ui" line="+13"/>
-        <location filename="../src/ui/dialogs/settings/appearance/sidebarpanel.cpp" line="+117"/>
+        <location filename="../src/ui/dialogs/settings/appearance/sidebarpanel.cpp" line="+122"/>
         <source>Editing: (no collection selected)</source>
         <translation>Editing: (no collection selected)</translation>
     </message>
@@ -11659,7 +11659,7 @@ Please remove shell metacharacters, backslashes, or other special characters.</t
     <message>
         <location line="+0"/>
         <location line="+34"/>
-        <location filename="../src/ui/dialogs/settings/appearance/sidebarpanel.cpp" line="+58"/>
+        <location filename="../src/ui/dialogs/settings/appearance/sidebarpanel.cpp" line="+62"/>
         <source>Default</source>
         <translation>Default</translation>
     </message>
@@ -11853,7 +11853,7 @@ Please remove shell metacharacters, backslashes, or other special characters.</t
         <translation>Section bubble opacity (0–255).</translation>
     </message>
     <message>
-        <location filename="../src/ui/dialogs/settings/appearance/sidebarpanel.cpp" line="-126"/>
+        <location filename="../src/ui/dialogs/settings/appearance/sidebarpanel.cpp" line="-130"/>
         <source>Select Details Pane Text Color</source>
         <translation>Select Details Pane Text Color</translation>
     </message>
@@ -11883,7 +11883,7 @@ Please remove shell metacharacters, backslashes, or other special characters.</t
         <translation>Editing: %1</translation>
     </message>
     <message>
-        <location line="+74"/>
+        <location line="+78"/>
         <source>None</source>
         <translation>None</translation>
     </message>
@@ -12317,12 +12317,12 @@ Please remove shell metacharacters, backslashes, or other special characters.</t
         <translation>Accent colour (default)</translation>
     </message>
     <message>
-        <location filename="../src/ui/dialogs/settings/appearance/sidebarslayoutpanel.cpp" line="+130"/>
+        <location filename="../src/ui/dialogs/settings/appearance/sidebarslayoutpanel.cpp" line="+137"/>
         <source>No system matched “%1” — pick one from the list.</source>
         <translation>No system matched “%1” — pick one from the list.</translation>
     </message>
     <message>
-        <location line="+96"/>
+        <location line="+92"/>
         <source>Automatic (match the style)</source>
         <translation>Automatic (match the style)</translation>
     </message>
@@ -12335,7 +12335,7 @@ Please remove shell metacharacters, backslashes, or other special characters.</t
         </translation>
     </message>
     <message>
-        <location line="+25"/>
+        <location line="+45"/>
         <source>None (no icon)</source>
         <translation>None (no icon)</translation>
     </message>
@@ -12345,12 +12345,12 @@ Please remove shell metacharacters, backslashes, or other special characters.</t
         <translation>This collection&apos;s own artwork</translation>
     </message>
     <message>
-        <location line="+32"/>
+        <location line="+28"/>
         <source>RetroArch was not found. Point Kartend at your install under Settings → Launchers to use its icons.</source>
         <translation>RetroArch was not found. Point Kartend at your install under Settings → Launchers to use its icons.</translation>
     </message>
     <message>
-        <location line="+28"/>
+        <location line="+25"/>
         <source>This icon set has no icon for “%1” — pick another set, or another system.</source>
         <translation>This icon set has no icon for “%1” — pick another set, or another system.</translation>
     </message>
@@ -12668,12 +12668,17 @@ Please remove shell metacharacters, backslashes, or other special characters.</t
 <context>
     <name>StatisticsDialog</name>
     <message>
-        <location filename="../src/ui/dialogs/statisticsdialog.cpp" line="+52"/>
+        <location filename="../src/ui/dialogs/statisticsdialog.cpp" line="+56"/>
         <source>Usage Statistics</source>
         <translation>Usage Statistics</translation>
     </message>
     <message>
-        <location line="+48"/>
+        <location line="+14"/>
+        <source>Could not read statistics. Any figures shown have not been updated.</source>
+        <translation>Could not read statistics. Any figures shown have not been updated.</translation>
+    </message>
+    <message>
+        <location line="+40"/>
         <source>Total items:</source>
         <translation>Total items:</translation>
     </message>
@@ -12703,24 +12708,24 @@ Please remove shell metacharacters, backslashes, or other special characters.</t
         <translation>Time played is only tracked when Runtime Detection is enabled in Settings → General. Without it, launched items still count toward play count and last played, but session duration is unknown.</translation>
     </message>
     <message>
-        <location line="+53"/>
+        <location line="+64"/>
         <location line="+2"/>
         <location line="+1"/>
-        <location line="+86"/>
+        <location line="+64"/>
         <source>Item</source>
         <translation>Item</translation>
     </message>
     <message>
-        <location line="-89"/>
+        <location line="-67"/>
         <location line="+2"/>
         <location line="+1"/>
         <location line="+1"/>
-        <location line="+85"/>
+        <location line="+63"/>
         <source>Collection</source>
         <translation>Collection</translation>
     </message>
     <message>
-        <location line="-89"/>
+        <location line="-67"/>
         <location line="+2"/>
         <source>Plays</source>
         <translation>Plays</translation>
@@ -12749,7 +12754,7 @@ Please remove shell metacharacters, backslashes, or other special characters.</t
         <translation>Launches</translation>
     </message>
     <message>
-        <location line="+24"/>
+        <location line="+2"/>
         <source>Most played</source>
         <translation>Most played</translation>
     </message>
@@ -12799,7 +12804,7 @@ Please remove shell metacharacters, backslashes, or other special characters.</t
         <translation>Path</translation>
     </message>
     <message>
-        <location line="+21"/>
+        <location line="+10"/>
         <source>Clear history…</source>
         <translation>Clear history…</translation>
     </message>
@@ -12814,7 +12819,7 @@ Please remove shell metacharacters, backslashes, or other special characters.</t
         <translation>History</translation>
     </message>
     <message>
-        <location line="-155"/>
+        <location line="-122"/>
         <source>Reset usage stats…</source>
         <translation>Reset usage stats…</translation>
     </message>
@@ -12834,12 +12839,12 @@ Please remove shell metacharacters, backslashes, or other special characters.</t
         <translation>Close</translation>
     </message>
     <message>
-        <location line="+227"/>
+        <location line="+198"/>
         <source>0s</source>
         <translation>0s</translation>
     </message>
     <message>
-        <location line="+82"/>
+        <location line="+86"/>
         <source>Every item in your library has been launched at least once.</source>
         <translation>Every item in your library has been launched at least once.</translation>
     </message>
@@ -12854,7 +12859,7 @@ Please remove shell metacharacters, backslashes, or other special characters.</t
         <translation>%1 items have never been launched.</translation>
     </message>
     <message>
-        <location line="+155"/>
+        <location line="+153"/>
         <source>(unknown)</source>
         <translation>(unknown)</translation>
     </message>

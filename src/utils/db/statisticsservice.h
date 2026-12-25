@@ -8,16 +8,14 @@
 #include "historystore.h"
 #include "usagestatsstore.h"
 
-// Aggregates the whole library's usage statistics into a single value bundle by
-// opening a private read-only SQLite connection and running every UsageStatsStore
-// / HistoryStore query. Pure over its inputs (a db file path + a recency cutoff)
-// and touches no GUI or shared state, so the StatisticsDialog can run it off the
-// UI thread and so the aggregation can be exercised in isolation.
+// Aggregates library-wide usage statistics without using the GUI or sharing
+// the main SQLite connection, so StatisticsDialog can run it off the UI thread.
 
 namespace StatisticsService {
 
-/// Bundle of every DB-derived figure the Statistics dialog renders. `ok` is
-/// false when the worker couldn't open the database.
+/// Figures for the Statistics dialog. `ok` is true only if the database opened
+/// and every required usage and history query succeeded. An empty library is
+/// a successful result with zero counts.
 struct StatsSnapshot {
   UsageStatsStore::AggregateStats agg;
   qint64 played7Days = 0;
@@ -31,13 +29,11 @@ struct StatsSnapshot {
   bool ok = false;
 };
 
-/// Opens a private read-only connection to @p dbPath and runs every stats query,
-/// returning the bundle. @p cutoffIso is the ISO-8601 UTC timestamp marking the
-/// start of the "played recently" window (computed by the caller so this stays a
-/// pure value function). WAL mode lets the read see a consistent snapshot
-/// concurrently with the main connection's writes. Touches no shared state, so
-/// it is safe to run off the main thread. Returns a default-constructed snapshot
-/// (ok == false) when @p dbPath is empty or the database cannot be opened.
+/// Opens and removes a private read-only SQLite connection on the calling thread.
+/// WAL mode lets each query read committed data while the main connection writes.
+/// @p cutoffIso is the ISO-8601 UTC start of the "played recently" window.
+/// Returns a default snapshot (`ok == false`) if @p dbPath is empty or missing,
+/// the open fails, or any store query fails. Never creates a missing database.
 [[nodiscard]] StatsSnapshot gather(const QString &dbPath, const QString &cutoffIso);
 
 } // namespace StatisticsService
