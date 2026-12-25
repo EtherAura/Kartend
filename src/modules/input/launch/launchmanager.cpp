@@ -212,7 +212,13 @@ auto LaunchManager::validateLauncherPath(const QString &path) -> Result<QString>
         .withDetails(resolvedPath);
   }
 
-  // Verify the file is executable
+  // On POSIX, isExecutable() also succeeds for searchable directories.
+  if (!info.isFile()) {
+    return ErrorContext::error(ErrorCode::InvalidFilePath, "Launcher path is not a regular file",
+                               "LaunchManager::validateLauncherPath")
+        .withDetails(resolvedPath);
+  }
+
   if (!info.isExecutable()) {
     return ErrorContext::error(ErrorCode::InvalidFilePath, "Launcher file is not executable",
                                "LaunchManager::validateLauncherPath")
@@ -543,7 +549,7 @@ void LaunchManager::finishLaunch(const LauncherConfig &launcher, const QString &
   // non-canonical paths; a meaningful exploit requires a local attacker who
   // can already mutate the user's config directory.
   QFileInfo launcherCheck(launcherPath);
-  if (!launcherCheck.exists() || !launcherCheck.isExecutable()) {
+  if (!launcherCheck.exists() || !launcherCheck.isFile() || !launcherCheck.isExecutable()) {
     ErrorPresentation::showError(
         nullptr, ErrorContext::critical(
                      ErrorCode::InvalidFilePath,

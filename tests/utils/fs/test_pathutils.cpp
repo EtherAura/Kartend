@@ -87,6 +87,7 @@ private slots:
   // PathStatus tests (Kartend-qc1c)
   void testCheckLauncherPath_empty();
   void testCheckLauncherPath_missing();
+  void testCheckLauncherPath_wrongTypeIsDir();
   void testCheckLauncherPath_existsButNotExecutable();
   void testCheckLauncherPath_existsAndExecutable();
   void testCheckLauncherPath_bareCommandResolvesViaPath();
@@ -604,6 +605,10 @@ void TestPathUtils::testCheckLauncherPath_empty() {
 void TestPathUtils::testCheckLauncherPath_missing() {
   QCOMPARE(PathUtils::checkLauncherPath(QStringLiteral("/nonexistent/launcher/abcxyz123")),
            PathUtils::PathStatus::Missing);
+}
+
+void TestPathUtils::testCheckLauncherPath_wrongTypeIsDir() {
+  QCOMPARE(PathUtils::checkLauncherPath(m_tempDir.path()), PathUtils::PathStatus::WrongType);
 }
 
 void TestPathUtils::testCheckLauncherPath_existsButNotExecutable() {
