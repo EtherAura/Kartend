@@ -613,15 +613,13 @@ void MenuController::setupStatisticsAction() {
         const bool runtimeOn = settings && settings->runtimeDetection.runtimeDetectionEnabled;
         StatisticsDialog dialog(db, collections, runtimeOn, settings, settingsMgr,
                                 m_ctx.mainWindow);
-        // Wire the navigate-on-double-click signal: dismiss the dialog and
-        // hand off to MainWindow's navigation handler. accept() unblocks
-        // exec() so the closure below runs without lingering in the
-        // modal stack.
         QObject::connect(&dialog, &StatisticsDialog::navigateToItemRequested, &dialog,
-                         [this, &dialog](const QString &filePath) {
+                         [this, &dialog](const QString &filePath, const QString &collectionUuid) {
                            dialog.accept();
                            if (m_ctx.onNavigateToItem) {
-                             m_ctx.onNavigateToItem(filePath);
+                             const int index =
+                                 resolveLaunchCollectionIndex(collectionUuid, filePath);
+                             m_ctx.onNavigateToItem(filePath, index);
                            }
                          });
         dialog.exec();

@@ -61,10 +61,9 @@ struct MenuControllerContext {
   std::function<void(int delta)> onAdjustGridWidth;
   std::function<void(ViewType)> onSetViewType;
   std::function<void(const QString &filePath, int collectionIndex)> onLaunchItem;
-  /// Navigate to an item without launching it — used by the analytics
-  /// dialog's double-click handler. `filePath` is the absolute path; the
-  /// callback resolves the owning collection and selects the item.
-  std::function<void(const QString &filePath)> onNavigateToItem;
+  /// Select a Statistics item without launching it. An unresolved owner
+  /// (-1) lets the window show the missing-collection message.
+  std::function<void(const QString &filePath, int collectionIndex)> onNavigateToItem;
   std::function<void()> onImportKart;
   std::function<void()> onExportKart;
   std::function<void()> onImportTheme;
@@ -260,9 +259,10 @@ private:
   void rebuildRecentMenu();
   // Repopulate the Most Launched submenu from items.play_count.
   void rebuildMostLaunchedMenu();
-  // Shared row → menu-action wiring used by both Recent and Most Launched.
+  // Resolve the row owner for Recent, Most Launched and Usage Statistics.
   [[nodiscard]] int resolveLaunchCollectionIndex(const QString &collectionUuid,
                                                  const QString &path) const;
+  // Shared row → menu-action wiring used by both Recent and Most Launched.
   void populateLaunchEntriesIntoMenu(QMenu *menu, const QList<UsageStatsStore::ItemUsageRow> &rows);
 
   // Mirror menu-bar visibility onto the toolbar hamburger button so the user

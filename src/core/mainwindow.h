@@ -9,6 +9,7 @@
 #include "isettingsdialog.h" // for SettingsPage on openSettingsDialog signature
 #include <functional>
 #include <memory>
+#include <optional>
 #include <QElapsedTimer>
 #include <QFont>
 #include <QHash>
@@ -771,11 +772,9 @@ private:
   /// items table and pops the inspector dialog. Delegates to
   /// LibraryToolsController.
   void showVariantGroupingInteractive();
-  /// Switches to the collection that owns `filePath` and selects the
-  /// item. No-op when the path can't be resolved to a live collection
-  /// (e.g. its row survives from a deleted collection). Driven by the
-  /// analytics dialog's double-click handler.
-  void navigateToItem(const QString &filePath);
+  /// Statistics supplies the resolved owner (or -1 if missing). The
+  /// variants dialog supplies only a path, so resolve it here as before.
+  void navigateToItem(const QString &filePath, std::optional<int> resolvedOwner = std::nullopt);
   /// Opens the bulk-edit dialog scoped to all items in the active
   /// collection (BulkEditService thread-pool pipeline behind a cancellable
   /// progress dialog). Delegates to LibraryToolsController.

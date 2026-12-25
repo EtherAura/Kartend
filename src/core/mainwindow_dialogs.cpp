@@ -399,7 +399,7 @@ void MainWindow::showVariantGroupingInteractive() {
   if (m_libraryToolsController) m_libraryToolsController->showVariantGroupingInteractive();
 }
 
-void MainWindow::navigateToItem(const QString &filePath) {
+void MainWindow::navigateToItem(const QString &filePath, std::optional<int> resolvedOwner) {
   if (filePath.isEmpty()) {
     return;
   }
@@ -407,7 +407,7 @@ void MainWindow::navigateToItem(const QString &filePath) {
   if (!db) {
     return;
   }
-  const int owningIndex = db->getCollectionIndexForFile(filePath);
+  const int owningIndex = resolvedOwner ? *resolvedOwner : db->getCollectionIndexForFile(filePath);
   if (!CollectionUtils::isValidIndex(owningIndex, &m_collections)) {
     // Row survives in items table but the owning collection was removed
     // from kartend.cfg — no live collection to navigate to.
@@ -419,8 +419,23 @@ void MainWindow::navigateToItem(const QString &filePath) {
   // Switch collections only when we're not already viewing the target —
   // showCollectionItems unconditionally triggers an items reload that
   // would needlessly bounce the current view.
-  if (owningIndex != m_currentCollectionIndex && m_appManager->getNavigationManager()) {
-    m_appManager->getNavigationManager()->showCollectionItems(owningIndex);
+  auto *nav = m_appManager->getNavigationManager();
+  if (owningIndex != m_currentCollectionIndex && nav) {
+    if (auto *scroll = m_appManager->getScrollManager(); resolvedOwner && scroll) {
+      // Queue the Statistics lookup after the new grid has requested its first
+      // range. Otherwise selection lands on a placeholder with an empty path.
+      const auto ready = connect(
+          scroll, &ScrollManager::virtualScrollSetupComplete, this,
+          [this, owningIndex, filePath] {
+            if (m_currentCollectionIndex == owningIndex) {
+              navigateToItem(filePath, owningIndex);
+            }
+          },
+          Qt::SingleShotConnection);
+      if (!nav->showCollectionItems(owningIndex)) disconnect(ready);
+      return;
+    }
+    nav->showCollectionItems(owningIndex);
   }
   // Ask the DB worker for the item's visual index, then select via the
   // existing one-shot connection. Using the async path avoids a
@@ -428,6 +443,9 @@ void MainWindow::navigateToItem(const QString &filePath) {
   CollectionContext context;
   context.currentIndex = owningIndex;
   context.config = m_collections[owningIndex];
+  if (resolvedOwner) {
+    context.sortMode = m_generalSettings.view.sortMode;
+  }
   context.config.mediaDirectory =
       PathUtils::validateAndExpandPath(context.config.mediaDirectory, context.config.name);
   context.config.artworkDirectory =
@@ -449,19 +467,27 @@ void MainWindow::navigateToItem(const QString &filePath) {
     // a raw capture could dangle if a nested event loop dispatched the result
     // mid-teardown.
     auto conn = std::make_shared<QMetaObject::Connection>();
-    *conn = connect(db, &IDatabaseManager::visualIndexForPathLoaded, this,
-                    [this, conn, filePath](int visualIndex, const QString &resultPath) {
-                      if (resultPath != filePath) {
-                        return; // some other path's result — ignore
-                      }
-                      QObject::disconnect(*conn);
-                      if (visualIndex < 0) {
-                        return;
-                      }
-                      if (auto *im = m_appManager->getInteractionManager()) {
-                        im->selectItemByIndex(visualIndex, /*allowHorizontalScroll=*/true);
-                      }
-                    });
+    *conn = connect(
+        db, &IDatabaseManager::visualIndexForPathLoaded, this,
+        [this, conn, filePath, resolvedOwner](int visualIndex, const QString &resultPath) {
+          if (resultPath != filePath) {
+            return; // some other path's result — ignore
+          }
+          QObject::disconnect(*conn);
+          if (visualIndex < 0 || (resolvedOwner && m_currentCollectionIndex != *resolvedOwner)) {
+            return;
+          }
+          if (auto *scroll = m_appManager->getScrollManager(); resolvedOwner && scroll) {
+            // Let the owner's grid map this media rank past folder tiles and
+            // filters. Only hand it the path once the owner check has passed.
+            scroll->setPendingSelectionRestoreByPath(filePath);
+            scroll->onVisualIndexForPathLoaded(visualIndex, filePath);
+            return;
+          }
+          if (auto *im = m_appManager->getInteractionManager()) {
+            im->selectItemByIndex(visualIndex, /*allowHorizontalScroll=*/true);
+          }
+        });
     db->fetchVisualIndexForPath(context, m_collections, filePath);
   }
 }

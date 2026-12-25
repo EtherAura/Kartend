@@ -603,7 +603,9 @@ void MainWindow::createMenuBar() {
   ctx.onManageLayoutProfiles = [this]() { manageLayoutProfilesInteractive(); };
   ctx.onShowCollectionHealth = [this]() { showCollectionHealthInteractive(); };
   ctx.onShowVariantGrouping = [this]() { showVariantGroupingInteractive(); };
-  ctx.onNavigateToItem = [this](const QString &filePath) { navigateToItem(filePath); };
+  ctx.onNavigateToItem = [this](const QString &filePath, int collectionIndex) {
+    navigateToItem(filePath, collectionIndex);
+  };
   ctx.onBulkEdit = [this]() { bulkEditInteractive(); };
   ctx.onReviewMissingMetadata = [this]() { reviewMissingMetadataInteractive(); };
   ctx.onArtworkWizard = [this]() { artworkWizardInteractive(); };

@@ -6,24 +6,31 @@
 #include "collection/collectionconfig.h"
 #include "collection/collectioncontext.h"
 #include "collection/typehelpers.h"
+#include "databasemanager.h"
 #include "historystore.h"
 #include "idatabasemanager.h"
 #include "interactionmanager.h"
 #include "launchmanager.h"
 #include "mainwindow.h"
 #include "mainwindowfixture.h"
+#include "navigationmanager.h"
 #include "pathutils.h"
+#include "scrollmanager.h"
 #include "settingsmanager.h"
+#include "statisticsdialog.h"
 #include "usagestatsstore.h"
 
 #include "../support/launchfakes.h"
 
+#include <QAction>
+#include <QApplication>
 #include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QMenu>
+#include <QMessageBox>
 #include <QProcess>
 #include <QScopeGuard>
 #include <QSignalSpy>
@@ -31,8 +38,11 @@
 #include <QSqlQuery>
 #include <QStandardPaths>
 #include <QString>
+#include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTimer>
+#include <QTreeWidget>
 
 #include <utility>
 
@@ -218,6 +228,21 @@ QString scanAndResolveItemPath(MainWindow *win, const QString &uuid) {
 constexpr int WORKER_WRITE_SETTLE_TIMEOUT_MS = 45000;
 
 enum class MenuLaunchCase { SharedPath, Reordered, Renamed, EmptyUuid, Removed };
+
+enum class StatisticsOwner { OtherCollection, CurrentCollection, Empty, Stale };
+
+QTreeWidget *statisticsTree(StatisticsDialog *dialog, const QString &tab) {
+  auto *tabs = dialog->findChild<QTabWidget *>();
+  if (!tabs) return nullptr;
+  for (int i = 0; i < tabs->count(); ++i) {
+    if (tabs->tabText(i) != tab) continue;
+    tabs->setCurrentIndex(i);
+    auto *page = tabs->currentWidget();
+    if (auto *tree = qobject_cast<QTreeWidget *>(page)) return tree;
+    return page->findChild<QTreeWidget *>(); // Never played and History wrap their trees.
+  }
+  return nullptr;
+}
 
 #ifndef Q_OS_WIN
 /// One recorded stub-extractor invocation: its working directory and argv
@@ -937,6 +962,193 @@ void TestLaunchFlow::testFileMenuRelaunch() {
                            10000);
   QVERIFY(!QFileInfo::exists(b.launcher.launcherPath + QStringLiteral(".ran")));
 #endif
+}
+
+void TestLaunchFlow::testStatisticsNavigation_data() {
+  QTest::addColumn<QString>("tab");
+  QTest::addColumn<StatisticsOwner>("owner");
+  QTest::addColumn<int>("cachedIndex");
+  QTest::addColumn<int>("expectedIndex");
+
+  for (const char *tab : {"Most played", "Recently played", "Never played", "History"}) {
+    QTest::addRow("%s-shared-path", tab)
+        << QString::fromLatin1(tab) << StatisticsOwner::OtherCollection << 1 << 0;
+  }
+  QTest::newRow("current-owner") << QStringLiteral("Recently played")
+                                 << StatisticsOwner::CurrentCollection << 1 << 0;
+  QTest::newRow("uncached") << QStringLiteral("History") << StatisticsOwner::OtherCollection << -1
+                            << 0;
+  QTest::newRow("empty-uuid") << QStringLiteral("Most played") << StatisticsOwner::Empty << 1 << 1;
+  QTest::newRow("stale-uuid") << QStringLiteral("History") << StatisticsOwner::Stale << 1 << 1;
+  QTest::newRow("no-owner") << QStringLiteral("History") << StatisticsOwner::Stale << -1 << -1;
+}
+
+void TestLaunchFlow::testStatisticsNavigation() {
+  QFETCH(QString, tab);
+  QFETCH(StatisticsOwner, owner);
+  QFETCH(int, cachedIndex);
+  QFETCH(int, expectedIndex);
+
+  LaunchScenario scenario = makeScenario(noopLauncherScript(), QStringLiteral("Shared film.mp4"));
+  QVERIFY(scenario.valid);
+  if (cachedIndex < 0) {
+    QVERIFY(QDir(scenario.mediaDir.path()).mkdir(QStringLiteral("empty")));
+  }
+  CollectionConfig a = makeCollection(scenario);
+  a.name = QStringLiteral("Films");
+  a.folderBrowsing.includeContentSubfolders = true;
+  CollectionConfig b = a;
+  b.name = QStringLiteral("Films HD");
+  // The shared film is media row 1 in A but 0 in B. Just switching collections
+  // and leaving the default selection on the first tile won't pass.
+  a.extensions.append(QStringLiteral("mkv"));
+  QVERIFY(writeFile(scenario.mediaDir.filePath(QStringLiteral("Earlier film.mkv")),
+                    QByteArrayLiteral("video"), false));
+  const QString uuidA = collectionUuidFor(a);
+  const QString uuidB = collectionUuidFor(b);
+  KartendTest::MainWindowFixture fixture([&]() { seedCollectionsIntoSandbox({a, b}); });
+  MainWindow *win = fixture.window();
+  auto *app = win->getApplicationManager();
+  auto *db = qobject_cast<DatabaseManager *>(app->getDatabaseManager());
+  auto *im = app->getInteractionManager();
+  auto *scroll = app->getScrollManager();
+  QVERIFY(db && im && im->launchManager() && scroll);
+  const bool alreadyCurrent = owner == StatisticsOwner::CurrentCollection;
+  if (alreadyCurrent) win->m_generalSettings.view.sortMode = SortMode::NameDescending;
+  QCOMPARE(win->m_hierarchyCache.uuidToCollectionIndex(uuidA), 0);
+  QCOMPARE(win->m_hierarchyCache.uuidToCollectionIndex(uuidB), 1);
+  const QString path = scanAndResolveItemPath(win, uuidB);
+  QCOMPARE(QFileInfo(path), QFileInfo(scenario.itemPath));
+  const auto rowsA = db->loadAllItemPathsForCollection(uuidA);
+  QCOMPARE(rowsA.size(), 2);
+  QCOMPARE(rowsA.last().path, path);
+
+  QString rowUuid = uuidA;
+  if (owner == StatisticsOwner::Stale) rowUuid += QStringLiteral("-old");
+  if (tab == QStringLiteral("History")) {
+    db->recordHistoryEntry(rowUuid, path, QStringLiteral("Shared\nfilm"), 50);
+    QTRY_COMPARE_WITH_TIMEOUT(db->historyEntryCount(), 1, WORKER_WRITE_SETTLE_TIMEOUT_MS);
+  } else if (tab != QStringLiteral("Never played")) {
+    db->recordItemLaunch(uuidA, path);
+    QTRY_COMPARE_WITH_TIMEOUT(db->loadItemUsageStats(uuidA, path).playCount, 1,
+                              WORKER_WRITE_SETTLE_TIMEOUT_MS);
+    if (owner == StatisticsOwner::Empty) {
+      // Commit the legacy key so the dialog's separate read-only connection sees it.
+      QSqlQuery legacy(QSqlDatabase::database(db->connectionName()));
+      QVERIFY(legacy.prepare("UPDATE items SET collection_uuid = '' "
+                             "WHERE collection_uuid = ? AND path = ?"));
+      legacy.addBindValue(uuidA);
+      legacy.addBindValue(path);
+      QVERIFY(legacy.exec());
+      QCOMPARE(legacy.numRowsAffected(), 1);
+      rowUuid.clear();
+    }
+  }
+
+  // Load B (or an empty folder) to set the path map independently of the window.
+  const int startIndex = owner == StatisticsOwner::OtherCollection ? 1 : 0;
+  if (startIndex == 1) {
+    QVERIFY(app->getNavigationManager()->showCollectionItems(1));
+    QTRY_COMPARE_WITH_TIMEOUT(scroll->getFilePaths(), QStringList{path}, 30000);
+  }
+  CollectionContext context;
+  context.currentIndex = 1;
+  context.config = win->m_collections.at(1);
+  if (cachedIndex < 0) context.config.folderBrowsing.currentSubfolder = QStringLiteral("empty");
+  if (alreadyCurrent) {
+    // A foreign range updates the map without replacing A's displayed rows.
+    QTRY_COMPARE_WITH_TIMEOUT(scroll->filePathForVisualIndex(0), path, 10000);
+    im->selectItemByIndex(1, true);
+    QCOMPARE(im->currentSelectedIndex(), 1);
+    db->fetchItemsRange(context, win->m_collections, 0, 1);
+    QTRY_COMPARE_WITH_TIMEOUT(db->getCollectionIndexForFile(path), cachedIndex, 10000);
+  } else {
+    QSignalSpy loaded(db, &IDatabaseManager::itemsLoaded);
+    db->loadItems(context, win->m_collections);
+    QTRY_VERIFY_WITH_TIMEOUT(!loaded.isEmpty(), 30000);
+  }
+
+  QAction *statistics = nullptr;
+  for (auto *action : win->actions()) {
+    if (action->text() == QStringLiteral("Usage Statistics…")) statistics = action;
+  }
+  QVERIFY(statistics);
+  QSignalSpy requested(db, &DatabaseManager::requestFetchVisualIndexForPath);
+  QSignalSpy resolved(db, &IDatabaseManager::visualIndexForPathLoaded);
+  QSignalSpy detached(im->launchManager(), &LaunchManager::detachedSessionStarted);
+  QSignalSpy tracked(im->launchManager(), &LaunchManager::runtimeStarted);
+  QVERIFY(requested.isValid() && resolved.isValid() && detached.isValid() && tracked.isValid());
+
+  // The missing-owner box runs its own nested exec() inside the double-click.
+  QStringList messages;
+  QTimer dismissMessages;
+  connect(&dismissMessages, &QTimer::timeout, [&] {
+    if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+      messages.append(box->text());
+      box->accept();
+    }
+  });
+  dismissMessages.start(10);
+  bool activated = false;
+  QTimer driveDialog;
+  connect(&driveDialog, &QTimer::timeout, [&] {
+    auto *modal = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+    if (!modal) return;
+    driveDialog.stop();
+    const auto close = qScopeGuard([modal] {
+      if (modal->isVisible()) modal->reject();
+    });
+    auto *dialog = qobject_cast<StatisticsDialog *>(modal);
+    QVERIFY(dialog);
+    auto *tree = statisticsTree(dialog, tab);
+    QVERIFY(tree);
+    QVERIFY(QTest::qWaitFor([tree] { return tree->topLevelItemCount() > 0; }, 10000));
+    const int itemColumn = tab == QStringLiteral("History") ? 1 : 0;
+    for (int i = 0; i < tree->topLevelItemCount(); ++i) {
+      auto *row = tree->topLevelItem(i);
+      if (row->toolTip(itemColumn) != path) continue;
+      if (rowUuid == uuidA && row->text(itemColumn + 1) != a.name) continue;
+      QCOMPARE(db->getCollectionIndexForFile(path), cachedIndex);
+      QCOMPARE(win->m_currentCollectionIndex, startIndex);
+      QSignalSpy navigation(dialog, &StatisticsDialog::navigateToItemRequested);
+      tree->itemDoubleClicked(row, itemColumn + 1);
+      QCOMPARE(navigation.count(), 1);
+      QCOMPARE(navigation.first(), (QVariantList{path, rowUuid}));
+      activated = dialog->result() == QDialog::Accepted;
+      return;
+    }
+  });
+  driveDialog.start(10);
+  statistics->trigger();
+  QVERIFY(activated);
+  if (expectedIndex < 0) {
+    QCOMPARE(messages, QStringList{QStringLiteral(
+                           "The collection that owns this item is no longer in your library.")});
+    QVERIFY(requested.isEmpty());
+    QCOMPARE(win->m_currentCollectionIndex, 0);
+  } else {
+    QVERIFY(messages.isEmpty());
+    QCOMPARE(win->m_currentCollectionIndex, expectedIndex);
+    QTRY_COMPARE_WITH_TIMEOUT(requested.size(), 1, 10000);
+    const auto target = requested.first().at(0).value<CollectionContext>();
+    QCOMPARE(target.currentIndex, expectedIndex);
+    QCOMPARE(target.config.name, win->m_collections.at(expectedIndex).name);
+    QCOMPARE(target.sortMode, win->m_generalSettings.view.sortMode);
+    QCOMPARE(requested.first().at(2).toString(), path);
+    QTRY_COMPARE_WITH_TIMEOUT(resolved.count(), 1, 10000);
+    const int mediaIndex = expectedIndex == 0 && !alreadyCurrent ? 1 : 0;
+    QCOMPARE(resolved.first().at(0).toInt(), mediaIndex);
+    // The empty subfolder used to clear the cache also adds a tile before the films.
+    const int folderTiles = cachedIndex < 0 ? 1 : 0;
+    QCOMPARE(scroll->getVirtualFolderCount(), folderTiles);
+    QCOMPARE(im->currentSelectedIndex(), mediaIndex + folderTiles);
+    QTRY_COMPARE_WITH_TIMEOUT(scroll->filePathForVisualIndex(im->currentSelectedIndex()), path,
+                              10000);
+    QTRY_COMPARE_WITH_TIMEOUT(im->selectedFilePath(), path, 3000);
+    QCOMPARE(win->m_currentCollectionIndex, expectedIndex);
+  }
+  QCOMPARE(detached.count(), 0);
+  QCOMPARE(tracked.count(), 0);
 }
 
 void TestLaunchFlow::testTrackedLaunchRecordsPlaySession() {
