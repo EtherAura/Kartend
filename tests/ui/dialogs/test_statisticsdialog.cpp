@@ -3,12 +3,14 @@
 // the file the injected IDatabaseManager names, so the double only carries
 // the path; a writer connection applies the migration chain and seeds rows
 // exactly like test_statisticsservice.cpp). Covered: the async
-// snapshot→trees rendering (per-item rows, collection-uuid→label mapping,
+// snapshot→trees rendering (per-item rows and sorting, collection-uuid→label mapping,
 // navigate payload stash, by-collection aggregation, never-played summary,
 // deleted-collection fallback label), the live history-enable toggle
 // (in-memory flip + persisted write + hint visibility), and the Reset flow
 // (confirm modal answered by a zero-interval driver, real SQL reset, tree
 // refresh). The dialog is constructed but never exec()'d or shown.
+
+#include <algorithm>
 
 #include <QApplication>
 #include <QCheckBox>
@@ -148,11 +150,20 @@ QTreeWidget *treeWithHeaders(const QWidget &root, const QStringList &headers) {
 }
 
 const QStringList kMostPlayedHeaders{"Item", "Collection", "Plays", "Time", "Last played"};
+const QStringList kRecentlyPlayedHeaders{"Item", "Collection", "Last played", "Plays", "Time"};
 const QStringList kNeverPlayedHeaders{"Item", "Collection"};
 const QStringList kByCollectionHeaders{"Collection", "Items", "Launches", "Time"};
 const QStringList kHistoryHeaders{"Launched at", "Item", "Collection", "Path"};
 const QString kReadError =
     QStringLiteral("Could not read statistics. Any figures shown have not been updated.");
+
+QStringList itemPaths(const QTreeWidget *tree) {
+  QStringList paths;
+  for (int i = 0; i < tree->topLevelItemCount(); ++i) {
+    paths.append(tree->topLevelItem(i)->data(0, Qt::UserRole + 1).toString());
+  }
+  return paths;
+}
 
 bool showsLabel(const QWidget &dialog, const QString &text) {
   const auto labels = dialog.findChildren<QLabel *>();
@@ -174,6 +185,9 @@ private slots:
   void cleanup();
 
   void rendersSeededStatsAcrossTrees();
+  void sortsUsageColumns_data();
+  void sortsUsageColumns();
+  void sortsEmptyLastPlayedTogether();
   void failedFirstLoadDoesNotShowEmptyLibrary();
   void failedRefreshKeepsFiguresUntilSuccessfulRetry();
   void neverPlayedZeroSummary_data();
@@ -308,6 +322,85 @@ void TestStatisticsDialog::rendersSeededStatsAcrossTrees() {
     }
   }
   QVERIFY(!sawVisibleRuntimeNote);
+}
+
+void TestStatisticsDialog::sortsUsageColumns_data() {
+  QTest::addColumn<QStringList>("headers");
+  QTest::addColumn<int>("column");
+  QTest::addColumn<QStringList>("expected");
+
+  const QStringList byDate{"/g/c", "/g/a", "/g/b"};
+  const QStringList byPlays{"/g/b", "/g/c", "/g/a"};
+  const QStringList byTime{"/g/c", "/g/b", "/g/a"};
+  QTest::newRow("most-last-played") << kMostPlayedHeaders << 4 << byDate;
+  QTest::newRow("recent-last-played") << kRecentlyPlayedHeaders << 2 << byDate;
+  QTest::newRow("history-launched-at") << kHistoryHeaders << 0 << byDate;
+  QTest::newRow("most-plays") << kMostPlayedHeaders << 2 << byPlays;
+  QTest::newRow("recent-plays") << kRecentlyPlayedHeaders << 3 << byPlays;
+  QTest::newRow("most-time") << kMostPlayedHeaders << 3 << byTime;
+  QTest::newRow("recent-time") << kRecentlyPlayedHeaders << 4 << byTime;
+}
+
+void TestStatisticsDialog::sortsUsageColumns() {
+  QFETCH(QStringList, headers);
+  QFETCH(int, column);
+  QFETCH(QStringList, expected);
+
+  // Neither insertion, name nor play-count order is chronological. Two
+  // timestamps differ only in seconds, which the short display can omit.
+  QSqlQuery q(m_db);
+  QVERIFY(
+      q.prepare(QStringLiteral("INSERT INTO items (collection_uuid, path, name, play_count, "
+                               "total_play_seconds, last_played) "
+                               "VALUES (:uuid, '/g/a', 'Alpha', 100, 100, '2026-01-01T00:00:01Z'), "
+                               "(:uuid, '/g/c', 'Gamma', 10, 2, '2025-12-31T23:59:59Z'), "
+                               "(:uuid, '/g/b', 'Beta', 2, 10, '2026-01-01T00:00:02Z')")));
+  q.bindValue(QStringLiteral(":uuid"), m_uuid);
+  QVERIFY2(q.exec(), qPrintable(q.lastError().text()));
+  QVERIFY2(
+      q.exec(QStringLiteral("INSERT INTO launch_history (collection_uuid, path, name, launched_at) "
+                            "SELECT collection_uuid, path, name, last_played FROM items")),
+      qPrintable(q.lastError().text()));
+
+  GeneralSettings settings;
+  CountingSettingsManager sm;
+  StatisticsDialog dlg(&m_dbManager, &m_collections, true, &settings, &sm);
+  auto *tree = treeWithHeaders(dlg, headers);
+  QVERIFY(tree);
+  QTRY_COMPARE(tree->topLevelItemCount(), 3);
+  const int initialColumn = tree->sortColumn();
+  QCOMPARE(initialColumn, headers == kHistoryHeaders ? 0 : 2);
+  const QStringList initialPaths = itemPaths(tree);
+
+  tree->sortItems(column, Qt::AscendingOrder);
+  QCOMPARE(itemPaths(tree), expected);
+  tree->sortItems(column, Qt::DescendingOrder);
+  std::reverse(expected.begin(), expected.end());
+  QCOMPARE(itemPaths(tree), expected);
+  if (column == initialColumn) {
+    QCOMPARE(initialPaths, expected); // Most plays or newest timestamp first.
+  }
+}
+
+void TestStatisticsDialog::sortsEmptyLastPlayedTogether() {
+  // Most played can include launched items with a missing or empty timestamp.
+  QSqlQuery q(m_db);
+  QVERIFY2(q.exec(QStringLiteral("INSERT INTO items (path, name, play_count, last_played) VALUES "
+                                 "('/g/a', 'Alpha', 3, NULL), "
+                                 "('/g/b', 'Beta', 2, '2026-01-01T00:00:00Z'), "
+                                 "('/g/c', 'Gamma', 1, '')")),
+           qPrintable(q.lastError().text()));
+
+  GeneralSettings settings;
+  CountingSettingsManager sm;
+  StatisticsDialog dlg(&m_dbManager, &m_collections, true, &settings, &sm);
+  auto *tree = treeWithHeaders(dlg, kMostPlayedHeaders);
+  QVERIFY(tree);
+  QTRY_COMPARE(tree->topLevelItemCount(), 3);
+  tree->sortItems(4, Qt::AscendingOrder);
+  QCOMPARE(itemPaths(tree).last(), QStringLiteral("/g/b"));
+  tree->sortItems(4, Qt::DescendingOrder);
+  QCOMPARE(itemPaths(tree).first(), QStringLiteral("/g/b"));
 }
 
 void TestStatisticsDialog::failedFirstLoadDoesNotShowEmptyLibrary() {

@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- In **Usage Statistics**, sorting by **Last played** now orders items by
+  date and time, oldest or newest first.
 - Adding or removing a favorite now keeps your newly created library open
   instead of switching to Favorites.
 - If **Launch Extension** contains only spaces or tabs, Kartend now passes
