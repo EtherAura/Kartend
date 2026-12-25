@@ -371,7 +371,7 @@ void LaunchManager::launchItem(const QString &filePath, int collectionIndex, int
       launcherProfile.launcherAt(resolvedLauncherIndex),
       m_generalSettings ? m_generalSettings->launchers.launcherPresets : QList<LauncherPreset>{});
 
-  if (archiveOptions.extractArchives && !archiveOptions.extractedExtension.isEmpty() &&
+  if (archiveOptions.extractArchives && !archiveOptions.extractedExtension.trimmed().isEmpty() &&
       isArchiveFile(filePath)) {
     qCDebug(lcLaunchManager) << "Archive extraction enabled for" << filePath;
     // Kartend-mkcak: extraction blocks for up to the full extraction timeout,

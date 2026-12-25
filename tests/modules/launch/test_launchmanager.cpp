@@ -139,6 +139,9 @@ private slots:
   void testExtractArchive_missingTargetExtensionCleansUpExtractionDir();
   void testExtractArchive_sameBaseNameDoesNotServeWrongContent();
 
+  void testLaunchItem_archiveExtensionWhitespace_data();
+  void testLaunchItem_archiveExtensionWhitespace();
+
   // launchItem extracted-dir cleanup when the launcher fails to start (Kartend-dyu1k).
   void testLaunchItem_failedStartRemovesExtractedDir();
 
@@ -1800,6 +1803,76 @@ void TestLaunchManager::testExtractArchive_sameBaseNameDoesNotServeWrongContent(
   auto rA2 = LaunchManager::extractArchiveToTemp(zipA, ".iso");
   QVERIFY2(rA2.isOk(), qPrintable(rA2.isError() ? rA2.error().message : QString()));
   QCOMPARE(readAll(rA2.value()), QByteArrayLiteral("AAA"));
+}
+
+void TestLaunchManager::testLaunchItem_archiveExtensionWhitespace_data() {
+  QTest::addColumn<QString>("extension");
+  QTest::addColumn<bool>("expectExtraction");
+  QTest::newRow("empty") << QStringLiteral("") << false;
+  QTest::newRow("spaces-only") << QStringLiteral("   ") << false;
+  QTest::newRow("tab-only") << QStringLiteral("\t") << false;
+  QTest::newRow("mixed-whitespace") << QStringLiteral(" \n\t ") << false;
+  QTest::newRow("padded-valid") << QStringLiteral("  .iso  ") << true;
+}
+
+void TestLaunchManager::testLaunchItem_archiveExtensionWhitespace() {
+  QFETCH(QString, extension);
+  QFETCH(bool, expectExtraction);
+  QVERIFY(!m_tempExecutable.isEmpty());
+  const QString archive = makeArchiveStub(QStringLiteral("Game Archive"));
+  QVERIFY(!archive.isEmpty());
+  QTemporaryDir extracted;
+  QVERIFY(extracted.isValid());
+  const QString disc = extracted.filePath(QStringLiteral("Disc One.iso"));
+
+  CollectionConfig collection;
+  collection.name = QStringLiteral("Games");
+  collection.archive.extractArchives = true;
+  collection.archive.extractedExtension = extension;
+  collection.launcher.launcherPath = m_tempExecutable;
+  const auto preview =
+      LaunchManager::previewLaunchCommand(collection, collection.launcher.launcherAt(0), archive);
+  QVERIFY2(preview.buildOk, qPrintable(preview.buildError));
+  const QStringList warnings =
+      preview.warnings.filter(QStringLiteral("launcher would receive the archive path verbatim"));
+  QCOMPARE(warnings.size(), expectExtraction ? 0 : 1);
+
+  QList<CollectionConfig> collections{collection};
+  std::atomic_int extractionCalls{0};
+  QList<QStringList> launches;
+  LaunchManager manager;
+  LaunchManagerSetup setup;
+  setup.collections = &collections;
+  manager.setupReferences(setup);
+  manager.setArchiveExtractorForTesting(
+      [&extractionCalls, disc](const QString &, const QString &targetExtension,
+                               const std::atomic_bool *) -> ErrorUtils::Result<QString> {
+        ++extractionCalls;
+        QFile file(disc);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
+          return ErrorUtils::ErrorContext::error(ErrorUtils::ErrorCode::FileWriteError,
+                                                 file.errorString());
+        }
+        file.close();
+        const QString match =
+            LaunchManager::findFileWithExtension(QFileInfo(disc).absolutePath(), targetExtension);
+        if (match.isEmpty()) {
+          return ErrorUtils::ErrorContext::error(ErrorUtils::ErrorCode::FileNotFound,
+                                                 QStringLiteral("No matching disc"));
+        }
+        return match;
+      });
+  manager.setLauncherSpawnerForTesting(
+      [&launches](QProcess *, const QString &, const QStringList &args) { launches.append(args); });
+
+  manager.launchItem(archive, 0);
+  // Wait for the launch continuation even if a blank extension wrongly started extraction.
+  QTRY_VERIFY_WITH_TIMEOUT(!manager.isExtractionRunning(), 15000);
+  QCOMPARE(extractionCalls.load(), expectExtraction ? 1 : 0);
+  QCOMPARE(launches.size(), 1);
+  const QString expected = expectExtraction ? QFileInfo(disc).canonicalFilePath() : archive;
+  QVERIFY(!expected.isEmpty());
+  QCOMPARE(launches.constFirst(), QStringList{expected});
 }
 
 void TestLaunchManager::testLaunchItem_failedStartRemovesExtractedDir() {
