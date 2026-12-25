@@ -172,6 +172,13 @@ kartend_add_test(NAME HasheousLookupPayload
   LINK kartend_data kartend_api kartend_utils
 )
 
+# HasheousLookupResponse — pure parser for the Hasheous Lookup/ByHash reply
+# body (Kartend-fgd5k). No network; the sample replies are written by hand.
+kartend_add_test(NAME HasheousLookupResponse
+  SOURCES modules/scraper/test_hasheouslookupresponse.cpp
+  LINK kartend_data kartend_api kartend_utils
+)
+
 # ScrapeDownloadDispatcher — non-UI dedup/CRC/async-fetch orchestration
 # extracted from ScrapeResultDialog (Kartend-dpehr). Driven by a fake provider,
 # no QDialog: covers tally / partial-success skip / hash short-circuit /

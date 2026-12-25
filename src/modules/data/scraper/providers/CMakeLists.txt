@@ -1,6 +1,7 @@
 target_sources(kartend_data PRIVATE
   flathubprovider.cpp
   hasheouslookuppayload.cpp
+  hasheouslookupresponse.cpp
   metadataproviderregistry.cpp
   musicbrainzprovider.cpp
   openlibraryprovider.cpp
@@ -21,6 +22,7 @@ target_sources(kartend_data PRIVATE
   websearchprovider.cpp
   flathubprovider.h
   hasheouslookuppayload.h
+  hasheouslookupresponse.h
   metadatalookupprovider.h
   metadataprovider.h
   metadataproviderregistry.h
