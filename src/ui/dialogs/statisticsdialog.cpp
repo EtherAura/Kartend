@@ -40,6 +40,10 @@ namespace {
 // per-list size caps that StatisticsService applies to the gathered snapshot
 // live in the service alongside the queries they bound.
 constexpr int RECENT_DAYS_WINDOW = 7;
+
+// Column 0 carries the navigation target. Leave Qt::UserRole for the sort key.
+constexpr int ITEM_PATH_ROLE = Qt::UserRole + 1;
+constexpr int COLLECTION_UUID_ROLE = Qt::UserRole + 2;
 } // namespace
 
 StatisticsDialog::StatisticsDialog(IDatabaseManager *databaseManager,
@@ -128,6 +132,17 @@ void StatisticsDialog::setupUI() {
   buildHistoryTab();
   mainLayout->addWidget(m_tabs, 1);
 
+  // Only per-item trees have a navigation target, not the collection totals.
+  for (auto *tree : {m_mostPlayedTree, m_recentlyPlayedTree, m_neverPlayedTree, m_historyTree}) {
+    connect(tree, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem *item) {
+      if (!item) return;
+      const QString path = item->data(0, ITEM_PATH_ROLE).toString();
+      if (!path.isEmpty()) {
+        emit navigateToItemRequested(path, item->data(0, COLLECTION_UUID_ROLE).toString());
+      }
+    });
+  }
+
   // Buttons: Reset (left, destructive) + Refresh + Close (right).
   auto *buttonLayout = new QHBoxLayout();
   buttonLayout->setSpacing(8);
@@ -172,28 +187,6 @@ void StatisticsDialog::buildOverviewTab() {
       makeTree({tr("Item"), tr("Collection"), tr("Last played"), tr("Plays"), tr("Time")});
   m_neverPlayedTree = makeTree({tr("Item"), tr("Collection")});
   m_byCollectionTree = makeTree({tr("Collection"), tr("Items"), tr("Launches"), tr("Time")});
-
-  // Double-click on a per-item row jumps to that item in the grid. The
-  // by-collection tree is intentionally NOT wired — its rows are aggregate
-  // and have no single owning path. The history tree is wired in
-  // buildHistoryTab() (it carries the same per-item path shape).
-  const auto wireRowNavigation = [this](QTreeWidget *tree) {
-    if (!tree) return;
-    QObject::connect(tree, &QTreeWidget::itemDoubleClicked, this,
-                     [this](QTreeWidgetItem *item, int /*column*/) {
-                       if (!item) return;
-                       // Path was stashed on col 0 under UserRole+1 during
-                       // populate*(). UserRole (without +1) is taken by the
-                       // numeric sort key on whichever column it lives on.
-                       const QString path = item->data(0, Qt::UserRole + 1).toString();
-                       if (!path.isEmpty()) {
-                         emit navigateToItemRequested(path);
-                       }
-                     });
-  };
-  wireRowNavigation(m_mostPlayedTree);
-  wireRowNavigation(m_recentlyPlayedTree);
-  wireRowNavigation(m_neverPlayedTree);
 
   m_tabs->addTab(m_mostPlayedTree, tr("Most played"));
   m_tabs->addTab(m_recentlyPlayedTree, tr("Recently played"));
@@ -261,17 +254,6 @@ void StatisticsDialog::buildHistoryTab() {
   // via the column header but keep that initial order.
   m_historyTree->setSortingEnabled(false);
   historyLayout->addWidget(m_historyTree, 1);
-  // History rows already carry the absolute path in column 3 — wire
-  // double-click navigation through the same handler shape as the other
-  // per-item trees.
-  QObject::connect(m_historyTree, &QTreeWidget::itemDoubleClicked, this,
-                   [this](QTreeWidgetItem *item, int /*column*/) {
-                     if (!item) return;
-                     const QString path = item->data(0, Qt::UserRole + 1).toString();
-                     if (!path.isEmpty()) {
-                       emit navigateToItemRequested(path);
-                     }
-                   });
 
   // Per-tab Clear button: scoped to history so it doesn't sit next to the
   // global Reset (which already covers stats).
@@ -381,6 +363,11 @@ namespace {
 class NumericTreeItem : public QTreeWidgetItem {
 public:
   using QTreeWidgetItem::QTreeWidgetItem;
+  void setNavigationTarget(const QString &path, const QString &collectionUuid) {
+    setData(0, ITEM_PATH_ROLE, path);
+    setData(0, COLLECTION_UUID_ROLE, collectionUuid);
+  }
+
   bool operator<(const QTreeWidgetItem &other) const override {
     const int col = treeWidget() ? treeWidget()->sortColumn() : 0;
     const QVariant a = data(col, Qt::UserRole);
@@ -411,8 +398,7 @@ void StatisticsDialog::populateMostPlayed(const QList<UsageStatsStore::ItemUsage
     item->setText(4, UsageStatsStore::formatTimestamp(row.lastPlayed));
     item->setData(4, Qt::UserRole, row.lastPlayed);
     item->setToolTip(0, row.path);
-    // Stash the absolute path for the navigate-on-double-click handler.
-    item->setData(0, Qt::UserRole + 1, row.path);
+    item->setNavigationTarget(row.path, row.collectionUuid);
   }
   m_mostPlayedTree->setSortingEnabled(true);
   m_mostPlayedTree->sortByColumn(2, Qt::DescendingOrder);
@@ -439,7 +425,7 @@ void StatisticsDialog::populateRecentlyPlayed(const QList<UsageStatsStore::ItemU
     item->setText(4, UsageStatsStore::formatDuration(row.totalPlaySeconds));
     item->setData(4, Qt::UserRole, row.totalPlaySeconds);
     item->setToolTip(0, row.path);
-    item->setData(0, Qt::UserRole + 1, row.path);
+    item->setNavigationTarget(row.path, row.collectionUuid);
   }
   m_recentlyPlayedTree->setSortingEnabled(true);
   m_recentlyPlayedTree->sortByColumn(2, Qt::DescendingOrder);
@@ -479,7 +465,7 @@ void StatisticsDialog::populateNeverPlayed(const QList<UsageStatsStore::ItemUsag
     item->setText(0, name);
     item->setText(1, labelForCollectionUuid(row.collectionUuid));
     item->setToolTip(0, row.path);
-    item->setData(0, Qt::UserRole + 1, row.path);
+    item->setNavigationTarget(row.path, row.collectionUuid);
   }
   m_neverPlayedTree->setSortingEnabled(true);
   m_neverPlayedTree->sortByColumn(0, Qt::AscendingOrder);
@@ -602,9 +588,7 @@ void StatisticsDialog::populateHistory(const QList<HistoryStore::HistoryEntry> &
     item->setText(2, labelForCollectionUuid(row.collectionUuid));
     item->setText(3, row.path);
     item->setToolTip(1, row.path);
-    // navigate-on-double-click reads from column 0 / UserRole+1 — keep
-    // the convention even though this tree's path lives in column 3.
-    item->setData(0, Qt::UserRole + 1, row.path);
+    item->setNavigationTarget(row.path, row.collectionUuid);
   }
   m_historyTree->setSortingEnabled(wasSortingEnabled);
   // Default sort by the launched_at column, descending — the store already

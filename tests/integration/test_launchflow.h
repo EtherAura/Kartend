@@ -25,6 +25,9 @@ private slots:
   void testFileMenuRelaunch_data();
   void testFileMenuRelaunch();
 
+  void testStatisticsNavigation_data();
+  void testStatisticsNavigation();
+
   // Tracked launch (runtime detection on): the child process is a script
   // that sleeps ~1s, so on exit onPlaySessionEnded must accumulate a
   // positive total_play_seconds for the item.

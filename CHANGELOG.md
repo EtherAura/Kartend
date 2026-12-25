@@ -25,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Double-clicking an item in **Usage Statistics** now selects it in the
+  collection shown, even if another collection shares the file or the
+  collection hasn't been opened yet.
 - If you launch the same item twice in quick succession, **Recent** and
   your play statistics now use the latest launch time.
 - Kartend now flags folders and symbolic links to folders in the launch preview

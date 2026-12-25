@@ -48,9 +48,9 @@ signals:
   /// per-item analytics trees (Most played, Recently played, Never
   /// played, History). The caller (typically MenuController) is
   /// responsible for routing the navigation — close the dialog, switch
-  /// to the owning collection, and select the item. `filePath` is the
-  /// absolute item path as stored in items.path.
-  void navigateToItemRequested(const QString &filePath);
+  /// to the owning collection, and select the item. Collections can
+  /// share an absolute path, so send the stored owner along with it.
+  void navigateToItemRequested(const QString &filePath, const QString &collectionUuid);
 
 private:
   void setupUI();
