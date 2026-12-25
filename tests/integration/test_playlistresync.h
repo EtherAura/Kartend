@@ -13,6 +13,10 @@ class TestPlaylistResync : public QObject {
 
 private slots:
   void reentrantPlaylistsChanged_doesNotDuplicateFavorites();
+  void favoritesChanges_keepNewLibraryActive();
+  void realChild_keepsParentAndSelectionDespiteDuplicateName();
+  void activePlaylist_followsIdUntilDeleted();
+  void home_staysUnselected();
 };
 
 #endif // KARTEND_TESTS_TEST_PLAYLISTRESYNC_H
