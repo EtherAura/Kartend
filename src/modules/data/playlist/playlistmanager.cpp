@@ -500,6 +500,14 @@ bool PlaylistManager::removeItem(const QString &playlistId, const QString &sourc
     rows.push_back({surviving.value(0).toString(), surviving.value(1).toString(),
                     surviving.value(2).toString()});
   }
+  // A fetch error also stops next(). Never rewrite the playlist from a partial list.
+  if (surviving.lastError().isValid()) {
+    ErrorUtils::logError(ErrorContext::warning(ErrorCode::DatabaseQueryFailed,
+                                               "Failed to read remaining playlist items",
+                                               "PlaylistManager::removeItem")
+                             .withDetails(surviving.lastError().text()));
+    return false; // guard dtor rolls back
+  }
 
   QSqlQuery wipe(m_db);
   wipe.prepare(QStringLiteral("DELETE FROM playlist_items WHERE playlist_id = ?"));

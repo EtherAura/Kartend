@@ -46,6 +46,8 @@ private slots:
   void deletePlaylist_cascadesItems();
   void addItem_appendsAtEndAndIsIdempotent();
   void removeItem_redensifiesPositions();
+  void removeItem_survivorReadFailureRollsBack_data();
+  void removeItem_survivorReadFailureRollsBack();
   void removeThenAdd_stampsUpdatedAtDespiteRowidReuse();
   void containsItem_reflectsCurrentMembership();
   void loadAll_returnsAllPlaylists();
@@ -334,6 +336,90 @@ void TestPlaylistManager::removeItem_redensifiesPositions() {
   // Removing a non-member returns false rather than throwing, mirroring the
   // pattern in renamePlaylist for unknown ids.
   QVERIFY(!m_pm->removeItem(id, "u", "/never-added"));
+}
+
+void TestPlaylistManager::removeItem_survivorReadFailureRollsBack_data() {
+  QTest::addColumn<QString>("reservedKind");
+  QTest::newRow("playlist") << QString();
+  QTest::newRow("favorites") << QString("favorites");
+}
+
+void TestPlaylistManager::removeItem_survivorReadFailureRollsBack() {
+  QFETCH(QString, reservedKind);
+  const auto created = m_pm->createPlaylist("Read failure", QString(), reservedKind);
+  QVERIFY(created.isOk());
+  const QString id = created.value();
+  QVERIFY(m_pm->addItem(id, "uuid-a", "/remove.rom"));
+  QVERIFY(m_pm->addItem(id, "uuid-b", "/first.rom"));
+  QVERIFY(m_pm->addItem(id, "uuid-c", "/second.rom"));
+  const auto original = m_pm->loadItems(id);
+  QCOMPARE(original.size(), 3);
+  const auto &target = original.first();
+
+  // Keep the real table and its (playlist_id, position) index so DELETE works and
+  // ORDER BY streams the rows. Only reading the second survivor's added_at fails.
+  QSqlDatabase db = QSqlDatabase::database("kartend_playlists_main");
+  QVERIFY(db.isOpen());
+  QSqlQuery ddl(db);
+  QVERIFY(ddl.exec("ALTER TABLE playlist_items RENAME COLUMN added_at TO stored_added_at"));
+  QVERIFY(ddl.exec("ALTER TABLE playlist_items ADD COLUMN added_at TEXT GENERATED ALWAYS AS "
+                   "(CASE WHEN position = 2 THEN abs(-9223372036854775808) "
+                   "ELSE stored_added_at END) VIRTUAL"));
+  ddl.finish();
+
+  // Prove the failure occurs during the ordered fetch, not the delete or exec().
+  QVERIFY(db.transaction());
+  QSqlQuery q(db);
+  QVERIFY(q.prepare("DELETE FROM playlist_items WHERE playlist_id = ? "
+                    "AND source_collection_uuid = ? AND source_path = ?"));
+  q.addBindValue(id);
+  q.addBindValue(target.sourceCollectionUuid);
+  q.addBindValue(target.sourcePath);
+  QVERIFY(q.exec());
+  QCOMPARE(q.numRowsAffected(), 1);
+  q.finish();
+  QVERIFY(q.prepare("SELECT source_collection_uuid, source_path, added_at FROM playlist_items "
+                    "WHERE playlist_id = ? ORDER BY position"));
+  q.addBindValue(id);
+  QVERIFY(q.exec());
+  QVERIFY(q.next());
+  QCOMPARE(q.value(1).toString(), QString("/first.rom"));
+  QVERIFY(!q.next());
+  QVERIFY(q.lastError().isValid());
+  q.finish();
+  QVERIFY(db.rollback());
+
+  // Reinsertion into a generated column would also fail and roll back. total_changes()
+  // on the manager's connection counts even rolled-back deletes, exposing any wipe.
+  QSignalSpy changed(m_pm, &PlaylistManager::playlistsChanged);
+  QVERIFY(changed.isValid());
+  QVERIFY(q.prepare("SELECT total_changes(), updated_at FROM playlists WHERE id = ?"));
+  q.addBindValue(id);
+  QVERIFY(q.exec() && q.next());
+  const auto changesBefore = q.value(0).toLongLong();
+  const QString updatedAt = q.value(1).toString();
+  q.finish();
+
+  QVERIFY(!m_pm->removeItem(id, target.sourceCollectionUuid, target.sourcePath));
+  QCOMPARE(changed.count(), 0);
+  QVERIFY(q.exec() && q.next());
+  QCOMPARE(q.value(0).toLongLong() - changesBefore, 1LL);
+  QCOMPARE(q.value(1).toString(), updatedAt);
+  q.finish();
+
+  QVERIFY(q.prepare("SELECT position, source_collection_uuid, source_path, stored_added_at "
+                    "FROM playlist_items WHERE playlist_id = ? ORDER BY position"));
+  q.addBindValue(id);
+  QVERIFY(q.exec());
+  for (const auto &item : original) {
+    QVERIFY(q.next());
+    QCOMPARE(q.value(0).toInt(), item.position);
+    QCOMPARE(q.value(1).toString(), item.sourceCollectionUuid);
+    QCOMPARE(q.value(2).toString(), item.sourcePath);
+    QCOMPARE(q.value(3).toString(), item.addedAt);
+  }
+  QVERIFY(!q.next());
+  QVERIFY(!q.lastError().isValid());
 }
 
 void TestPlaylistManager::removeThenAdd_stampsUpdatedAtDespiteRowidReuse() {
