@@ -3,10 +3,9 @@
 // These remain NavigationManager members; this is a translation-unit split.
 #include "collection/collectioncontext.h"
 #include "collection/typehelpers.h"
-#include "databasemanager.h"
 #include "iartworkmanager.h"
+#include "idatabasemanager.h"
 #include "interactionmanager.h"
-#include "loadingoverlay.h"
 #include "loggingcategories.h"
 #include "navigationmanager.h"
 #include "scrollmanager.h"
@@ -23,9 +22,22 @@
 
 #include <QLoggingCategory>
 
-// Local mirror of the diagnostic logging macro used in navigationmanager.cpp.
-// Re-defined here so this TU has the same release-safe diagnostic gate
-// without leaking the macro through a header.
+namespace {
+
+CollectionContext reloadContext(int index, const CollectionConfig &config) {
+  CollectionContext context;
+  context.currentIndex = index;
+  context.config = config;
+  context.config.mediaDirectory =
+      SettingsUtils::expandConfigVariables(config.mediaDirectory, config.name);
+  context.config.artworkDirectory =
+      SettingsUtils::expandConfigVariables(config.artworkDirectory, config.name);
+  context.artworkDirectory = context.config.artworkDirectory;
+  return context;
+}
+
+} // namespace
+
 void NavigationManager::filterItems(const QString &searchText) {
   if (!m_currentCollectionIndex || !m_collections) {
     return;
@@ -117,63 +129,98 @@ auto NavigationManager::collectionHasDescendantWithMedia(int parentIndex) const 
   });
 }
 
-// Mark the collection stale before reloading it on the scan worker.
+// The query and scan workers have separate SQLite connections. Wait for
+// this UUID's marker reply before dispatching its scan, even at Home.
 void NavigationManager::forceRescanCollection(int collectionIndex) {
-  if (!m_collections || !databaseMgr() || collectionIndex < 0 ||
-      collectionIndex >= (*m_collections).size()) {
+  auto *db = databaseMgr();
+  if (!m_collections || !db || collectionIndex < 0 || collectionIndex >= m_collections->size()) {
     return;
   }
 
-  // Show loading overlay during rescan
-  if (m_loadingOverlay) {
-    m_loadingOverlay->show("Clearing cache...");
+  const QString uuid = CollectionUtils::computeCollectionUuid(m_collections->at(collectionIndex));
+  if (m_pendingRescans.contains(uuid)) {
+    return;
   }
+  m_pendingRescans[uuid] = collectionIndex;
+  connect(db, &IDatabaseManager::cacheInvalidated, this,
+          &NavigationManager::onRescanCacheInvalidated, Qt::UniqueConnection);
+  connect(db, &IDatabaseManager::rescanSettled, this, &NavigationManager::onRescanSettled,
+          Qt::UniqueConnection);
+  // Only a real scanStarting owns an overlay. A missing mount may never emit one.
+  db->invalidateCollectionCache(uuid);
+}
 
-  // The query worker marks the collection by UUID and keeps its committed items.
-  const CollectionConfig &config = (*m_collections)[collectionIndex];
-  QString mediaDir = SettingsUtils::expandConfigVariables(config.mediaDirectory, config.name);
-  QString uuid = CollectionUtils::computeCollectionUuid(config.name, mediaDir);
-
-  // Mark that we're rescanning so onItemCountLoaded knows to hide the overlay
-  m_isRescanInProgress = true;
-  m_pendingRescanCollectionIndex = collectionIndex;
-
-  // Disconnect any previous connection to avoid duplicate calls
-  if (m_cacheInvalidatedConnection) {
-    QObject::disconnect(m_cacheInvalidatedConnection);
+int NavigationManager::resolveRescanIndex(const QString &uuid, int hint) const {
+  if (hint >= 0 && hint < m_collections->size() &&
+      CollectionUtils::computeCollectionUuid(m_collections->at(hint)) == uuid) {
+    return hint;
   }
+  return CollectionUtils::indexForUuid(*m_collections, uuid);
+}
 
-  // Connect one-shot handler to proceed after cache invalidation completes.
-  // One-shot for OUR uuid, not for the first invalidation of anything: the
-  // signal is shared, and a background launcher-enrichment refresh
-  // invalidates OTHER collections' caches (Kartend-xkdxn's fix made that a
-  // routine occurrence). Reloading before this collection is marked stale
-  // could silently skip the rescan (Kartend-1fhgz).
-  m_cacheInvalidatedConnection =
-      QObject::connect(databaseMgr(), &DatabaseManager::cacheInvalidated, this,
-                       [this, uuid](const QString &invalidatedUuid) {
-                         if (invalidatedUuid != uuid) {
-                           return; // someone else's invalidation — keep waiting
-                         }
-                         // Disconnect immediately to ensure one-shot behavior
-                         QObject::disconnect(m_cacheInvalidatedConnection);
-                         m_cacheInvalidatedConnection = {};
+void NavigationManager::onRescanCacheInvalidated(const QString &uuid) {
+  const auto pending = m_pendingRescans.find(uuid);
+  if (pending == m_pendingRescans.end()) {
+    return; // unrelated invalidation or duplicate reply
+  }
+  const int hint = pending.value();
+  m_pendingRescans.erase(pending);
+  if (!appNotShuttingDown() || !m_collections || !databaseMgr()) {
+    return;
+  }
+  const int index = resolveRescanIndex(uuid, hint);
+  if (index < 0) {
+    return; // removed or renamed while the marker was in flight
+  }
+  auto context = reloadContext(index, m_collections->at(index));
+  // Preserve a displayed parent's normal aggregate scan. An off-screen
+  // request is for this root alone, not the scope of any visible query.
+  if (!m_currentCollectionIndex || index != *m_currentCollectionIndex) {
+    context.config.showAllSubcollectionItems = false;
+  }
+  ++m_dispatchedRescans[uuid];
+  databaseMgr()->rescanCollection(uuid, context, *m_collections);
+}
 
-                         if (m_pendingRescanCollectionIndex >= 0) {
-                           // Update overlay message now that scan is starting
-                           if (m_loadingOverlay) {
-                             m_loadingOverlay->setMessage("Rescanning collection...");
-                           }
+bool NavigationManager::viewIncludesCollection(int index) const {
+  if (!m_currentCollectionIndex || index < 0) {
+    return false;
+  }
+  const int current = *m_currentCollectionIndex;
+  if (current == index) {
+    return true;
+  }
+  const bool hasScope = m_hasItemsQueryContext && m_itemsQueryContext.currentIndex == current;
+  if (hasScope && m_itemsQueryContext.queryIncludeAllCollections &&
+      !m_itemsQueryContext.config.isPlaylist) {
+    return current >= 0 || (m_inRootView && !m_itemsQueryFilter.isEmpty());
+  }
+  return current >= 0 && current < m_collections->size() &&
+         (m_collections->at(current).showAllSubcollectionItems ||
+          (hasScope && m_itemsQueryContext.queryIncludeDescendants)) &&
+         getAllDescendantCollections(current).contains(index);
+}
 
-                           int idx = m_pendingRescanCollectionIndex;
-                           m_pendingRescanCollectionIndex = -1;
-
-                           safeReloadCollection(idx);
-                         }
-                       });
-
-  // Initiate async cache invalidation
-  databaseMgr()->invalidateCollectionCache(uuid);
+void NavigationManager::onRescanSettled(const QString &uuid) {
+  const auto active = m_dispatchedRescans.find(uuid);
+  if (active == m_dispatchedRescans.end() || --active.value() > 0) {
+    return;
+  }
+  m_dispatchedRescans.erase(active);
+  if (!appNotShuttingDown() || !m_collections || !databaseMgr()) {
+    return;
+  }
+  databaseMgr()->updateCachedCounts(*m_collections);
+  const int hint = m_hierarchyCache ? m_hierarchyCache->uuidToCollectionIndex(uuid) : -1;
+  if (!viewIncludesCollection(resolveRescanIndex(uuid, hint))) {
+    return;
+  }
+  if (*m_currentCollectionIndex == -1) {
+    // Home search has a query, but no host collection to reload.
+    filterItemsAllCollections(m_itemsQueryFilter);
+  } else {
+    scheduleReload(*m_currentCollectionIndex, CountPurpose::AfterScan);
+  }
 }
 
 // Safely reloads the specified collection and recenters the horizontal
@@ -183,6 +230,10 @@ void NavigationManager::forceRescanCollection(int collectionIndex) {
 // firing during search clear / settings apply) can cause repeated cleanup
 // calls, leaving m_totalItems at 0 and the grid empty while reloads churn.
 void NavigationManager::safeReloadCollection(int collectionIndex) {
+  scheduleReload(collectionIndex, CountPurpose::Foreground);
+}
+
+void NavigationManager::scheduleReload(int collectionIndex, CountPurpose purpose) {
   if (!m_collections || collectionIndex < 0 || collectionIndex >= (*m_collections).size()) {
     return;
   }
@@ -200,6 +251,7 @@ void NavigationManager::safeReloadCollection(int collectionIndex) {
     QObject::connect(&m_safeReloadTimer, &QTimer::timeout, this, [this]() {
       const int pendingIndex = m_pendingSafeReloadCollectionIndex;
       m_pendingSafeReloadCollectionIndex = -1;
+      const auto postScanHost = std::exchange(m_postScanReloadHost, std::nullopt);
 
       qCDebug(lcSearchDiag) << "safeReloadCollection firing idx=" << pendingIndex;
       qCWarning(lcScanFlow) << "safeReloadCollection timer FIRING idx=" << pendingIndex;
@@ -207,6 +259,14 @@ void NavigationManager::safeReloadCollection(int collectionIndex) {
       if (!m_collections || !databaseMgr() || !m_currentCollectionIndex || pendingIndex < 0 ||
           pendingIndex >= (*m_collections).size()) {
         return;
+      }
+      // A scan refresh must never follow the user into another view during debounce.
+      if (postScanHost) {
+        const auto &host = m_collections->at(pendingIndex);
+        if (pendingIndex != *m_currentCollectionIndex ||
+            std::pair{host.name, host.mediaDirectory} != *postScanHost) {
+          return;
+        }
       }
 
       // LAST possible moment to capture where the user actually is. Persisting
@@ -237,14 +297,7 @@ void NavigationManager::safeReloadCollection(int collectionIndex) {
         }
       }
 
-      CollectionContext context;
-      context.currentIndex = reloadIndex;
-      context.config = (*m_collections)[reloadIndex];
-      context.config.mediaDirectory =
-          SettingsUtils::expandConfigVariables(context.config.mediaDirectory, context.config.name);
-      context.config.artworkDirectory = SettingsUtils::expandConfigVariables(
-          context.config.artworkDirectory, context.config.name);
-      context.artworkDirectory = context.config.artworkDirectory;
+      auto context = reloadContext(reloadIndex, m_collections->at(reloadIndex));
       if (m_generalSettings) {
         context.sortMode = m_generalSettings->view.sortMode;
         context.excludeSubfoldersFromSort = m_generalSettings->view.excludeSubfoldersFromSort;
@@ -261,8 +314,14 @@ void NavigationManager::safeReloadCollection(int collectionIndex) {
       // a scroll area sized for the unfiltered set with mostly empty cells.
       // Carry over the prior scope flags so a search that was scoped to
       // descendants / all collections keeps that scope after the reload.
-      const QString activeFilter = m_searchBar ? m_searchBar->text().trimmed() : QString();
-      if (!activeFilter.isEmpty() && m_hasItemsQueryContext) {
+      const bool afterScan = postScanHost.has_value();
+      const bool keepScope =
+          m_hasItemsQueryContext && m_itemsQueryContext.currentIndex == reloadIndex;
+      QString activeFilter = m_searchBar ? m_searchBar->text().trimmed() : QString();
+      if (afterScan && keepScope && activeFilter.isEmpty()) {
+        activeFilter = m_itemsQueryFilter;
+      }
+      if ((!activeFilter.isEmpty() || afterScan) && keepScope) {
         context.queryIncludeDescendants = m_itemsQueryContext.queryIncludeDescendants;
         context.queryIncludeAllCollections = m_itemsQueryContext.queryIncludeAllCollections;
         if (m_itemsQueryContext.hasSubcollectionOverride) {
@@ -275,7 +334,8 @@ void NavigationManager::safeReloadCollection(int collectionIndex) {
 
       // Reload after cleanup has settled to avoid use-after-free and
       // re-entrancy issues when UI events fire during widget destruction.
-      requestItemCountForContext(context, activeFilter);
+      requestItemCountForContext(context, activeFilter,
+                                 afterScan ? CountPurpose::AfterScan : CountPurpose::Foreground);
 
       // Update toolbar title to reflect subfolder if navigated into one.
       updateItemsPageTitle(reloadIndex);
@@ -290,6 +350,12 @@ void NavigationManager::safeReloadCollection(int collectionIndex) {
   }
 
   m_pendingSafeReloadCollectionIndex = collectionIndex;
+  if (purpose == CountPurpose::AfterScan) {
+    const auto &host = m_collections->at(collectionIndex);
+    m_postScanReloadHost.emplace(host.name, host.mediaDirectory);
+  } else {
+    m_postScanReloadHost.reset();
+  }
 
   const bool alreadyScheduled = m_safeReloadTimer.isActive();
 

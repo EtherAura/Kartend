@@ -49,9 +49,16 @@ public:
                                            const QList<CollectionConfig> &allCollections) = 0;
   virtual void updateCachedCounts(const QList<CollectionConfig> &allCollections) = 0;
 
+  // Explicit rescans are independent of the active view's count and filter.
+  // rescanSettled is delivered even when the worker had nothing to scan.
+  virtual void rescanCollection(const QString &uuid, const CollectionContext &context,
+                                const QList<CollectionConfig> &allCollections) = 0;
+
+  enum class ScanPolicy { EnsureScanned, CountOnly };
   virtual void fetchItemCount(const CollectionContext &context,
                               const QList<CollectionConfig> &allCollections,
-                              const QString &filter = QString(), int requestToken = 0) = 0;
+                              const QString &filter = QString(), int requestToken = 0,
+                              ScanPolicy policy = ScanPolicy::EnsureScanned) = 0;
   virtual void fetchItemsRange(const CollectionContext &context,
                                const QList<CollectionConfig> &allCollections, int offset, int limit,
                                const QString &filter = QString()) = 0;
@@ -305,7 +312,8 @@ signals:
   /// keep painting a placeholder until the next collection switch, since the
   /// name-based directory cache has nothing to re-probe for it (Kartend-1js9j).
   void itemArtworkLinksChanged(const QString &collectionUuid, const QString &path);
-  void errorOccurred(const ErrorUtils::ErrorContext &error);
+  // A background scan failure is not a failure to load the displayed grid.
+  void errorOccurred(const ErrorUtils::ErrorContext &error, bool fromScanWorker = false);
   void cachedCountsUpdated();
   void scanProgress(int current, int total, const QString &collectionName);
   void scanStarting(const QString &collectionName, int estimatedItems);
@@ -314,6 +322,7 @@ signals:
   void collectionScanSummary(const QString &collectionUuid, int itemsScanned, int itemsApplied,
                              bool success);
   void cacheInvalidated(const QString &collectionUuid);
+  void rescanSettled(const QString &collectionUuid);
 
 public slots:
   virtual void cancelScan() = 0;

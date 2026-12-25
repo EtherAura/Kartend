@@ -61,9 +61,12 @@ public:
                                    const QList<CollectionConfig> &allCollections) override;
   void updateCachedCounts(const QList<CollectionConfig> &allCollections) override;
 
+  void rescanCollection(const QString &uuid, const CollectionContext &context,
+                        const QList<CollectionConfig> &allCollections) override;
   void fetchItemCount(const CollectionContext &context,
                       const QList<CollectionConfig> &allCollections,
-                      const QString &filter = QString(), int requestToken = 0) override;
+                      const QString &filter = QString(), int requestToken = 0,
+                      ScanPolicy policy = ScanPolicy::EnsureScanned) override;
   void fetchItemsRange(const CollectionContext &context,
                        const QList<CollectionConfig> &allCollections, int offset, int limit,
                        const QString &filter = QString()) override;
@@ -80,7 +83,7 @@ public:
                                const QList<CollectionConfig> &allCollections,
                                const QString &filePath) override;
 
-  // Clears cached items for a collection to force a fresh rescan
+  // Marks a collection stale without deleting its committed items.
   void invalidateCollectionCache(const QString &collectionUuid) override;
 
   [[nodiscard]] int getCollectionIndexForFile(const QString &filePath) const override;

@@ -68,6 +68,15 @@ private slots:
   // since Kartend-xkdxn) and fire only on its own uuid's echo.
   void testForceRescanWaitsForItsOwnCacheInvalidation();
   void testWatchedRescanKeepsUsage();
+  void testWatchedRescanAtHome();
+  void testOverlappingOffscreenRescans();
+  void testRescanAfterCollectionEdits();
+  void testOffscreenRescanSettlement_data();
+  void testOffscreenRescanSettlement();
+  void testRescanViewScope_data();
+  void testRescanViewScope();
+  void testRescanAfterClearedSearch_data();
+  void testRescanAfterClearedSearch();
   void testManualRescan_data();
   void testManualRescan();
 
