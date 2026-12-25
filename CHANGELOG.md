@@ -25,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Usage Statistics** now tells you when it can't read the library instead
+  of showing zero launches. It keeps the last figures and no longer creates
+  a blank database if yours is missing.
 - If you launch the same item twice in quick succession, **Recent** and
   your play statistics now use the latest launch time.
 - Kartend now flags folders and symbolic links to folders in the launch preview

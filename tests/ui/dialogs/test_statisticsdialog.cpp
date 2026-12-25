@@ -13,6 +13,7 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QLabel>
+#include <QLocale>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QSqlDatabase>
@@ -150,6 +151,18 @@ const QStringList kMostPlayedHeaders{"Item", "Collection", "Plays", "Time", "Las
 const QStringList kNeverPlayedHeaders{"Item", "Collection"};
 const QStringList kByCollectionHeaders{"Collection", "Items", "Launches", "Time"};
 const QStringList kHistoryHeaders{"Launched at", "Item", "Collection", "Path"};
+const QString kReadError =
+    QStringLiteral("Could not read statistics. Any figures shown have not been updated.");
+
+bool showsLabel(const QWidget &dialog, const QString &text) {
+  const auto labels = dialog.findChildren<QLabel *>();
+  for (const auto *label : labels) {
+    if (label->isVisibleTo(&dialog) && label->text() == text) {
+      return true;
+    }
+  }
+  return false;
+}
 
 } // namespace
 
@@ -161,6 +174,8 @@ private slots:
   void cleanup();
 
   void rendersSeededStatsAcrossTrees();
+  void failedFirstLoadDoesNotShowEmptyLibrary();
+  void failedRefreshKeepsFiguresUntilSuccessfulRetry();
   void neverPlayedZeroSummary_data();
   void neverPlayedZeroSummary();
   void neverPlayedSummaryReportsTotalWhenCapped();
@@ -295,6 +310,75 @@ void TestStatisticsDialog::rendersSeededStatsAcrossTrees() {
   QVERIFY(!sawVisibleRuntimeNote);
 }
 
+void TestStatisticsDialog::failedFirstLoadDoesNotShowEmptyLibrary() {
+  QSqlQuery q(m_db);
+  QVERIFY2(q.exec(QStringLiteral("DROP TABLE items")), qPrintable(q.lastError().text()));
+  GeneralSettings settings;
+  CountingSettingsManager sm;
+  StatisticsDialog dlg(&m_dbManager, &m_collections, true, &settings, &sm);
+
+  QTRY_VERIFY(showsLabel(dlg, kReadError));
+  // Include the history counter and never-played summary on the inactive tabs.
+  const auto labels = dlg.findChildren<QLabel *>();
+  for (const auto *label : labels) {
+    QVERIFY(label->text() != QLocale().toString(0));
+    QVERIFY(label->text() != QStringLiteral("0s"));
+    QVERIFY(label->text() !=
+            QStringLiteral("Every item in your library has been launched at least once."));
+  }
+}
+
+void TestStatisticsDialog::failedRefreshKeepsFiguresUntilSuccessfulRetry() {
+  const QString path = QStringLiteral("/g/one");
+  const QString name = QStringLiteral("Alpha");
+  insertItem(m_db, m_uuid, path, name);
+  QVERIFY(UsageStatsStore::recordLaunch(m_db, m_uuid, path).isOk());
+  QVERIFY(UsageStatsStore::recordLaunch(m_db, m_uuid, path).isOk());
+  QVERIFY(HistoryStore::recordLaunch(m_db, m_uuid, path, name).isOk());
+
+  GeneralSettings settings;
+  CountingSettingsManager sm;
+  StatisticsDialog dlg(&m_dbManager, &m_collections, true, &settings, &sm);
+  auto *mostPlayed = treeWithHeaders(dlg, kMostPlayedHeaders);
+  auto *history = treeWithHeaders(dlg, kHistoryHeaders);
+  QVERIFY(mostPlayed && history);
+  QPushButton *refresh = nullptr;
+  const auto buttons = dlg.findChildren<QPushButton *>();
+  for (auto *button : buttons) {
+    if (button->text() == QStringLiteral("Refresh")) {
+      refresh = button;
+      break;
+    }
+  }
+  QVERIFY(refresh);
+  QTRY_COMPARE(history->topLevelItemCount(), 1);
+  QVERIFY(!showsLabel(dlg, kReadError));
+  QVERIFY(showsLabel(dlg, QLocale().toString(2))); // Only Total launches is 2.
+
+  // The usage queries can read a third launch, but the history SELECT fails.
+  // Neither a partial update nor an empty replacement should reach the dialog.
+  QVERIFY(UsageStatsStore::recordLaunch(m_db, m_uuid, path).isOk());
+  QSqlQuery q(m_db);
+  QVERIFY2(q.exec(QStringLiteral("ALTER TABLE launch_history RENAME TO saved_history")),
+           qPrintable(q.lastError().text()));
+  refresh->click();
+  QTRY_VERIFY(showsLabel(dlg, kReadError));
+  QVERIFY(showsLabel(dlg, QLocale().toString(2)));
+  QCOMPARE(mostPlayed->topLevelItemCount(), 1);
+  QCOMPARE(mostPlayed->topLevelItem(0)->data(2, Qt::UserRole).toLongLong(), 2);
+  QCOMPARE(history->topLevelItemCount(), 1);
+
+  QVERIFY2(q.exec(QStringLiteral("ALTER TABLE saved_history RENAME TO launch_history")),
+           qPrintable(q.lastError().text()));
+  QVERIFY(HistoryStore::recordLaunch(m_db, m_uuid, path, name).isOk());
+  refresh->click();
+  QTRY_COMPARE(history->topLevelItemCount(), 2);
+  QVERIFY(!showsLabel(dlg, kReadError));
+  QVERIFY(showsLabel(dlg, QLocale().toString(3)));
+  QCOMPARE(mostPlayed->topLevelItemCount(), 1);
+  QCOMPARE(mostPlayed->topLevelItem(0)->data(2, Qt::UserRole).toLongLong(), 3);
+}
+
 void TestStatisticsDialog::neverPlayedZeroSummary_data() {
   QTest::addColumn<bool>("hasLaunchedItem");
   QTest::newRow("empty-library") << false;
@@ -327,6 +411,11 @@ void TestStatisticsDialog::neverPlayedZeroSummary() {
   QTRY_COMPARE(summary->text(),
                QStringLiteral("Every item in your library has been launched at least once."));
   QCOMPARE(tree->topLevelItemCount(), 0);
+  QVERIFY(!showsLabel(dlg, kReadError));
+  if (!hasLaunchedItem) {
+    QVERIFY(showsLabel(dlg, QLocale().toString(0)));
+    QVERIFY(showsLabel(dlg, QStringLiteral("0s")));
+  }
 }
 
 void TestStatisticsDialog::neverPlayedSummaryReportsTotalWhenCapped() {

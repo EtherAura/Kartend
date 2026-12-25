@@ -62,6 +62,12 @@ void StatisticsDialog::setupUI() {
   mainLayout->setSpacing(10);
   mainLayout->setContentsMargins(12, 12, 12, 12);
 
+  m_readError =
+      new QLabel(tr("Could not read statistics. Any figures shown have not been updated."), this);
+  m_readError->setWordWrap(true);
+  m_readError->hide();
+  mainLayout->addWidget(m_readError);
+
   // Header: aggregate counters split across two side-by-side forms so the
   // wider dialog isn't dominated by a single narrow column. Bold values +
   // dim labels match the metadata sidebar's typographic rhythm.
@@ -319,7 +325,7 @@ void StatisticsDialog::refresh() {
 
   // Run every stats query off the UI thread (Kartend-umwix part B).
   // StatisticsService::gather opens its own read-only SQLite connection to the
-  // same file; WAL mode lets it read a consistent snapshot concurrently with the
+  // same file; WAL mode lets it read committed data concurrently with the
   // main connection's writes. Recency cutoff (UTC ISO-8601, matching
   // recordLaunch()'s format) is computed here so the worker stays a pure value
   // function. Supersede any in-flight load so a rapid re-refresh can't paint
@@ -346,6 +352,10 @@ void StatisticsDialog::refresh() {
 }
 
 void StatisticsDialog::applyStatsSnapshot(const StatsSnapshot &snap) {
+  m_readError->setVisible(!snap.ok);
+  if (!snap.ok) {
+    return; // Keep the last successful figures, or leave the first load blank.
+  }
   populateAggregate(snap.agg, snap.played7Days);
   populateMostPlayed(snap.topPlayed);
   populateRecentlyPlayed(snap.recentlyPlayed);
