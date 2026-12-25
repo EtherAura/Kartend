@@ -164,6 +164,25 @@ private slots:
   // round-trip only; layout is covered by the tests above.
   void justification_roundTripsPerCollectionThroughIni();
   void justification_switchingCollectionsRestoresPanelRows();
+
+  // Kartend-jdu7f: the sidebar's inner edge is a drag zone over the tree. Only
+  // a left press or left double click there starts a drag, and only a left
+  // release ends and saves it. Any other press, hiding the panel or moving it
+  // to the other side drops the drag without saving, so the next click on a row
+  // opens that row.
+  void sidebarEdge_rightPressLeavesTheNextRowClickAlone();
+  void sidebarEdge_rightClickWithoutMenuSavesNothing_data();
+  void sidebarEdge_rightClickWithoutMenuSavesNothing();
+  void sidebarEdge_togglingThePanelMidDragDropsTheDrag();
+  void sidebarEdge_doubleClickDragsInsteadOfOpeningTheRow();
+  void sidebarEdge_leftDragResizesAndSavesEveryCollection_data();
+  void sidebarEdge_leftDragResizesAndSavesEveryCollection();
+  void sidebarEdge_onlyTheLeftReleaseEndsTheDrag();
+  void sidebarEdge_otherPressMidDragDropsTheDrag_data();
+  void sidebarEdge_otherPressMidDragDropsTheDrag();
+  void sidebarEdge_hidingOrMovingThePanelDropsTheDrag_data();
+  void sidebarEdge_hidingOrMovingThePanelDropsTheDrag();
+  void sidebarEdge_droppedDragNeverReachesTheRows();
 };
 
 #endif // TEST_COLLECTIONTREEPANEL_H

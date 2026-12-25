@@ -1,6 +1,7 @@
 #include "collectiontreecontroller.h"
 
 #include <algorithm>
+#include <utility>
 
 #include <QAbstractScrollArea>
 #include <QApplication>
@@ -1297,6 +1298,8 @@ void CollectionTreeController::setupPanel() {
   }
   m_tree->setItemDelegateForColumn(0, new TreeIconDelegate(m_tree));
   m_stickyRootHeader = new StickyRootHeader(m_tree);
+  // It keeps its presses to itself, and those end a width drag too.
+  m_stickyRootHeader->installEventFilter(this);
   if (QScrollBar *vbar = m_tree->verticalScrollBar()) {
     connect(vbar, &QScrollBar::valueChanged, this,
             [this]() { syncStickyRoot(m_stickyRootHeader); });
@@ -1371,6 +1374,8 @@ void CollectionTreeController::insertPanelAt(DetailsPanePosition position,
       mode == m_insertedMode) {
     return;
   }
+  // A width drag measures from the edge it started on, which is about to move.
+  m_resizingPanel = false;
   // setParent() below hides the widget, and a mode switch must not silently
   // close a panel the collection wants open.
   const bool wasVisible = isPanelVisible();
@@ -1725,10 +1730,26 @@ bool CollectionTreeController::eventFilter(QObject *watched, QEvent *event) {
     }
     return false;
   }
+  const bool isPress =
+      event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonDblClick;
+  if (m_stickyRootHeader && watched == m_stickyRootHeader) {
+    if (isPress) {
+      m_resizingPanel = false;
+      m_dragPressWithheld = false;
+    }
+    return false;
+  }
   const bool fromTree =
       (m_tree && watched == m_tree) || (m_treeViewport && watched == m_treeViewport);
   if (!fromTree || !m_panel) {
     return QObject::eventFilter(watched, event);
+  }
+  // Qt tells the tree whenever the panel goes off screen: toggled off, a
+  // collection without a sidebar, reparented, window hidden. The release that
+  // would have ended a drag then goes elsewhere (Kartend-jdu7f).
+  if (event->type() == QEvent::Hide) {
+    m_resizingPanel = false;
+    return false;
   }
   // Inner edge = the one facing the content view: the panel's right when
   // docked Left, its left when docked Right.
@@ -1752,26 +1773,37 @@ bool CollectionTreeController::eventFilter(QObject *watched, QEvent *event) {
     if (source) {
       source->setCursor(inGripZone(move->pos()) ? Qt::SplitHCursor : Qt::ArrowCursor);
     }
-    return false; // never swallow plain hover
+    // Never swallow plain hover. With the left button still down after a dropped
+    // drag it is not hover: the tree would select rows along the way and miss
+    // the next click.
+    return m_dragPressWithheld && (move->buttons() & Qt::LeftButton);
   }
-  if (event->type() == QEvent::MouseButtonPress) {
+  if (isPress) {
+    // Only the left button drags, and a quick second press arrives as a double
+    // click. Every other press belongs to the row under it, and drops a drag
+    // whose release never came, or that release would be taken from the row
+    // (Kartend-jdu7f).
     auto *press = static_cast<QMouseEvent *>(event);
-    if (!inGripZone(press->pos())) {
-      return false; // a normal click on a row
+    const bool left = press->button() == Qt::LeftButton;
+    m_resizingPanel = left && inGripZone(press->pos());
+    if (left) m_dragPressWithheld = m_resizingPanel;
+    if (!m_resizingPanel) {
+      return false;
     }
-    m_resizingPanel = true;
-  } else if (!m_resizingPanel &&
-             (event->type() == QEvent::MouseMove || event->type() == QEvent::MouseButtonRelease)) {
-    return false;
-  }
-  switch (event->type()) {
-  case QEvent::MouseButtonPress: {
-    auto *me = static_cast<QMouseEvent *>(event);
-    if (me->button() != Qt::LeftButton) break;
-    m_dragStartX = me->globalPosition().toPoint().x();
+    m_dragStartX = press->globalPosition().toPoint().x();
     m_dragStartWidth = m_panel->width();
     return true;
   }
+  if (!m_resizingPanel) {
+    // A dropped drag's own release saves nothing, and must not count as a click
+    // on the row beside it either.
+    if (event->type() == QEvent::MouseButtonRelease &&
+        static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton) {
+      return std::exchange(m_dragPressWithheld, false);
+    }
+    return QObject::eventFilter(watched, event);
+  }
+  switch (event->type()) {
   case QEvent::MouseMove: {
     auto *me = static_cast<QMouseEvent *>(event);
     if (!(me->buttons() & Qt::LeftButton)) break;
@@ -1784,6 +1816,7 @@ bool CollectionTreeController::eventFilter(QObject *watched, QEvent *event) {
     return true;
   }
   case QEvent::MouseButtonRelease: {
+    if (static_cast<QMouseEvent *>(event)->button() != Qt::LeftButton) break;
     // Persist the settled width on the ACTIVE collection — same ownership
     // rule as toggleVisible: on the root view the resize is live-only,
     // because there is no collection to remember it on.
@@ -1807,6 +1840,7 @@ bool CollectionTreeController::eventFilter(QObject *watched, QEvent *event) {
       }
     }
     m_resizingPanel = false;
+    m_dragPressWithheld = false;
     // The icon width cap derives from the panel width — re-bake at the
     // settled size (not per move event; decode cost belongs on release).
     refreshIcons();

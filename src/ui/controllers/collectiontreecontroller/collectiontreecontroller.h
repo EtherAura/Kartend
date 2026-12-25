@@ -214,9 +214,14 @@ private:
   /// The root row pinned to the top of the tree while it scrolls. Typed as
   /// QWidget because the concrete class is file-local to the .cpp.
   QWidget *m_stickyRootHeader = nullptr;
-  /// True between press and release inside the tree's inner-edge drag
-  /// zone. Without it a plain click on a row would be read as a resize.
+  /// True from a left press (or double click) inside the tree's inner-edge drag
+  /// zone until the left release. Without it a plain click on a row would be
+  /// read as a resize. Any other press, the panel going off screen and a new
+  /// dock position clear it early: the drag is dropped and its width not saved.
   bool m_resizingPanel = false;
+  /// The left press that started the last drag was kept from the tree. Outlives
+  /// a dropped drag, so the tree is not handed the rest of that press either.
+  bool m_dragPressWithheld = false;
   int m_dragStartX = 0;
   int m_dragStartWidth = 0;
   /// Active collection's icon display options (user request 2026-08-17),

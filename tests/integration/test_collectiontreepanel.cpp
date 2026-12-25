@@ -23,6 +23,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QComboBox>
+#include <QContextMenuEvent>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -33,7 +34,9 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QListWidget>
+#include <QMap>
 #include <QMenu>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPushButton>
 #include <QScopeGuard>
@@ -51,7 +54,9 @@
 #include <QWheelEvent>
 #include <QWidget>
 
+#include <algorithm>
 #include <functional>
+#include <memory>
 #include <optional>
 
 void TestCollectionTreePanel::hiddenTree_leavesNoIndicatorBehind() {
@@ -2864,4 +2869,455 @@ void TestCollectionTreePanel::justification_switchingCollectionsRestoresPanelRow
                 navRow->indexOf(panel) >= 0 && paneRow->indexOf(panel) == -1 &&
                 navRow->indexOf(pane) == -1);
   }
+}
+
+namespace {
+const QString kFirst = QStringLiteral("First");
+const QString kSecond = QStringLiteral("Second");
+const QString kThird = QStringLiteral("Third");
+const QString kPlaylists = QStringLiteral("Playlists");
+
+/// Kartend-jdu7f: a real window, open on "First", whose three collections all
+/// have different sidebar widths. The pinned header covers the row of "First",
+/// so the tests press beside "Second" and click "Third". Mouse events go to the
+/// tree's viewport, which is where Qt delivers them.
+class SidebarEdgeWindow {
+public:
+  using Adjust = std::function<void(QList<CollectionConfig> &)>;
+
+  /// @p adjust may edit the collections before they are saved.
+  explicit SidebarEdgeWindow(const Adjust &adjust = {}) {
+    QList<CollectionConfig> seeded;
+    int width = 220;
+    for (const QString &name : {kFirst, kSecond, kThird}) {
+      QDir(m_media.path()).mkdir(name);
+      CollectionConfig cfg;
+      cfg.name = name;
+      cfg.type = QStringLiteral("video");
+      cfg.mediaDirectory = QDir(m_media.path()).filePath(name);
+      cfg.extensions = QStringList{QStringLiteral("mp4")};
+      QFile clip(QDir(cfg.mediaDirectory).filePath(QStringLiteral("clip.mp4")));
+      if (!clip.open(QIODevice::WriteOnly) || clip.write("fake video bytes") != 16) {
+        qFatal("failed to write the sample media");
+      }
+      cfg.collectionTree.treeVisible = true;
+      cfg.collectionTree.treeWidth = width;
+      width += 40;
+      seeded.append(cfg);
+    }
+    if (adjust) adjust(seeded);
+    m_fixture = std::make_unique<KartendTest::MainWindowFixture>([&seeded]() {
+      ApplicationContext seedCtx;
+      SettingsManager seedSettings(&seedCtx);
+      GeneralSettings settings;
+      settings.startup.firstRunComplete = true;
+      settings.startup.startupCollection = kFirst;
+      if (seedSettings.saveGeneralSettings(settings).isError() ||
+          seedSettings.saveCollections(seeded).isError()) {
+        qFatal("failed to seed the sandbox collection INI");
+      }
+    });
+  }
+
+  /// Shows the window and waits for "First", every row and the final layout.
+  [[nodiscard]] bool open() {
+    win = m_fixture->window();
+    if (!win) return false;
+    controller = win->findChild<CollectionTreeController *>();
+    panel = win->findChild<QWidget *>(QStringLiteral("collectionTreePanel"));
+    tree = win->findChild<QTreeWidget *>(QStringLiteral("collectionTreeWidget"));
+    if (!controller || !panel || !tree) return false;
+    // The window's own wiring, plus a count of the save requests.
+    CollectionTreeControllerSetup setup;
+    setup.ctx = &win->getAppContext();
+    setup.mainLayout = win->m_mainHorizontalLayout;
+    setup.panelParent = win->m_mainContentWidget;
+    setup.fullHeightLayout = win->m_sidebarRowLayout;
+    setup.toolbarColumnWidget = win->m_toolbarColumnWidget;
+    setup.persistCollections = [this]() {
+      ++saves;
+      win->requestDebouncedCollectionsSave();
+    };
+    controller->setupReferences(setup);
+
+    win->show();
+    if (!QTest::qWaitForWindowExposed(win)) return false;
+    return QTest::qWaitFor(
+        [this]() {
+          return activeName() == kFirst && row(kSecond) && row(kThird) && row(kPlaylists) &&
+                 panel->isVisible() && panel->width() == widths().value(kFirst) &&
+                 tree->width() == panel->width() && usable(besideRow(kSecond)) &&
+                 usable(onRow(kThird));
+        },
+        10000);
+  }
+
+  [[nodiscard]] QString activeName() const {
+    const int index = win->m_currentCollectionIndex;
+    return index >= 0 && index < win->m_collections.size() ? win->m_collections.at(index).name
+                                                           : QString{};
+  }
+  [[nodiscard]] bool waitForActive(const QString &name) const {
+    return QTest::qWaitFor([&]() { return activeName() == name; }, 10000);
+  }
+  [[nodiscard]] QMap<QString, int> widths() const {
+    QMap<QString, int> result;
+    for (const CollectionConfig &cfg : win->m_collections) {
+      result[cfg.name] = cfg.collectionTree.treeWidth;
+    }
+    return result;
+  }
+  [[nodiscard]] int indexOf(const QString &name) const {
+    for (int i = 0; i < win->m_collections.size(); ++i) {
+      if (win->m_collections.at(i).name == name) return i;
+    }
+    return -1;
+  }
+
+  [[nodiscard]] QTreeWidgetItem *row(const QString &name) const {
+    const QList<QTreeWidgetItem *> found = tree->findItems(name, Qt::MatchExactly);
+    return found.size() == 1 ? found.constFirst() : nullptr;
+  }
+  [[nodiscard]] QPoint onRow(const QString &name) const {
+    return {tree->viewport()->width() / 2, tree->visualItemRect(row(name)).center().y()};
+  }
+  /// In the drag zone, level with the row @p name.
+  [[nodiscard]] QPoint besideRow(const QString &name) const { return inZone(onRow(name).y()); }
+  [[nodiscard]] QPoint inZone(int y) const {
+    const bool right = controller->activeDockPosition() == DetailsPanePosition::Right;
+    return {right ? 3 : tree->viewport()->width() - 3, y};
+  }
+  /// On screen, and not under the pinned header.
+  [[nodiscard]] bool usable(const QPoint &pos) const {
+    return tree->viewport()->rect().contains(pos) && !tree->viewport()->childAt(pos);
+  }
+
+  void send(QEvent::Type type, const QPoint &pos, Qt::MouseButton button, Qt::MouseButtons held,
+            QWidget *target = nullptr) const {
+    QWidget *receiver = target ? target : tree->viewport();
+    QMouseEvent event(type, QPointF(pos), QPointF(receiver->mapToGlobal(pos)), button, held,
+                      Qt::NoModifier);
+    QApplication::sendEvent(receiver, &event);
+  }
+  void press(const QPoint &pos, Qt::MouseButton button = Qt::LeftButton) const {
+    send(QEvent::MouseButtonPress, pos, button, button);
+  }
+  void release(const QPoint &pos, Qt::MouseButton button = Qt::LeftButton) const {
+    send(QEvent::MouseButtonRelease, pos, button, Qt::NoButton);
+  }
+  void doubleClick(const QPoint &pos) const {
+    send(QEvent::MouseButtonDblClick, pos, Qt::LeftButton, Qt::LeftButton);
+  }
+  void dragTo(const QPoint &pos) const {
+    send(QEvent::MouseMove, pos, Qt::NoButton, Qt::LeftButton);
+  }
+  void click(const QPoint &pos) const {
+    press(pos);
+    release(pos);
+  }
+
+  MainWindow *win = nullptr;
+  CollectionTreeController *controller = nullptr;
+  QWidget *panel = nullptr;
+  QTreeWidget *tree = nullptr;
+  int saves = 0;
+
+private:
+  QTemporaryDir m_media;
+  std::unique_ptr<KartendTest::MainWindowFixture> m_fixture;
+};
+} // namespace
+
+void TestCollectionTreePanel::sidebarEdge_rightPressLeavesTheNextRowClickAlone() {
+  SidebarEdgeWindow edge;
+  QVERIFY(edge.open());
+  const QMap<QString, int> before = edge.widths();
+  QVERIFY(before.value(kFirst) != before.value(kThird));
+
+  const QPoint pos = edge.besideRow(kSecond);
+  edge.press(pos, Qt::RightButton);
+  // The platform follows a right press with a context menu event. The menu runs
+  // its own event loop and takes the release, so close it from a timer.
+  bool menuOpened = false;
+  QTimer closer;
+  connect(&closer, &QTimer::timeout, &closer, [&]() {
+    if (auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget())) {
+      menuOpened = true;
+      menu->close();
+    }
+  });
+  closer.start(10);
+  QContextMenuEvent menuEvent(QContextMenuEvent::Mouse, pos,
+                              edge.tree->viewport()->mapToGlobal(pos));
+  QApplication::sendEvent(edge.tree->viewport(), &menuEvent);
+  closer.stop();
+  QVERIFY2(menuOpened, "a right press beside a row must still open the row's menu");
+
+  edge.click(edge.onRow(kThird));
+  QVERIFY2(edge.waitForActive(kThird), "the click after the right press must open its row");
+  QCOMPARE(edge.widths(), before);
+  QCOMPARE(edge.saves, 0);
+}
+
+void TestCollectionTreePanel::sidebarEdge_rightClickWithoutMenuSavesNothing_data() {
+  QTest::addColumn<bool>("overHeading");
+  QTest::newRow("Playlists heading") << true;
+  QTest::newRow("empty area") << false;
+}
+
+void TestCollectionTreePanel::sidebarEdge_rightClickWithoutMenuSavesNothing() {
+  QFETCH(bool, overHeading);
+  SidebarEdgeWindow edge;
+  QVERIFY(edge.open());
+  const QMap<QString, int> before = edge.widths();
+
+  const QPoint pos =
+      overHeading ? edge.besideRow(kPlaylists) : edge.inZone(edge.tree->viewport()->height() - 5);
+  QVERIFY(edge.usable(pos));
+  QCOMPARE(edge.tree->itemAt(pos), overHeading ? edge.row(kPlaylists) : nullptr);
+  edge.press(pos, Qt::RightButton);
+  edge.release(pos, Qt::RightButton);
+
+  QCOMPARE(edge.widths(), before);
+  QCOMPARE(edge.saves, 0);
+  QCOMPARE(edge.panel->width(), before.value(kFirst));
+}
+
+void TestCollectionTreePanel::sidebarEdge_togglingThePanelMidDragDropsTheDrag() {
+  SidebarEdgeWindow edge;
+  QVERIFY(edge.open());
+  const QMap<QString, int> before = edge.widths();
+
+  const QPoint start = edge.besideRow(kSecond);
+  edge.press(start);
+  edge.dragTo(start + QPoint(30, 0));
+  QCOMPARE(edge.panel->width(), before.value(kFirst) + 30);
+  edge.controller->toggleVisible();
+  QVERIFY(!edge.panel->isVisible());
+  edge.controller->toggleVisible();
+  QVERIFY(edge.panel->isVisible());
+
+  edge.click(edge.onRow(kThird));
+  QVERIFY2(edge.waitForActive(kThird), "the click after the interrupted drag must open its row");
+  QCOMPARE(edge.widths(), before);
+}
+
+void TestCollectionTreePanel::sidebarEdge_doubleClickDragsInsteadOfOpeningTheRow() {
+  SidebarEdgeWindow edge;
+  QVERIFY(edge.open());
+  // Every way a row opens starts with one of these two signals.
+  const QSignalSpy clicked(edge.tree, &QTreeWidget::itemClicked);
+  const QSignalSpy activated(edge.tree, &QTreeWidget::itemActivated);
+  const int startWidth = edge.panel->width();
+  const QPoint pos = edge.besideRow(kSecond);
+
+  edge.click(pos);
+  edge.doubleClick(pos);
+  edge.release(pos);
+  QCOMPARE(clicked.count(), 0);
+  QCOMPARE(activated.count(), 0);
+  QCOMPARE(edge.activeName(), kFirst);
+  QCOMPARE(edge.panel->width(), startWidth);
+
+  edge.click(pos);
+  edge.doubleClick(pos);
+  edge.dragTo(pos + QPoint(40, 0));
+  QCOMPARE(edge.panel->width(), startWidth + 40);
+  edge.release(pos + QPoint(40, 0));
+  QCOMPARE(clicked.count(), 0);
+  QCOMPARE(activated.count(), 0);
+  QCOMPARE(edge.activeName(), kFirst);
+  QCOMPARE(edge.widths().value(kThird), startWidth + 40);
+}
+
+void TestCollectionTreePanel::sidebarEdge_leftDragResizesAndSavesEveryCollection_data() {
+  QTest::addColumn<DetailsPanePosition>("side");
+  QTest::newRow("left") << DetailsPanePosition::Left;
+  QTest::newRow("right") << DetailsPanePosition::Right;
+}
+
+void TestCollectionTreePanel::sidebarEdge_leftDragResizesAndSavesEveryCollection() {
+  QFETCH(DetailsPanePosition, side);
+  SidebarEdgeWindow edge([side](QList<CollectionConfig> &collections) {
+    for (CollectionConfig &cfg : collections) {
+      cfg.collectionTree.treePosition = side;
+    }
+  });
+  QVERIFY(edge.open());
+  const int settled = edge.panel->width() + 50;
+  const QPoint start = edge.besideRow(kSecond);
+  const QPoint end = start + QPoint(side == DetailsPanePosition::Right ? -50 : 50, 0);
+
+  edge.press(start);
+  edge.dragTo(end);
+  QCOMPARE(edge.panel->width(), settled);
+  QCOMPARE(edge.saves, 0);
+  edge.release(end);
+  QCOMPARE(edge.panel->width(), settled);
+  QCOMPARE(edge.saves, 1);
+  const QMap<QString, int> live = edge.widths();
+  for (const QString &name : {kFirst, kSecond, kThird}) {
+    QCOMPARE(live.value(name), settled);
+  }
+
+  // The debounced save reaches the INI for all three.
+  QTRY_VERIFY_WITH_TIMEOUT(([settled]() {
+                             ApplicationContext readCtx;
+                             SettingsManager reader(&readCtx);
+                             QList<CollectionConfig> saved;
+                             reader.loadCollections(saved);
+                             return saved.size() == 3 &&
+                                    std::all_of(saved.cbegin(), saved.cend(),
+                                                [settled](const CollectionConfig &cfg) {
+                                                  return cfg.collectionTree.treeWidth == settled;
+                                                });
+                           }()),
+                           10000);
+
+  // The drag is over: a click opens its row.
+  edge.click(edge.onRow(kThird));
+  QVERIFY(edge.waitForActive(kThird));
+}
+
+void TestCollectionTreePanel::sidebarEdge_onlyTheLeftReleaseEndsTheDrag() {
+  SidebarEdgeWindow edge;
+  QVERIFY(edge.open());
+  const QMap<QString, int> before = edge.widths();
+  const QPoint start = edge.besideRow(kSecond);
+
+  edge.press(start);
+  edge.dragTo(start + QPoint(20, 0));
+  edge.send(QEvent::MouseButtonRelease, start + QPoint(20, 0), Qt::RightButton, Qt::LeftButton);
+  QCOMPARE(edge.widths(), before);
+  QCOMPARE(edge.saves, 0);
+  edge.dragTo(start + QPoint(35, 0));
+  QCOMPARE(edge.panel->width(), before.value(kFirst) + 35);
+  edge.release(start + QPoint(35, 0));
+  QCOMPARE(edge.widths().value(kThird), before.value(kFirst) + 35);
+  QCOMPARE(edge.saves, 1);
+}
+
+void TestCollectionTreePanel::sidebarEdge_otherPressMidDragDropsTheDrag_data() {
+  QTest::addColumn<QEvent::Type>("type");
+  QTest::addColumn<Qt::MouseButton>("button");
+  QTest::addColumn<QString>("where");
+  QTest::newRow("left press on a row")
+      << QEvent::MouseButtonPress << Qt::LeftButton << QStringLiteral("row");
+  QTest::newRow("right press on a row")
+      << QEvent::MouseButtonPress << Qt::RightButton << QStringLiteral("row");
+  QTest::newRow("middle press in the zone")
+      << QEvent::MouseButtonPress << Qt::MiddleButton << QStringLiteral("zone");
+  QTest::newRow("right double click in the zone")
+      << QEvent::MouseButtonDblClick << Qt::RightButton << QStringLiteral("zone");
+  QTest::newRow("left double click on a row")
+      << QEvent::MouseButtonDblClick << Qt::LeftButton << QStringLiteral("row");
+  QTest::newRow("left press on the pinned header")
+      << QEvent::MouseButtonPress << Qt::LeftButton << QStringLiteral("header");
+}
+
+void TestCollectionTreePanel::sidebarEdge_otherPressMidDragDropsTheDrag() {
+  QFETCH(QEvent::Type, type);
+  QFETCH(Qt::MouseButton, button);
+  QFETCH(QString, where);
+  SidebarEdgeWindow edge;
+  QVERIFY(edge.open());
+  const QMap<QString, int> before = edge.widths();
+
+  const QPoint start = edge.besideRow(kSecond);
+  edge.press(start);
+  edge.dragTo(start + QPoint(30, 0));
+  const int dragged = edge.panel->width();
+  QCOMPARE(dragged, before.value(kFirst) + 30);
+
+  const QSignalSpy clicked(edge.tree, &QTreeWidget::itemClicked);
+  QWidget *header = nullptr;
+  QPoint pos = where == QLatin1String("zone") ? start : edge.onRow(kSecond);
+  if (where == QLatin1String("header")) {
+    pos = QPoint(20, 5);
+    header = edge.tree->viewport()->childAt(pos);
+    QVERIFY(header);
+  }
+  edge.send(type, pos, button, button, header);
+  edge.send(QEvent::MouseMove, pos + QPoint(9, 0), Qt::NoButton, Qt::LeftButton, header);
+  QCOMPARE(edge.panel->width(), dragged);
+  edge.send(QEvent::MouseButtonRelease, pos, Qt::LeftButton, Qt::NoButton, header);
+  QCOMPARE(edge.widths(), before);
+  QCOMPARE(edge.saves, 0);
+  // With another button, that release is still the drag's own: no row opens.
+  if (button != Qt::LeftButton) QCOMPARE(clicked.count(), 0);
+}
+
+void TestCollectionTreePanel::sidebarEdge_hidingOrMovingThePanelDropsTheDrag_data() {
+  QTest::addColumn<QString>("interruption");
+  QTest::newRow("collection without a sidebar") << QStringLiteral("switch");
+  QTest::newRow("panel hidden directly") << QStringLiteral("hide");
+  QTest::newRow("window hidden") << QStringLiteral("window");
+  QTest::newRow("dock side changed") << QStringLiteral("dock");
+}
+
+void TestCollectionTreePanel::sidebarEdge_hidingOrMovingThePanelDropsTheDrag() {
+  QFETCH(QString, interruption);
+  SidebarEdgeWindow edge([](QList<CollectionConfig> &collections) {
+    collections[1].collectionTree.treeVisible = false;
+  });
+  QVERIFY(edge.open());
+  const QMap<QString, int> before = edge.widths();
+
+  const QPoint start = edge.besideRow(kSecond);
+  edge.press(start);
+  edge.dragTo(start + QPoint(30, 0));
+  QCOMPARE(edge.panel->width(), before.value(kFirst) + 30);
+
+  if (interruption == QLatin1String("switch")) {
+    auto *nav = edge.win->getApplicationManager()->getNavigationManager();
+    QVERIFY(nav);
+    QVERIFY(nav->showCollectionItems(edge.indexOf(kSecond)));
+    QVERIFY(edge.waitForActive(kSecond));
+    QTRY_VERIFY(!edge.panel->isVisible());
+    QVERIFY(nav->showCollectionItems(edge.indexOf(kFirst)));
+    QVERIFY(edge.waitForActive(kFirst));
+    QTRY_VERIFY(edge.panel->isVisible());
+  } else if (interruption == QLatin1String("hide")) {
+    edge.panel->hide();
+    edge.panel->show();
+  } else if (interruption == QLatin1String("window")) {
+    edge.win->hide();
+    edge.win->show();
+    QVERIFY(QTest::qWaitForWindowExposed(edge.win));
+  } else {
+    edge.controller->setDockPosition(DetailsPanePosition::Right);
+  }
+
+  // The button is still down, but the drag is over.
+  const int panelWidth = edge.panel->width();
+  edge.dragTo(edge.onRow(kSecond));
+  QCOMPARE(edge.panel->width(), panelWidth);
+  edge.click(edge.onRow(kThird));
+  QVERIFY2(edge.waitForActive(kThird), "the click after the interrupted drag must open its row");
+  QCOMPARE(edge.widths(), before);
+}
+
+void TestCollectionTreePanel::sidebarEdge_droppedDragNeverReachesTheRows() {
+  SidebarEdgeWindow edge;
+  QVERIFY(edge.open());
+  // The tree remembers the row it was last pressed on. A dropped drag's release
+  // beside that row must not count as a click on it.
+  edge.click(edge.onRow(kSecond));
+  QVERIFY(edge.waitForActive(kSecond));
+  QTRY_COMPARE(edge.tree->currentItem(), edge.row(kSecond));
+  const QMap<QString, int> before = edge.widths();
+  const QSignalSpy clicked(edge.tree, &QTreeWidget::itemClicked);
+
+  edge.press(edge.besideRow(kSecond));
+  edge.controller->toggleVisible();
+  edge.controller->toggleVisible();
+  edge.dragTo(edge.onRow(kThird));
+  QCOMPARE(edge.tree->currentItem(), edge.row(kSecond));
+  edge.release(edge.besideRow(kSecond));
+  QCOMPARE(clicked.count(), 0);
+  QCOMPARE(edge.widths(), before);
+
+  // Only that one release is dropped: the next click opens its row.
+  edge.click(edge.onRow(kThird));
+  QVERIFY(edge.waitForActive(kThird));
 }
