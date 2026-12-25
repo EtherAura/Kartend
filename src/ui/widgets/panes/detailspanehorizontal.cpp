@@ -284,7 +284,10 @@ void DetailsPane::updateHorizontalView() {
     if (hasVideo && isItemTab) {
       const bool wasHidden = !m_videoPlayback.videoPreview->isVisible();
       m_videoPlayback.videoPreview->show();
-      if (wasHidden) {
+      // Kartend-dtffi: nothing starts while the pane itself is hidden. The tile
+      // is laid out all the same, so it is not "newly shown" once the pane
+      // appears and the timer armed in showEvent is the only thing to start it.
+      if (wasHidden && isVisible()) {
         m_videoPlayback.videoPreview->playVideo(m_videoPlayback.pendingVideoPath);
       }
     } else {
