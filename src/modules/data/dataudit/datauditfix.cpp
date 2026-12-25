@@ -40,7 +40,7 @@ QString archiveContainerOf(const QString &filePath) {
 void planArchiveContainer(FixPlan &plan, const QString &container,
                           const QList<const AuditRow *> &members, const FixSettings &settings) {
   bool anyBad = false;  // Unknown / WrongHash
-  bool anyGood = false; // Have / WrongName (catalogued content)
+  bool anyGood = false; // Have / WrongName / Duplicate (catalogued content)
   QSet<QString> games;
   for (const AuditRow *r : members) {
     switch (r->status) {
@@ -54,6 +54,11 @@ void planArchiveContainer(FixPlan &plan, const QString &container,
       if (!r->gameName.isEmpty()) {
         games.insert(r->gameName);
       }
+      break;
+    case Status::Duplicate:
+      // Matches a DAT entry, so the container is not all bad. Its game is left
+      // out of `games`: a second copy must not stop the container's rename.
+      anyGood = true;
       break;
     default:
       break;

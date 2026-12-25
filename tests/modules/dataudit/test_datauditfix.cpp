@@ -144,6 +144,12 @@ private slots:
   void planRepacksMultiRomSingleGameInPlace();
   void planQuarantinesWholeBadContainer();
   void planSkipsMixedArchiveContainer();
+  void planSkipsArchiveWithDuplicateAndBadMember_data();
+  void planSkipsArchiveWithDuplicateAndBadMember();
+  void planSkipsBothCopiesOfMixedArchive();
+  void planQuarantinesArchiveWithOnlyUnknownMembers();
+  void planSkipsArchiveWithOnlyDuplicates();
+  void planRenamesContainerBesideDuplicateOfOtherGame();
   void planSkipsMultiGameArchiveContainer();
   void planRepacks7zContainerPreservingExtension();
   void planSkipsNonRepackableArchiveContainer();
@@ -325,6 +331,101 @@ void TestDatAuditFix::planSkipsMixedArchiveContainer() {
   s.quarantineDir = QStringLiteral("/quar");
   const FixPlan plan = DatAudit::computeFixPlan(rows, s);
   QVERIFY(plan.isEmpty());
+}
+
+void TestDatAuditFix::planSkipsArchiveWithDuplicateAndBadMember_data() {
+  QTest::addColumn<Status>("badStatus");
+  QTest::addColumn<bool>("badFirst");
+  QTest::newRow("unknown after the duplicate") << Status::Unknown << false;
+  QTest::newRow("unknown before the duplicate") << Status::Unknown << true;
+  QTest::newRow("wrong content after the duplicate") << Status::WrongHash << false;
+  QTest::newRow("wrong content before the duplicate") << Status::WrongHash << true;
+}
+
+void TestDatAuditFix::planSkipsArchiveWithDuplicateAndBadMember() {
+  // A Duplicate member matches a DAT entry, so it is good content: an archive
+  // that holds one beside a bad member is mixed, and is never moved whole.
+  QFETCH(Status, badStatus);
+  QFETCH(bool, badFirst);
+  AuditRow duplicate =
+      row(Status::Duplicate, QStringLiteral("/roms/Game.zip/Game.md"), QStringLiteral("Game.md"));
+  duplicate.gameName = QStringLiteral("Game");
+  const AuditRow bad = row(badStatus, QStringLiteral("/roms/Game.zip/other.md"), QString());
+  const QList<AuditRow> rows =
+      badFirst ? QList<AuditRow>{bad, duplicate} : QList<AuditRow>{duplicate, bad};
+  FixSettings s;
+  s.quarantineUnknown = true;
+  s.quarantineDir = QStringLiteral("/quar");
+  const FixPlan plan = DatAudit::computeFixPlan(rows, s);
+  QVERIFY(plan.isEmpty());
+}
+
+void TestDatAuditFix::planSkipsBothCopiesOfMixedArchive() {
+  // Two copies of one archive, each with the ROM and a readme: the ROM is Have
+  // in the first copy and Duplicate in the second. Both copies stay in place.
+  AuditRow have =
+      row(Status::Have, QStringLiteral("/roms/a/Game.zip/Game.md"), QStringLiteral("Game.md"));
+  have.gameName = QStringLiteral("Game");
+  AuditRow duplicate =
+      row(Status::Duplicate, QStringLiteral("/roms/b/Game.zip/Game.md"), QStringLiteral("Game.md"));
+  duplicate.gameName = QStringLiteral("Game");
+  const QList<AuditRow> rows{
+      have, row(Status::Unknown, QStringLiteral("/roms/a/Game.zip/readme.txt"), QString()),
+      duplicate, row(Status::Unknown, QStringLiteral("/roms/b/Game.zip/readme.txt"), QString())};
+  FixSettings s;
+  s.quarantineUnknown = true;
+  s.quarantineDir = QStringLiteral("/quar");
+  const FixPlan plan = DatAudit::computeFixPlan(rows, s);
+  QVERIFY(plan.isEmpty());
+}
+
+void TestDatAuditFix::planQuarantinesArchiveWithOnlyUnknownMembers() {
+  // Several members and not one of them catalogued: one move for the container.
+  const QList<AuditRow> rows{
+      row(Status::Unknown, QStringLiteral("/roms/Mystery.zip/a.md"), QString()),
+      row(Status::Unknown, QStringLiteral("/roms/Mystery.zip/b.md"), QString()),
+      row(Status::Unknown, QStringLiteral("/roms/Mystery.zip/readme.txt"), QString())};
+  FixSettings s;
+  s.quarantineUnknown = true;
+  s.quarantineDir = QStringLiteral("/quar");
+  const FixPlan plan = DatAudit::computeFixPlan(rows, s);
+  QCOMPARE(plan.actions.size(), 1);
+  QCOMPARE(plan.actions.first().kind, FixActionKind::Quarantine);
+  QCOMPARE(plan.actions.first().fromPath, QStringLiteral("/roms/Mystery.zip"));
+  QCOMPARE(plan.actions.first().toPath, QStringLiteral("/quar/Mystery.zip"));
+}
+
+void TestDatAuditFix::planSkipsArchiveWithOnlyDuplicates() {
+  // Nothing bad to set aside, and a Duplicate names no game for the container:
+  // a misnamed second copy is neither quarantined nor renamed.
+  AuditRow duplicate = row(Status::Duplicate, QStringLiteral("/roms/Copy of Game.zip/Game.md"),
+                           QStringLiteral("Game.md"));
+  duplicate.gameName = QStringLiteral("Game");
+  FixSettings s; // rename on by default
+  s.quarantineUnknown = true;
+  s.quarantineDir = QStringLiteral("/quar");
+  const FixPlan plan = DatAudit::computeFixPlan({duplicate}, s);
+  QVERIFY(plan.isEmpty());
+}
+
+void TestDatAuditFix::planRenamesContainerBesideDuplicateOfOtherGame() {
+  // A Duplicate of another game does not count as a second game: the misnamed
+  // container still gets its plain rename to the name of the Have member's game.
+  AuditRow have =
+      row(Status::Have, QStringLiteral("/roms/WRONGNAME.zip/X.md"), QStringLiteral("X.md"));
+  have.gameName = QStringLiteral("Game X");
+  AuditRow duplicate =
+      row(Status::Duplicate, QStringLiteral("/roms/WRONGNAME.zip/Y.md"), QStringLiteral("Y.md"));
+  duplicate.gameName = QStringLiteral("Game Y");
+  FixSettings s; // rename on by default
+  s.quarantineUnknown = true;
+  s.quarantineDir = QStringLiteral("/quar");
+  const FixPlan plan = DatAudit::computeFixPlan({have, duplicate}, s);
+  QCOMPARE(plan.actions.size(), 1);
+  QCOMPARE(plan.actions.first().kind, FixActionKind::Rename); // plain rename, not repack
+  QCOMPARE(plan.actions.first().fromPath, QStringLiteral("/roms/WRONGNAME.zip"));
+  QCOMPARE(plan.actions.first().toPath, QStringLiteral("/roms/Game X.zip"));
+  QVERIFY(plan.actions.first().innerRenames.isEmpty());
 }
 
 void TestDatAuditFix::planSkipsMultiGameArchiveContainer() {

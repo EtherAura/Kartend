@@ -128,6 +128,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When a DAT audit's **Fix** renames misnamed files and copies present files into
   a sorted folder in one go, the sorted folder now also gets the renamed files.
   Before, every misnamed file was missing from it.
+- A DAT audit's **Fix** no longer moves an archive to quarantine when it holds a
+  second copy of a catalogued ROM beside an unknown file. The archive now stays
+  where it is.
 - Searching as a background scan finishes now shows the matching games
   instead of the first games in the collection.
 - The artwork assignment wizard no longer shows the previous item's preview
