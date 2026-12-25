@@ -5,10 +5,12 @@
 #define QUERYMANAGERHELPERS_H
 
 #include <atomic>
+#include <filesystem>
 #include <memory>
 #include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
+#include <QFile>
 #include <QFileInfo>
 #include <QHash>
 #include <QJsonArray>
@@ -16,6 +18,7 @@
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QJsonValue>
+#include <QList>
 #include <QMutex>
 #include <QMutexLocker>
 #include <QPair>
@@ -28,6 +31,7 @@
 #include <QStringList>
 #include <QVector>
 #include <QWaitCondition>
+#include <system_error>
 #include <vector>
 
 #include "collection/collectionconfig.h"
@@ -88,6 +92,72 @@ inline void insertIfAbsent(Map &map, const Key &key, const Value &value) {
 struct DirectoryScanResult {
   QStringList relativePaths;
   QHash<QString, QDateTime> timestamps;
+  // Sent through the normal chunk handoff even if the directory yielded no files.
+  QString unreadableDirectory;
+};
+
+// A child removed (or replaced by a file) since its parent was listed is a
+// deletion, not an I/O failure. Don't use !exists(): it can also mean EACCES.
+[[nodiscard]] inline bool directoryGone(const std::error_code &error) {
+  return error == std::errc::no_such_file_or_directory || error == std::errc::not_a_directory;
+}
+
+[[nodiscard]] inline QFileInfo scanEntryInfo(const std::filesystem::directory_entry &entry) {
+#ifdef Q_OS_WIN
+  return QFileInfo(entry.path()); // Qt's native wide path bridge
+#else
+  // Decode like Qt's directory iterator (including macOS normalization),
+  // without requiring every Unix directory entry to be valid UTF-8.
+  return QFileInfo(QFile::decodeName(entry.path().c_str()));
+#endif
+}
+
+// QDirIterator conflates a failed open/read with a clean end of directory.
+// Keep the error from the actual listing, including a failure after some
+// entries. Qt's filesystem bridges use native paths (wide on Windows).
+class ScanFileListing {
+public:
+  ScanFileListing(const QString &path, const QStringList &nameFilters)
+      : m_entry(QDir(path).filesystemPath(), m_error) {
+    for (const QString &filter : nameFilters) {
+      m_filters.append(QRegularExpression::fromWildcard(filter, Qt::CaseInsensitive));
+    }
+  }
+
+  [[nodiscard]] const std::error_code &error() const { return m_error; }
+
+  bool next(QFileInfo &file, QDateTime &mtime) {
+    while (!m_error && m_entry != std::filesystem::directory_iterator{}) {
+      const QFileInfo info = scanEntryInfo(*m_entry);
+      m_entry.increment(m_error);
+      // Match QDir::Files | QDir::System: exclude hidden entries and directories,
+      // but keep symlinks whose targets are temporarily unreachable.
+      if (info.isHidden() || !matches(info.fileName()) || info.isDir()) {
+        continue;
+      }
+      file = info;
+      mtime = info.lastModified();
+      // An unreachable target has no mtime. Keep last_modified NOT NULL until
+      // a later scan against a reachable target overwrites the epoch fallback.
+      if (!mtime.isValid()) {
+        mtime = QDateTime::fromSecsSinceEpoch(0);
+      }
+      return true;
+    }
+    return false;
+  }
+
+private:
+  [[nodiscard]] bool matches(const QString &name) const {
+    for (const auto &filter : m_filters) {
+      if (filter.match(name).hasMatch()) return true;
+    }
+    return m_filters.isEmpty();
+  }
+
+  std::error_code m_error;
+  std::filesystem::directory_iterator m_entry;
+  QList<QRegularExpression> m_filters;
 };
 
 struct DirSignatureSample {
@@ -340,10 +410,7 @@ public:
     // Scan this directory (non-recursively) but emit bounded chunks so a single
     // huge folder cannot allocate an unbounded QStringList/QHash in memory.
     QDir rootDir(m_rootPath);
-    // QDir::System keeps symlinks visible when their targets are temporarily
-    // unreachable; see querymanagerscan.cpp scanMediaDirectory for context.
-    QDirIterator iterator(m_dirPath, m_nameFilters, QDir::Files | QDir::System,
-                          QDirIterator::NoIteratorFlags);
+    ScanFileListing iterator(m_dirPath, m_nameFilters);
 
     auto pushChunk = [&](DirectoryScanResult &&chunk) {
       if (!m_queue) {
@@ -374,22 +441,14 @@ public:
     chunk.relativePaths.reserve(UIConstants::Database::SCAN_DIR_RESULT_CHUNK_SIZE);
     chunk.timestamps.reserve(UIConstants::Database::SCAN_DIR_RESULT_CHUNK_SIZE * 2);
 
-    while (iterator.hasNext()) {
+    QFileInfo info;
+    QDateTime mtime;
+    while (iterator.next(info, mtime)) {
       if (m_cancelToken->load(std::memory_order_acquire)) {
         break;
       }
 
-      iterator.next();
-      const QString filePath = iterator.filePath();
-      const QString relativePath = rootDir.relativeFilePath(filePath);
-      const QFileInfo info = iterator.fileInfo();
-
-      // See querymanagerscan.cpp scanMediaDirectory for why broken-symlink
-      // mtimes need an epoch fallback (NOT NULL constraint).
-      QDateTime mtime = info.lastModified();
-      if (!mtime.isValid()) {
-        mtime = QDateTime::fromSecsSinceEpoch(0);
-      }
+      const QString relativePath = rootDir.relativeFilePath(info.filePath());
       chunk.relativePaths.append(relativePath);
       chunk.timestamps.insert(relativePath, mtime);
 
@@ -401,7 +460,11 @@ public:
       }
     }
 
-    if (!m_cancelToken->load(std::memory_order_acquire) && !chunk.relativePaths.isEmpty()) {
+    if (iterator.error() && (m_dirPath == m_rootPath || !directoryGone(iterator.error()))) {
+      chunk.unreadableDirectory = m_dirPath;
+    }
+    if (!m_cancelToken->load(std::memory_order_acquire) &&
+        (!chunk.relativePaths.isEmpty() || !chunk.unreadableDirectory.isEmpty())) {
       pushChunk(std::move(chunk));
     }
 

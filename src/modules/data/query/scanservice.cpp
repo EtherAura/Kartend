@@ -30,12 +30,12 @@
 
 #include <algorithm>
 #include <atomic>
+#include <filesystem>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <QDateTime>
 #include <QDir>
-#include <QDirIterator>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
@@ -52,6 +52,8 @@
 #include <QVector>
 #include <QWaitCondition>
 #include <stdexcept>
+#include <system_error>
+#include <utility>
 #include <vector>
 
 #include "collection/collectioncontext.h"
@@ -229,41 +231,52 @@ QStringList ScanService::buildNameFilters(const CollectionConfig &collection) {
 
 QStringList ScanService::scanMediaDirectory(const CollectionConfig &collection,
                                             QHash<QString, QDateTime> &timestamps,
-                                            QString *dirSignatureOut, bool *scanCompletedOut) {
+                                            QString *dirSignatureOut, bool *scanCompletedOut,
+                                            bool *readFailedOut) {
   if (scanCompletedOut) {
     *scanCompletedOut = false;
   }
-  QStringList filePaths;
-  QDir dir(collection.mediaDirectory);
+  if (readFailedOut) {
+    *readFailedOut = false;
+  }
+  timestamps.clear();
+  if (dirSignatureOut) {
+    dirSignatureOut->clear();
+  }
 
-  if (!dir.exists()) {
+  const QDir dir(collection.mediaDirectory);
+  if (collection.mediaDirectory.trimmed().isEmpty() || !dir.exists()) {
     // Missing / unmounted directory: NOT a completed scan — an empty result
     // here must never be persisted as "the collection is empty"
     // (Kartend-fys4o).
-    return filePaths;
+    return {};
   }
 
-  if (dirSignatureOut) {
-    *dirSignatureOut = QString();
-  }
-
+  QStringList filePaths;
   const QStringList nameFilters = buildNameFilters(collection);
-
-  // For non-recursive scans or small directories, use sequential scanning
-  // Parallel scanning has overhead that only pays off with multiple directories
-  if (!collection.folderBrowsing.includeContentSubfolders) {
-    scanSequential(dir, nameFilters, timestamps, filePaths, dirSignatureOut);
-  } else {
-    scanParallel(dir, nameFilters, timestamps, filePaths, dirSignatureOut);
+  const bool walked =
+      collection.folderBrowsing.includeContentSubfolders
+          ? scanParallel(collection, nameFilters, timestamps, filePaths, dirSignatureOut)
+          : scanSequential(dir, nameFilters, timestamps, filePaths, dirSignatureOut);
+  const bool cancelled = isScanCancelled();
+  if (!walked || cancelled) {
+    timestamps.clear();
+    if (dirSignatureOut) {
+      dirSignatureOut->clear();
+    }
+    if (readFailedOut) {
+      *readFailedOut = !cancelled;
+    }
+    return {};
   }
 
   if (scanCompletedOut) {
-    *scanCompletedOut = !isScanCancelled();
+    *scanCompletedOut = true;
   }
   return filePaths;
 }
 
-void ScanService::scanSequential(const QDir &dir, const QStringList &nameFilters,
+bool ScanService::scanSequential(const QDir &dir, const QStringList &nameFilters,
                                  QHash<QString, QDateTime> &timestamps, QStringList &filePaths,
                                  QString *dirSignatureOut) {
   if (dirSignatureOut) {
@@ -285,32 +298,16 @@ void ScanService::scanSequential(const QDir &dir, const QStringList &nameFilters
   constexpr int FLAT_PROGRESS_REPORT_INTERVAL = 500;
   int itemsScanned = 0;
 
-  // QDir::System is required so symlinks whose targets are temporarily
-  // unreachable (e.g. external/btrfs mount not ready at app start) are still
-  // listed — without it Qt classifies them as Unknown and drops them, which
-  // then causes deleteMissingItemsByUuidUsingScannedItems to prune their rows.
-  QDirIterator iterator(dir.absolutePath(), nameFilters, QDir::Files | QDir::System,
-                        QDirIterator::NoIteratorFlags);
-  while (iterator.hasNext()) {
+  ScanFileListing iterator(dir.absolutePath(), nameFilters);
+  QFileInfo info;
+  QDateTime mtime;
+  while (iterator.next(info, mtime)) {
     if (isScanCancelled()) {
-      filePaths.clear();
-      timestamps.clear();
-      return;
+      return false;
     }
 
-    iterator.next();
-    const QString relativePath = iterator.fileName();
-    const QFileInfo info = iterator.fileInfo();
+    const QString relativePath = info.fileName();
     filePaths.append(relativePath);
-    // QFileInfo::lastModified follows symlinks; broken/unreachable targets
-    // return invalid, which round-trips through QDateTime::toString as a
-    // null QString and trips the NOT NULL items.last_modified constraint.
-    // Fall back to epoch so the row persists; the next scan against a
-    // reachable target overwrites this via the upsert clause.
-    QDateTime mtime = info.lastModified();
-    if (!mtime.isValid()) {
-      mtime = QDateTime::fromSecsSinceEpoch(0);
-    }
     timestamps[relativePath] = mtime;
 
     ++itemsScanned;
@@ -319,13 +316,45 @@ void ScanService::scanSequential(const QDir &dir, const QStringList &nameFilters
     }
   }
 
+  if (iterator.error()) {
+    qCWarning(lcQueryManager) << "Could not list media directory" << dir.absolutePath();
+    return false;
+  }
   if (itemsScanned > 0) {
     maybeEmitScanProgress(itemsScanned, -1, true);
   }
+  return true;
+}
+
+bool ScanService::canSkipUnreadableDirectory(const CollectionConfig &collection,
+                                             const QString &path) {
+  const QDir root(collection.mediaDirectory);
+  if (path == root.absolutePath() || !m_db.isOpen()) {
+    return false;
+  }
+
+  // Test literal, separator-terminated prefixes. A collapsed multi-disc item's
+  // path is a generated playlist outside the collection, but its rel_path
+  // still names the discs' folder. Older rows can have just a relative path.
+  QSqlQuery q(m_db);
+  if (!q.prepare("SELECT EXISTS(SELECT 1 FROM items WHERE collection_uuid = ? AND "
+                 "(instr(path, ?) = 1 OR instr(COALESCE(NULLIF(rel_path, ''), path), ?) = 1))")) {
+    qCWarning(lcQueryManager) << "Could not prepare indexed item check" << q.lastError();
+    return false;
+  }
+  q.addBindValue(
+      CollectionUtils::computeCollectionUuid(collection.name, collection.mediaDirectory));
+  q.addBindValue(path + QLatin1Char('/'));
+  q.addBindValue(root.relativeFilePath(path) + QLatin1Char('/'));
+  if (!q.exec() || !q.next()) {
+    qCWarning(lcQueryManager) << "Could not check indexed items for" << path << q.lastError();
+    return false; // Never infer an empty folder from a failed lookup.
+  }
+  return !q.value(0).toBool();
 }
 
 bool ScanService::walkDirectoriesParallel(
-    const QDir &dir, const QStringList &nameFilters,
+    const CollectionConfig &collection, const QStringList &nameFilters,
     const std::function<void(DirectoryScanResult &&)> &onResult, QString &dirSignatureOut) {
   // Scan directories in parallel with bounded in-flight tasks and consume
   // results as they complete to avoid head-of-line blocking. The per-result
@@ -334,7 +363,7 @@ bool ScanService::walkDirectoriesParallel(
   QElapsedTimer scanTimer;
   scanTimer.start();
 
-  const QString rootPath = dir.absolutePath();
+  const QString rootPath = QDir(collection.mediaDirectory).absolutePath();
   const QDir rootDir(rootPath);
   const auto cancelToken = m_scanWork.token();
   if (!cancelToken) {
@@ -381,14 +410,17 @@ bool ScanService::walkDirectoriesParallel(
   // folder without the Hidden attribute would otherwise be enumerated in full.
   // The stack, the listings and the probe callback live on this (the calling)
   // thread only; DirectoryScanTask workers see nothing but their own path.
-  QDir::Filters dirFilters = QDir::Dirs | QDir::NoDotAndDotDot;
-  if (m_walkProbe.exposeHidden) {
-    dirFilters |= QDir::Hidden;
-  }
-  std::vector<std::unique_ptr<QDirIterator>> dirStack;
+  struct Listing {
+    explicit Listing(const QString &dirPath)
+        : path(dirPath), entry(QDir(dirPath).filesystemPath(), error) {}
+    QString path;
+    std::error_code error;
+    std::filesystem::directory_iterator entry;
+  };
+  std::vector<Listing> dirStack;
+  QSet<QString> unreadable;
   auto openDirectory = [&](const QString &dirPath) {
-    dirStack.push_back(
-        std::make_unique<QDirIterator>(dirPath, dirFilters, QDirIterator::NoIteratorFlags));
+    dirStack.emplace_back(dirPath);
     if (m_walkProbe.directoryOpened) {
       m_walkProbe.directoryOpened(dirPath);
     }
@@ -401,9 +433,22 @@ bool ScanService::walkDirectoriesParallel(
   while (!cancelFlag.load(std::memory_order_acquire)) {
     // Fill in-flight queue.
     while (!dirStack.empty() && !cancelFlag.load(std::memory_order_acquire)) {
-      QDirIterator &listing = *dirStack.back();
-      if (!listing.hasNext()) {
+      Listing &listing = dirStack.back();
+      if (listing.error || listing.entry == std::filesystem::directory_iterator{}) {
+        if (listing.error && (listing.path == rootPath || !directoryGone(listing.error))) {
+          unreadable.insert(listing.path);
+        }
         dirStack.pop_back();
+        continue;
+      }
+      std::error_code typeError;
+      if (!listing.entry->is_directory(typeError)) {
+        // A target we can't stat might itself be a directory (e.g. a link
+        // behind a denied parent). Don't silently lose its descendants.
+        if (typeError && !directoryGone(typeError)) {
+          unreadable.insert(scanEntryInfo(*listing.entry).filePath());
+        }
+        listing.entry.increment(listing.error);
         continue;
       }
       int inFlight = 0;
@@ -414,12 +459,13 @@ bool ScanService::walkDirectoriesParallel(
       if (inFlight >= maxInFlight) {
         break;
       }
-      listing.next();
-      const QFileInfo info = listing.fileInfo();
-      if (PathUtils::hasDotDirectoryComponent(info.fileName())) {
+      const QFileInfo info = scanEntryInfo(*listing.entry);
+      listing.entry.increment(listing.error);
+      if ((!m_walkProbe.exposeHidden && info.isHidden()) ||
+          PathUtils::hasDotDirectoryComponent(info.fileName())) {
         continue;
       }
-      const QString dirPath = listing.filePath();
+      const QString dirPath = info.filePath();
       const QString relPath = rootDir.relativeFilePath(dirPath);
       enqueue(dirPath);
       const qint64 mtimeSec = info.lastModified().toSecsSinceEpoch();
@@ -466,6 +512,9 @@ bool ScanService::walkDirectoriesParallel(
     }
 
     ++directoryResultsConsumed;
+    if (!result.unreadableDirectory.isEmpty()) {
+      unreadable.insert(result.unreadableDirectory);
+    }
     onResult(std::move(result));
   }
 
@@ -488,11 +537,27 @@ bool ScanService::walkDirectoriesParallel(
                             << "elapsedMs=" << scanTimer.elapsed();
   }
 
+  if (cancelFlag.load(std::memory_order_acquire)) {
+    return false;
+  }
+
+  // Only the driver owns this set and the SQL connection. Check each failed
+  // folder once, after both listings have finished and before any apply.
+  if (!unreadable.isEmpty()) {
+    m_cache.finishAll(); // release needsRescan's cached WAL snapshot
+    for (const QString &path : std::as_const(unreadable)) {
+      if (!canSkipUnreadableDirectory(collection, path)) {
+        qCWarning(lcQueryManager) << "Incomplete scan: could not list directory" << path;
+        return false;
+      }
+      qCWarning(lcQueryManager) << "Skipping unreadable directory with no indexed items" << path;
+    }
+  }
   dirSignatureOut = buildDirSignatureJson(true, signatureSamples);
   return true;
 }
 
-void ScanService::scanParallel(const QDir &dir, const QStringList &nameFilters,
+bool ScanService::scanParallel(const CollectionConfig &collection, const QStringList &nameFilters,
                                QHash<QString, QDateTime> &timestamps, QStringList &filePaths,
                                QString *dirSignatureOut) {
   int totalItemsScanned = 0;
@@ -508,7 +573,7 @@ void ScanService::scanParallel(const QDir &dir, const QStringList &nameFilters,
 
   QString signature;
   const bool walked = walkDirectoriesParallel(
-      dir, nameFilters,
+      collection, nameFilters,
       [&](DirectoryScanResult &&result) {
         if (result.relativePaths.isEmpty()) {
           return;
@@ -529,14 +594,7 @@ void ScanService::scanParallel(const QDir &dir, const QStringList &nameFilters,
       },
       signature);
   if (!walked) {
-    return; // scan-work cancel token unavailable
-  }
-
-  // Check if cancelled during parallel scan.
-  if (isScanCancelled()) {
-    filePaths.clear();
-    timestamps.clear();
-    return;
+    return false;
   }
 
   if (dirSignatureOut) {
@@ -547,6 +605,7 @@ void ScanService::scanParallel(const QDir &dir, const QStringList &nameFilters,
   if (totalItemsScanned > 0) {
     throttle.report(totalItemsScanned, -1, true);
   }
+  return true;
 }
 
 bool ScanService::stageScannedFile(QStringList &batchPaths,
@@ -565,7 +624,7 @@ bool ScanService::stageScannedFile(QStringList &batchPaths,
 // Phase 1 – stageFilesystemScan
 // ============================================================================
 
-// ── Non-recursive arm: stream files directly off a flat QDirIterator ───────
+// ── Non-recursive arm: stream files directly off a flat listing ────────────
 bool ScanService::stageFlatScan(const QDir &dir, const QStringList &nameFilters,
                                 QStringList &batchPaths, QHash<QString, QDateTime> &batchTimestamps,
                                 const std::function<bool()> &flushBatch,
@@ -577,23 +636,12 @@ bool ScanService::stageFlatScan(const QDir &dir, const QStringList &nameFilters,
   constexpr int SCAN_PROGRESS_INTERVAL = 500;
   int scanned = 0;
 
-  // QDir::System keeps symlinks visible when their targets are temporarily
-  // unreachable; see scanMediaDirectory above for context.
-  QDirIterator iterator(dir.absolutePath(), nameFilters, QDir::Files | QDir::System,
-                        QDirIterator::NoIteratorFlags);
-  while (iterator.hasNext()) {
+  ScanFileListing iterator(dir.absolutePath(), nameFilters);
+  QFileInfo info;
+  QDateTime mtime;
+  while (iterator.next(info, mtime)) {
     if (isScanCancelled()) {
       break;
-    }
-
-    iterator.next();
-    const QString relativePath = iterator.fileName();
-    const QFileInfo info = iterator.fileInfo();
-    // See scanMediaDirectory above for why broken-symlink mtimes need an
-    // epoch fallback (NOT NULL constraint).
-    QDateTime mtime = info.lastModified();
-    if (!mtime.isValid()) {
-      mtime = QDateTime::fromSecsSinceEpoch(0);
     }
 
     ++scanned;
@@ -601,18 +649,22 @@ bool ScanService::stageFlatScan(const QDir &dir, const QStringList &nameFilters,
       reportProgress(scanned, -1);
     }
 
-    if (!stageScannedFile(batchPaths, batchTimestamps, relativePath, mtime, flushBatch)) {
+    if (!stageScannedFile(batchPaths, batchTimestamps, info.fileName(), mtime, flushBatch)) {
       break;
     }
   }
 
+  if (iterator.error()) {
+    qCWarning(lcQueryManager) << "Could not list media directory" << dir.absolutePath();
+    return false;
+  }
   (void)flushBatch();
   return true;
 }
 
 // ── Recursive arm: parallel directory walk over the scan-work pool ─────────
-bool ScanService::stageRecursiveScan(const QDir &dir, const QStringList &nameFilters,
-                                     QStringList &batchPaths,
+bool ScanService::stageRecursiveScan(const CollectionConfig &collection,
+                                     const QStringList &nameFilters, QStringList &batchPaths,
                                      QHash<QString, QDateTime> &batchTimestamps,
                                      const std::function<bool()> &flushBatch,
                                      const std::function<void(int, int)> &reportProgress,
@@ -621,7 +673,7 @@ bool ScanService::stageRecursiveScan(const QDir &dir, const QStringList &nameFil
   int lastReportedCount = 0;
 
   const bool walked = walkDirectoriesParallel(
-      dir, nameFilters,
+      collection, nameFilters,
       [&](DirectoryScanResult &&result) {
         if (result.relativePaths.isEmpty()) {
           return;
@@ -641,7 +693,7 @@ bool ScanService::stageRecursiveScan(const QDir &dir, const QStringList &nameFil
       },
       dirSignatureOut);
   if (!walked) {
-    return false; // scan-work cancel token unavailable (controller torn down)
+    return false;
   }
 
   (void)flushBatch();
@@ -759,7 +811,7 @@ bool ScanService::stageFilesystemScan(const CollectionConfig &collection,
       return false;
     }
   } else {
-    if (!stageRecursiveScan(dir, nameFilters, batchPaths, batchTimestamps, flushBatch,
+    if (!stageRecursiveScan(collection, nameFilters, batchPaths, batchTimestamps, flushBatch,
                             reportProgress, dirSignatureOut)) {
       return false;
     }

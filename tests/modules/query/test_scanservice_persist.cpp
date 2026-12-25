@@ -14,8 +14,10 @@
 //   1. files -> scan -> rows land in `items`
 //   2. delete a file -> rescan -> its row is pruned
 //   3. a cancelled save applies nothing — the last committed state is intact
+#include <filesystem>
 #include <memory>
 
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
@@ -25,6 +27,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QScopeGuard>
 #include <QSet>
 #include <QSignalSpy>
 #include <QSqlDatabase>
@@ -37,7 +40,12 @@
 #include <QTemporaryDir>
 #include <QTest>
 
+#ifdef Q_OS_UNIX
+#include <unistd.h>
+#endif
+
 #include "../../support/inspectordb.h"
+#include "batchsizes.h"
 #include "collection/collectionconfig.h"
 #include "collection/typehelpers.h"
 #include "databaseschema.h"
@@ -47,7 +55,9 @@
 #include "itemmetadata.h"
 #include "playlistio.h"
 #include "preparedstatementcache.h"
+#include "querymanager.h"
 #include "querymanagerhelpers.h"
+#include "querymanagersql.h"
 #include "scanservice.h"
 #include "usagestatsstore.h"
 
@@ -58,8 +68,8 @@ namespace {
 // parallel test processes never share state.
 class PersistFixture {
 public:
-  PersistFixture() {
-    m_dbPath = QDir(m_tmp.path()).filePath(QStringLiteral("scan.db"));
+  explicit PersistFixture(const QString &dbPath = {}) {
+    m_dbPath = dbPath.isEmpty() ? m_tmp.filePath(QStringLiteral("scan.db")) : dbPath;
     m_db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"),
                                      QStringLiteral("test_scanservice_persist"));
     m_db.setDatabaseName(m_dbPath);
@@ -137,6 +147,34 @@ CollectionConfig makeConfig(const QString &mediaDir) {
   return cfg;
 }
 
+bool markStale(QSqlDatabase &db, const CollectionConfig &cfg) {
+  QSqlQuery q(db);
+  if (!q.prepare(QuerySQL::MARK_COLLECTION_FOR_RESCAN)) return false;
+  q.addBindValue(CollectionUtils::computeCollectionUuid(cfg.name, cfg.mediaDirectory));
+  return q.exec() && q.numRowsAffected() == 1;
+}
+
+bool canDenyListing() {
+#ifdef Q_OS_UNIX
+  return ::geteuid() != 0;
+#else
+  return false;
+#endif
+}
+
+auto restorePermissionsOnExit(const QString &path) {
+  return qScopeGuard(
+      [path, mode = QFile::permissions(path)] { QFile::setPermissions(path, mode); });
+}
+
+// Verify a real open failure, not just what the permission bits suggest.
+bool denyListing(const QString &path) {
+  if (!QFile::setPermissions(path, {})) return false;
+  std::error_code error;
+  (void)std::filesystem::directory_iterator(QDir(path).filesystemPath(), error);
+  return error == std::errc::permission_denied;
+}
+
 // Full scan + save round trip, exactly as the app's load-or-scan path does:
 // scanMediaDirectory returns the relative paths + timestamps + signature that
 // saveItemsToDatabase consumes verbatim. Returns that first walk's list so a
@@ -209,6 +247,16 @@ private slots:
   void mediaSeed_prunesDotSubtreesAndBoundsInspections();
   void recursiveWalk_neverOpensDotSubtreesWhenExposed();
   void recursiveWalk_scansButDoesNotDescendSymlinkedDirectories();
+  void unreadableChild_preservesCommittedScan_data();
+  void unreadableChild_preservesCommittedScan();
+  void unreadableUnindexedChild_allowsScanAndPrune_data();
+  void unreadableUnindexedChild_allowsScanAndPrune();
+  void unreadableChild_failedLookupIsNotEmpty();
+  void unreadableChild_preservesMultiDiscRelease();
+  void unreadableRoot_isIncomplete_data();
+  void unreadableRoot_isIncomplete();
+  void vanishedChild_allowsPruning_data();
+  void vanishedChild_allowsPruning();
   void artworkSeed_preservesNativeDirectoryPolicy();
   void scanThenSave_matchesExtensionCaseInsensitively();
   void deleteThenRescan_prunesMissingFile();
@@ -494,6 +542,291 @@ void TestScanServicePersist::recursiveWalk_scansButDoesNotDescendSymlinkedDirect
   QCOMPARE(opened,
            (QStringList{QStringLiteral("."), QStringLiteral("real"), QStringLiteral("real/sub")}));
 #endif
+}
+
+void TestScanServicePersist::unreadableChild_preservesCommittedScan_data() {
+  QTest::addColumn<bool>("linked");
+  QTest::newRow("child") << false;
+  // No descent into a link: only the pool task lists this directory.
+  QTest::newRow("linked-child") << true;
+}
+
+void TestScanServicePersist::unreadableChild_preservesCommittedScan() {
+  if (!canDenyListing()) QSKIP("Directory permission denial requires a non-root POSIX user");
+  QFETCH(bool, linked);
+  PersistFixture fx;
+  QVERIFY(fx.opened());
+  QTemporaryDir media;
+  QTemporaryDir target;
+  QVERIFY(media.isValid() && target.isValid());
+  const QDir root(media.path());
+  const QString child = root.filePath(QStringLiteral("Jeux_日本%\nGames"));
+  if (linked) {
+    QVERIFY(QFile::link(target.path(), child));
+  } else {
+    QVERIFY(root.mkdir(child));
+  }
+  const QString childFile = QDir(child).filePath(QStringLiteral("child.bin"));
+  const QString rootFile = root.filePath(QStringLiteral("root.BIN"));
+  QVERIFY(writeFile(rootFile, "root"));
+  QVERIFY(writeFile(childFile, "child"));
+  CollectionConfig cfg = makeConfig(media.path());
+  cfg.folderBrowsing.includeContentSubfolders = true;
+  auto *svc = fx.service();
+  QVERIFY(svc->ensureCollectionScanned(0, cfg));
+  QCOMPARE(itemBaseNames(fx.db()), (QSet<QString>{"root.BIN", "child.bin"}));
+  QSqlQuery q(fx.db());
+  QVERIFY(q.exec("SELECT dir_signature FROM collections"));
+  QVERIFY(q.next());
+  const QString committedSignature = q.value(0).toString();
+  QVERIFY(!committedSignature.isEmpty());
+  q.finish();
+  if (linked) {
+    // An absolute item key must suffice even without a browse key.
+    QVERIFY(q.exec("UPDATE items SET rel_path = NULL"));
+    QCOMPARE(q.numRowsAffected(), 2);
+  }
+
+  const QString denied = linked ? target.path() : child;
+  {
+    const auto restore = restorePermissionsOnExit(denied);
+    QVERIFY(denyListing(denied));
+    // Make a partial apply observable even on filesystems with coarse mtimes.
+    QVERIFY(root.mkdir("new-folder"));
+    QVERIFY(writeFile(rootFile, "changed"));
+    QVERIFY(markStale(fx.db(), cfg));
+    QSignalSpy summaries(svc, &ScanService::collectionScanSummary);
+    QSignalSpy completions(svc, &ScanService::collectionScanCompleted);
+    QVERIFY(!svc->ensureCollectionScanned(0, cfg));
+    QVERIFY(!svc->isScanCancelled());
+    QCOMPARE(summaries.count(), 1);
+    QCOMPARE(summaries.first().at(0).toString(), CollectionUtils::computeCollectionUuid(cfg));
+    QCOMPARE(summaries.first().at(2).toInt(), 0);
+    QVERIFY(!summaries.first().at(3).toBool());
+    QCOMPARE(completions.count(), 1);
+    QCOMPARE(completions.first().first(), summaries.first().first());
+    QVERIFY(!svc->ensureCollectionScanned(0, cfg));
+    QCOMPARE(summaries.count(), 1);
+    QCOMPARE(completions.count(), 1);
+
+    QHash<QString, QDateTime> timestamps{{"old", QDateTime::currentDateTime()}};
+    QString signature = committedSignature;
+    bool completed = true;
+    bool readFailed = false;
+    QVERIFY(
+        svc->scanMediaDirectory(cfg, timestamps, &signature, &completed, &readFailed).isEmpty());
+    QVERIFY(!completed);
+    QVERIFY(readFailed);
+    QVERIFY(timestamps.isEmpty());
+    QVERIFY(signature.isEmpty());
+    QVERIFY(q.exec("SELECT last_scanned, dir_signature FROM collections"));
+    QVERIFY(q.next());
+    QCOMPARE(q.value(0).toString(), QStringLiteral(""));
+    QCOMPARE(q.value(1).toString(), committedSignature);
+    QVERIFY(q.exec("SELECT path, file_size FROM items ORDER BY name"));
+    QVERIFY(q.next());
+    QCOMPARE(q.value(0).toString(), childFile);
+    QCOMPARE(q.value(1).toInt(), 5);
+    QVERIFY(q.next());
+    QCOMPARE(q.value(0).toString(), rootFile);
+    QCOMPARE(q.value(1).toInt(), 4);
+    QVERIFY(!q.next());
+  }
+
+  // Restored, still present but now really empty: a new session may prune.
+  QVERIFY(QFile::remove(childFile));
+  QVERIFY(QDir(child).exists());
+  PreparedStatementCache cache;
+  cache.setDatabase(fx.db());
+  int depth = 0;
+  ScanService retry(fx.db(), cache, depth);
+  QVERIFY(retry.ensureCollectionScanned(0, cfg));
+  QCOMPARE(itemBaseNames(fx.db()), QSet<QString>{"root.BIN"});
+  QVERIFY(q.exec("SELECT last_scanned FROM collections"));
+  QVERIFY(q.next());
+  QVERIFY(!q.value(0).toString().isEmpty());
+}
+
+void TestScanServicePersist::unreadableUnindexedChild_allowsScanAndPrune_data() {
+  QTest::addColumn<QString>("denied");
+  QTest::newRow("sibling-prefix") << QStringLiteral("Games");
+  QTest::newRow("literal-wildcards") << QStringLiteral("Game%_");
+}
+
+void TestScanServicePersist::unreadableUnindexedChild_allowsScanAndPrune() {
+  if (!canDenyListing()) QSKIP("Directory permission denial requires a non-root POSIX user");
+  QFETCH(QString, denied);
+  PersistFixture fx;
+  QVERIFY(fx.opened());
+  QTemporaryDir media;
+  QVERIFY(media.isValid());
+  const QDir root(media.path());
+  QVERIFY(root.mkdir(denied));
+  QVERIFY(root.mkdir("Games2"));
+  QVERIFY(writeFile(root.filePath("Games2/kept.bin"), "kept"));
+  QVERIFY(writeFile(root.filePath("old.bin"), "old"));
+  const auto restore = restorePermissionsOnExit(root.filePath(denied));
+  QVERIFY(denyListing(root.filePath(denied)));
+
+  CollectionConfig cfg = makeConfig(media.path());
+  cfg.folderBrowsing.includeContentSubfolders = true;
+  QVERIFY(fx.service()->ensureCollectionScanned(0, cfg));
+  QCOMPARE(itemBaseNames(fx.db()), (QSet<QString>{"kept.bin", "old.bin"}));
+  QVERIFY(QFile::remove(root.filePath("old.bin")));
+  QVERIFY(writeFile(root.filePath("new.bin"), "new"));
+  QVERIFY(markStale(fx.db(), cfg));
+  QVERIFY(fx.service()->ensureCollectionScanned(0, cfg));
+  QCOMPARE(itemBaseNames(fx.db()), (QSet<QString>{"kept.bin", "new.bin"}));
+}
+
+void TestScanServicePersist::unreadableChild_failedLookupIsNotEmpty() {
+  if (!canDenyListing()) QSKIP("Directory permission denial requires a non-root POSIX user");
+  PersistFixture fx;
+  QVERIFY(fx.opened());
+  QTemporaryDir media;
+  QVERIFY(media.isValid());
+  CollectionConfig cfg = makeConfig(media.path());
+  cfg.folderBrowsing.includeContentSubfolders = true;
+  const QString child = media.filePath("child");
+  QVERIFY(QDir().mkdir(child));
+  const auto restore = restorePermissionsOnExit(child);
+  QVERIFY(denyListing(child));
+  QSqlQuery q(fx.db());
+  QVERIFY(q.exec("DROP TABLE items"));
+  QHash<QString, QDateTime> timestamps;
+  bool completed = true;
+  QVERIFY(fx.service()->scanMediaDirectory(cfg, timestamps, nullptr, &completed).isEmpty());
+  QVERIFY(!completed);
+}
+
+void TestScanServicePersist::unreadableChild_preservesMultiDiscRelease() {
+  if (!canDenyListing()) QSKIP("Directory permission denial requires a non-root POSIX user");
+
+  // Put the fixture in a private test AppDataLocation so the real inline load
+  // can open the same media.db and exercise the stored playlist path override.
+  const QString location = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+  QVERIFY(QDir().mkpath(QFileInfo(location).absolutePath()));
+  QTemporaryDir data(location + "-XXXXXX");
+  QVERIFY(data.isValid());
+  const auto restoreName = qScopeGuard(
+      [name = QCoreApplication::applicationName()] { QCoreApplication::setApplicationName(name); });
+  QCoreApplication::setApplicationName(QDir(data.path()).dirName());
+  QCOMPARE(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation), data.path());
+  PersistFixture fx(data.filePath("media.db"));
+  QVERIFY(fx.opened());
+  QTemporaryDir media;
+  QVERIFY(media.isValid());
+  const QDir root(media.path());
+  QVERIFY(root.mkpath("Games/Box"));
+  QVERIFY(writeFile(root.filePath("Games/Box/Pair (Disc 1).bin"), "1"));
+  QVERIFY(writeFile(root.filePath("Games/Box/Pair (Disc 2).bin"), "2"));
+  CollectionConfig cfg = makeConfig(media.path());
+  cfg.folderBrowsing.includeContentSubfolders = true;
+  cfg.groupMultiDisc = true;
+  QVERIFY(fx.service()->ensureCollectionScanned(0, cfg));
+  QSqlQuery q(fx.db());
+  QVERIFY(q.exec("SELECT path, rel_path FROM items"));
+  QVERIFY(q.next());
+  const QString playlist = q.value(0).toString();
+  QCOMPARE(q.value(1).toString(), QStringLiteral("Games/Box/Pair.m3u"));
+  QVERIFY(!q.next());
+  QVERIFY(!playlist.startsWith(media.path()));
+  QVERIFY(QFileInfo::exists(playlist));
+
+  const auto restore = restorePermissionsOnExit(root.filePath("Games"));
+  QVERIFY(denyListing(root.filePath("Games")));
+  // Enough readable files to flush a real staging batch before the failure.
+  for (int i = 0; i < KartendDb::BatchSizes::FilesystemScanBatch; ++i) {
+    QVERIFY(writeFile(root.filePath(QStringLiteral("new-%1.bin").arg(i)), "new"));
+  }
+  QVERIFY(markStale(fx.db(), cfg));
+  QVERIFY(!fx.service()->ensureCollectionScanned(0, cfg));
+  QVERIFY(q.exec("SELECT COUNT(*) FROM temp.scanned_items"));
+  QVERIFY(q.next());
+  QCOMPARE(q.value(0).toInt(), 0);
+  q.finish();
+
+  QueryManager query(nullptr, QStringLiteral("test_inline_load"));
+  QSignalSpy loaded(&query, &QueryManager::itemsLoaded);
+  query.loadAllCollections({cfg});
+  QCOMPARE(loaded.count(), 1);
+  QCOMPARE(loaded.takeFirst().first().toStringList(), QStringList{playlist});
+  // A cancellation, unlike the failed listing, must not fall back to the DB.
+  query.requestCancelScan();
+  query.loadAllCollections({cfg});
+  QCOMPARE(loaded.count(), 1);
+  QVERIFY(loaded.takeFirst().first().toStringList().isEmpty());
+
+  QVERIFY(q.exec("SELECT last_scanned FROM collections"));
+  QVERIFY(q.next());
+  QVERIFY(q.value(0).toString().isEmpty());
+  QVERIFY(q.exec("SELECT path FROM items"));
+  QVERIFY(q.next());
+  QCOMPARE(q.value(0).toString(), playlist);
+  QVERIFY(!q.next());
+  QVERIFY(QFileInfo::exists(playlist));
+}
+
+void TestScanServicePersist::unreadableRoot_isIncomplete_data() {
+  QTest::addColumn<bool>("recursive");
+  QTest::newRow("recursive") << true;
+  QTest::newRow("flat") << false;
+}
+
+void TestScanServicePersist::unreadableRoot_isIncomplete() {
+  if (!canDenyListing()) QSKIP("Directory permission denial requires a non-root POSIX user");
+  QFETCH(bool, recursive);
+  PersistFixture fx;
+  QVERIFY(fx.opened());
+  QTemporaryDir media;
+  QVERIFY(media.isValid());
+  CollectionConfig cfg = makeConfig(media.path());
+  cfg.folderBrowsing.includeContentSubfolders = recursive;
+  const auto restore = restorePermissionsOnExit(media.path());
+  QVERIFY(denyListing(media.path()));
+  QSignalSpy summaries(fx.service(), &ScanService::collectionScanSummary);
+  QVERIFY(!fx.service()->ensureCollectionScanned(0, cfg));
+  QCOMPARE(summaries.count(), 1);
+  QVERIFY(!summaries.first().at(3).toBool());
+  QHash<QString, QDateTime> timestamps;
+  QString signature;
+  bool completed = true;
+  QVERIFY(fx.service()->scanMediaDirectory(cfg, timestamps, &signature, &completed).isEmpty());
+  QVERIFY(!completed);
+  QVERIFY(signature.isEmpty());
+}
+
+void TestScanServicePersist::vanishedChild_allowsPruning_data() {
+  QTest::addColumn<bool>("replaceWithFile");
+  QTest::newRow("removed") << false;
+  QTest::newRow("replaced-by-file") << true;
+}
+
+void TestScanServicePersist::vanishedChild_allowsPruning() {
+  QFETCH(bool, replaceWithFile);
+  PersistFixture fx;
+  QVERIFY(fx.opened());
+  QTemporaryDir media;
+  QVERIFY(media.isValid());
+  const QDir root(media.path());
+  QVERIFY(root.mkdir("child"));
+  QVERIFY(writeFile(root.filePath("child/gone.bin"), "gone"));
+  CollectionConfig cfg = makeConfig(media.path());
+  cfg.folderBrowsing.includeContentSubfolders = true;
+  QVERIFY(fx.service()->ensureCollectionScanned(0, cfg));
+  QCOMPARE(itemCount(fx.db()), 1);
+  QVERIFY(markStale(fx.db(), cfg));
+  bool removed = false;
+  ScanService::DirectoryWalkProbe probe;
+  probe.directoryOpened = [&](const QString &path) {
+    if (path != root.path()) return;
+    removed = QDir(root.filePath("child")).removeRecursively();
+    if (replaceWithFile && removed) removed = writeFile(root.filePath("child"), "file");
+  };
+  fx.service()->setDirectoryWalkProbeForTest(probe);
+  QVERIFY(fx.service()->ensureCollectionScanned(0, cfg));
+  QVERIFY(removed);
+  QCOMPARE(itemCount(fx.db()), 0);
 }
 
 void TestScanServicePersist::artworkSeed_preservesNativeDirectoryPolicy() {
@@ -1113,7 +1446,7 @@ void TestScanServicePersist::emptiedDirectoryRescan_prunesAllAndStampsMetadata()
   QCOMPARE(itemCount(fx.db()), 2);
 
   // Empty the directory (it still exists) and rescan, mirroring
-  // loadOrScanCollection's gating: persist when non-empty OR completed.
+  // loadOrScanCollection's gating: persist a completed scan even when empty.
   QVERIFY(QFile::remove(dir.filePath(QStringLiteral("a.bin"))));
   QVERIFY(QFile::remove(dir.filePath(QStringLiteral("b.bin"))));
 
@@ -1146,10 +1479,12 @@ void TestScanServicePersist::missingDirectoryScan_reportsNotCompleted() {
   QHash<QString, QDateTime> timestamps;
   QString signature;
   bool scanCompleted = true; // must be reset to false by the call
+  bool readFailed = true;
   const QStringList found =
-      fx.service()->scanMediaDirectory(cfg, timestamps, &signature, &scanCompleted);
+      fx.service()->scanMediaDirectory(cfg, timestamps, &signature, &scanCompleted, &readFailed);
   QVERIFY(found.isEmpty());
   QVERIFY2(!scanCompleted, "missing directory must not report a completed scan");
+  QVERIFY2(!readFailed, "a missing root must not trigger the cached fallback");
 }
 
 void TestScanServicePersist::fileSize_persistsAndUpdatesOnRescan() {
