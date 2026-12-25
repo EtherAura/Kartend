@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Removing an item from a playlist or Favorites no longer risks losing other
+  items. If Kartend can't read the entire list, the list stays unchanged.
 - In **Usage Statistics**, sorting by **Last played** now orders items by
   date and time, oldest or newest first.
 - Adding or removing a favorite now keeps your newly created library open
