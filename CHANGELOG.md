@@ -84,6 +84,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The details pane's **Collection** tab now shows the collection's own images
   while a game is selected. Before, its gallery was empty or showed the game's
   artwork, and the game's cover or video could replace the large picture.
+- Saved DAT audit results no longer leave out missing ROMs when several games or
+  DATs miss a ROM with the same file name. Before, the missing count was too low
+  and a game with a missing ROM could be shown as Complete. Run the audit again
+  to correct results saved earlier.
 - Hidden video previews, collection backgrounds, toolbar logos and marquees
   release their video decoders. They resume from the saved position when
   visible again, respecting manually paused previews.

@@ -26,9 +26,13 @@ QList<DatAuditProfile::ResultRow> buildResultRows(const QList<DatAudit::AuditRow
   for (const DatAudit::AuditRow &r : auditRows) {
     DatAuditProfile::ResultRow row;
     // File-backed rows key by path (unique per enumeration); entry-only
-    // rows (Missing) key by the canonical name. Prefixes keep the two key
-    // spaces from colliding in the shared primary key.
-    row.entryKey = r.filePath.isEmpty() ? QStringLiteral("entry:") + r.expectedName
+    // rows (Missing) key by source DAT, game and ROM name, because games and
+    // DATs often list different ROMs under one file name (Kartend-l285d). The
+    // separator cannot occur in those names. Prefixes keep the two key spaces
+    // from colliding in the shared primary key.
+    const QChar sep(0x1F);
+    row.entryKey = r.filePath.isEmpty() ? QStringLiteral("entry:") + r.sourceName + sep +
+                                              r.gameName + sep + r.expectedName
                                         : QStringLiteral("file:") + r.filePath;
     row.status = static_cast<int>(r.status);
     row.filePath = r.filePath;
