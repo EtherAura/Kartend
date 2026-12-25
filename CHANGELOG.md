@@ -38,6 +38,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   started at once before, which could make scrolling stutter. Resizing the window
   no longer starts the video while an artwork preview is open or after you launch
   an item.
+- Right-clicking the inner edge of the navigation sidebar no longer changes the
+  sidebar's width in every collection. The next click on a collection now opens
+  it instead of resizing the sidebar, also after you hide the sidebar or move it
+  to the other side while dragging its edge. Double-clicking the edge no longer
+  opens the collection beside it.
 - Newly imported launcher collections now pick up games you install without
   needing a restart or manual sync.
 - JSON playlists now import even when an item has no source collection.
