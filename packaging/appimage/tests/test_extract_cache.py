@@ -11,6 +11,10 @@ replace it with a symlink so it cannot be listed afterwards. A stand-in for
 find, put first on PATH, fails the scan after part of a list or none. This
 proves the checker, not a real
 AppImage: nothing here builds, downloads or starts one.
+
+Also tests that build-appimage.sh runs that check, with `present`, on the
+AppImage it built and before the file gets its final name: its smoke-test step
+is read, and run on the same stand-ins.
 """
 
 import os
@@ -23,6 +27,7 @@ import unittest
 from pathlib import Path
 
 SMOKE = Path(__file__).resolve().parent.parent / "smoke-test.sh"
+BUILDER = SMOKE.with_name("build-appimage.sh")
 BASH = shutil.which("bash")
 LEFTOVER = "appimage_extracted_0123abcd"
 
@@ -370,6 +375,131 @@ class ExtractCacheCheck(unittest.TestCase):
         self.assertIn("--extract-timeout", proc.stdout)
         self.assertIn("unpacked appimage_extracted_*", proc.stdout)
         self.assertIn("entry of any type", proc.stdout)
+
+
+# What the earlier steps of build-appimage.sh leave for its step 8.
+_STEP_PRELUDE = r"""set -euo pipefail
+step() { :; }
+note() { printf '%s\n' "$*" >&2; }
+die() { printf '%s\n' "$*" >&2; exit 1; }
+HERE=$1 BUILD_DIR=$2 OUTPUT_DIR=$3 VERSION_STRING=$4
+QT_DIR=/nonexistent SMOKE_TEST=1
+OUTPUT="$OUTPUT_DIR/Kartend.AppImage"
+PARTIAL="$OUTPUT_DIR/.Kartend.AppImage.partial"
+"""
+
+# Stands in for cmake: "builds" the probe that step 8 installs.
+_STEP_CMAKE = r"""#!/bin/sh
+if [ "$1" = --build ]; then
+  mkdir -p "$2" && echo probe >"$2/kartend-appimage-probe"
+fi
+"""
+
+# Stands in for smoke-test.sh next to the builder: records the call, passes
+# the full smoke test (which needs a real AppImage) and hands the
+# extract-cache check to the real script.
+_STEP_SMOKE = r"""#!/bin/sh
+printf '%s\n' "$*" >>"$STEP_CALLS"
+case " $* " in
+  *" --check-extract-cache "*) exec "$REAL_BASH" "$REAL_SMOKE" "$@" ;;
+esac
+"""
+
+
+@unittest.skipUnless(BASH and sys.platform.startswith("linux"), "needs bash on Linux")
+class BuilderRunsTheExtractCacheCheck(unittest.TestCase):
+    """Step 8 of build-appimage.sh checks the documented leftover on the file it built."""
+
+    def test_builder_checks_the_leftover_before_the_final_name(self):
+        lines = BUILDER.read_text(encoding="utf-8").splitlines()
+        # A call that is commented out is no call.
+        code = "\n".join(line for line in lines if not line.lstrip().startswith("#"))
+        call = (
+            '\n  "$HERE/smoke-test.sh" --check-extract-cache present'
+            ' --expect-version "$VERSION_STRING" "$PARTIAL" >&2\n'
+        )
+        self.assertEqual(code.count(call), 1, "build-appimage.sh does not run the extract-cache check")
+        self.assertEqual(code.count("--check-extract-cache"), 1)
+        packed = code.index('"$APPIMAGETOOL" --no-appstream')
+        branch = code.index("\nif ((SMOKE_TEST)); then\n")
+        smoke = code.index('"$HERE/smoke-test.sh" --expect-version "$VERSION_STRING" --probe', branch)
+        check = code.index(call)
+        skipped = code.index("\nelse\n", branch)
+        final_name = code.index('\nmv -f "$PARTIAL" "$OUTPUT"')
+        self.assertEqual(
+            sorted((packed, branch, smoke, check, skipped, final_name)),
+            [packed, branch, smoke, check, skipped, final_name],
+        )
+
+    def run_step(self, fixture, version="0.0.22"):
+        """Run step 8, up to and including the rename, on a fixture as the packed AppImage."""
+        text = BUILDER.read_text(encoding="utf-8")
+        rename = '\nmv -f "$PARTIAL" "$OUTPUT"\n'
+        start = text.index('step "8/9 smoke test"')
+        body = text[start : text.index(rename, start) + len(rename)]
+
+        workspace = Path(tempfile.mkdtemp(prefix="kartend builder step "))
+        self.addCleanup(shutil.rmtree, workspace, ignore_errors=True)
+        dirs = {name: workspace / name for name in ("here", "bin", "build", "output", "tmp")}
+        for path in dirs.values():
+            path.mkdir()
+        self.output = dirs["output"] / "Kartend.AppImage"
+        self.partial = dirs["output"] / ".Kartend.AppImage.partial"
+        for path, script in (
+            (dirs["here"] / "smoke-test.sh", _STEP_SMOKE),
+            (dirs["bin"] / "cmake", _STEP_CMAKE),
+            (self.partial, FIXTURES[fixture]),
+        ):
+            path.write_text(script)
+            path.chmod(stat.S_IRWXU)
+        calls = workspace / "calls.txt"
+        env = dict(os.environ)
+        env.update(
+            PATH=f"{dirs['bin']}{os.pathsep}{env.get('PATH', '')}",
+            TMPDIR=str(dirs["tmp"]),
+            APPIMAGE_EXTRACT_AND_RUN="1",  # exported by the builder for its own tools
+            FIXTURE_RECORD=str(workspace / "record.txt"),
+            REAL_BASH=BASH,
+            REAL_SMOKE=str(SMOKE),
+            STEP_CALLS=str(calls),
+        )
+        proc = subprocess.run(
+            [BASH, "-c", _STEP_PRELUDE + body, "bash"]
+            + [str(dirs["here"]), str(dirs["build"]), str(dirs["output"]), version],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=90,
+        )
+        self.calls = calls.read_text().splitlines()
+        # stdout is only for the path of the finished AppImage.
+        self.assertEqual(proc.stdout, "")
+        # The copy made for the check does not stay on the build machine.
+        self.assertEqual(list(dirs["tmp"].iterdir()), [])
+        return proc
+
+    def test_step_passes_when_the_copy_stays(self):
+        proc = self.run_step("retained")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(len(self.calls), 2, self.calls)
+        self.assertIn("--probe", self.calls[0])
+        self.assertEqual(self.calls[1], f"--check-extract-cache present --expect-version 0.0.22 {self.partial}")
+        self.assertIn("ok: extract cache present after exit", proc.stderr)
+        self.assertTrue(self.output.exists())
+        self.assertFalse(self.partial.exists())
+
+    def test_step_fails_the_build_when_the_check_fails(self):
+        for fixture, version, message in (
+            ("removed", "0.0.22", "present expects the unpacked copy to stay"),
+            ("leftover-file", "0.0.22", "present expects the unpacked copy to stay"),
+            ("fails", "0.0.22", "exited with status 3"),
+            ("retained", "0.0.2", "reported version 0.0.22, expected exactly 0.0.2"),
+        ):
+            with self.subTest(fixture=fixture, version=version):
+                proc = self.run_step(fixture, version)
+                self.assertNotEqual(proc.returncode, 0, proc.stderr)
+                self.assertIn(message, proc.stderr)
+                self.assertFalse(self.output.exists(), "the AppImage got its final name")
 
 
 if __name__ == "__main__":
