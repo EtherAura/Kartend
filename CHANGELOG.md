@@ -33,6 +33,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The details pane no longer plays an item's preview video, with sound, while
   the pane is hidden, such as in Cover Flow or after you close it with F9. The
   video starts when you show the pane again.
+- When the details pane is docked at the top or bottom, an item's preview video
+  now waits until you have settled on the item and scrolling has stopped. It
+  started at once before, which could make scrolling stutter. Resizing the window
+  no longer starts the video while an artwork preview is open or after you launch
+  an item.
 - Newly imported launcher collections now pick up games you install without
   needing a restart or manual sync.
 - JSON playlists now import even when an item has no source collection.
