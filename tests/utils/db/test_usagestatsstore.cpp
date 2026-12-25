@@ -72,6 +72,7 @@ private slots:
   void loadTopPlayed_equalCountsOrderByLastPlayedDesc();
   void loadRecentlyPlayed_filtersUnplayedAndSortsByLastPlayed();
   void recordLaunch_explicitStampDrivesRecentOrder();
+  void recordLaunch_outOfOrderWritesKeepLatestStamp();
   void loadNeverPlayed_returnsItemsWithZeroOrNullPlayCount();
   void countPlayedSince_filtersByCutoff();
   void loadCollectionBreakdown_groupsByUuid();
@@ -413,6 +414,66 @@ void TestUsageStatsStore::recordLaunch_explicitStampDrivesRecentOrder() {
     QCOMPARE(rows[0].path, QStringLiteral("/g/late"));
     QCOMPARE(rows[1].path, QStringLiteral("/g/early"));
   }
+}
+
+void TestUsageStatsStore::recordLaunch_outOfOrderWritesKeepLatestStamp() {
+  KartendTest::MigratedDb fixture(KartendTest::MigratedDb::OnDisk);
+  QVERIFY(fixture.isOpen());
+  auto db = fixture.database();
+  QVERIFY(db.isOpen());
+  QCOMPARE(db.databaseName(), fixture.databasePath());
+  QVERIFY(QFileInfo(fixture.databasePath()).isFile());
+
+  QSqlQuery q(db);
+  QVERIFY2(q.exec("INSERT INTO collections (id, name, last_scanned, uuid) "
+                  "VALUES (1, 'Games', '2026-01-01', 'u1')"),
+           qPrintable(q.lastError().text()));
+  QVERIFY2(q.exec("INSERT INTO items (collection_id, collection_uuid, path, name, last_modified, "
+                  "last_played) VALUES (1, 'u1', '/g/a', 'A', '2026-01-01', NULL), "
+                  "(1, 'u1', '/g/b', 'B', '2026-01-01', '')"),
+           qPrintable(q.lastError().text()));
+  QVERIFY(q.exec("SELECT last_played FROM items WHERE path = '/g/a'"));
+  QVERIFY(q.next());
+  QVERIFY(q.value(0).isNull());
+  q.finish();
+
+  const QDateTime noon(QDate(2026, 5, 1), QTime(12, 0), QTimeZone::utc());
+  QVERIFY(noon.isValid());
+  const QDateTime at1201 = noon.addSecs(60);
+  const QDateTime at1202 = noon.addSecs(120);
+  const QDateTime at1203 = noon.addSecs(180);
+
+  QVERIFY(UsageStatsStore::recordLaunch(db, "u1", "/g/a", at1202).isOk());
+  auto first = UsageStatsStore::loadForItem(db, "u1", "/g/a");
+  QVERIFY(first.isOk());
+  QCOMPARE(first.value().playCount, qint64(1));
+  QCOMPARE(first.value().lastPlayed, at1202.toString(Qt::ISODate));
+
+  // A's noon launch was deferred and settles after both newer launches.
+  QVERIFY(UsageStatsStore::recordLaunch(db, "u1", "/g/b", at1201).isOk());
+  QVERIFY(UsageStatsStore::recordLaunch(db, "u1", "/g/a", noon).isOk());
+  auto afterRetry = UsageStatsStore::loadForItem(db, "u1", "/g/a");
+  QVERIFY(afterRetry.isOk());
+  QCOMPARE(afterRetry.value().playCount, qint64(2));
+  QCOMPARE(afterRetry.value().lastPlayed, at1202.toString(Qt::ISODate));
+
+  auto recent = UsageStatsStore::loadRecentlyPlayed(db, 2);
+  QVERIFY(recent.isOk());
+  const auto rows = recent.value();
+  QCOMPARE(rows.size(), 2);
+  QCOMPARE(rows[0].path, QStringLiteral("/g/a"));
+  QCOMPARE(rows[1].path, QStringLiteral("/g/b"));
+  QCOMPARE(rows[1].lastPlayed, at1201.toString(Qt::ISODate));
+
+  auto since = UsageStatsStore::countPlayedSince(db, at1202.toString(Qt::ISODate));
+  QVERIFY(since.isOk());
+  QCOMPARE(since.value(), qint64(1));
+
+  QVERIFY(UsageStatsStore::recordLaunch(db, "u1", "/g/a", at1203).isOk());
+  auto later = UsageStatsStore::loadForItem(db, "u1", "/g/a");
+  QVERIFY(later.isOk());
+  QCOMPARE(later.value().playCount, qint64(3));
+  QCOMPARE(later.value().lastPlayed, at1203.toString(Qt::ISODate));
 }
 
 void TestUsageStatsStore::loadNeverPlayed_returnsItemsWithZeroOrNullPlayCount() {

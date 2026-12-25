@@ -32,9 +32,11 @@ namespace {
 constexpr const char *SELECT_ITEM_SQL = "SELECT play_count, last_played, total_play_seconds "
                                         "FROM items WHERE collection_uuid = ? AND path = ?";
 
+// A deferred write can land after a newer launch. UTC ISODate strings sort
+// chronologically, but SQLite's scalar MAX returns NULL for a NULL input.
 constexpr const char *RECORD_LAUNCH_SQL =
     "UPDATE items SET play_count = COALESCE(play_count, 0) + 1, "
-    "last_played = ? "
+    "last_played = MAX(COALESCE(last_played, ''), ?) "
     "WHERE collection_uuid = ? AND path = ?";
 
 constexpr const char *RECORD_SESSION_SQL =
