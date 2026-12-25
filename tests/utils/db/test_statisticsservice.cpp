@@ -5,10 +5,14 @@
 // applies the migration chain and seeds rows, then gather() is pointed at the
 // same file and the returned StatsSnapshot is asserted field-by-field. No DB
 // mocking (project rule) — every number comes from real SQLite queries.
+#include <QFile>
+#include <QFileInfo>
+#include <QScopeGuard>
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QString>
+#include <QStringList>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -61,6 +65,11 @@ class TestStatisticsService : public QObject {
   Q_OBJECT
 private slots:
   void gather_emptyPath_returnsNotOk();
+  void gather_missingFile_doesNotCreateDatabase();
+  void gather_failedSelect_data();
+  void gather_failedSelect();
+  void gather_emptyMigratedDatabase_returnsZeros();
+  void gather_readsCommittedWalDuringWriteAndAfterClose();
   void gather_aggregatesEveryFigureAcrossLibrary();
   void gather_played7Days_honoursCutoff();
   void gather_listsAndHistory_populated();
@@ -73,6 +82,120 @@ void TestStatisticsService::gather_emptyPath_returnsNotOk() {
   QVERIFY(!snap.ok);
   QCOMPARE(snap.agg.totalItems, qint64(0));
   QCOMPARE(snap.historyCount, qint64(0));
+}
+
+void TestStatisticsService::gather_missingFile_doesNotCreateDatabase() {
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  // A valid neighbour proves the directory is writable but isn't the requested file.
+  const QString conn = "stats_neighbour_writer";
+  const QString existing = dir.filePath("media.db");
+  auto db = openFileDb(conn, existing);
+  QVERIFY(db.isOpen());
+  closeAndRemove(db, conn);
+
+  const QString path = dir.filePath("media.db.missing");
+  QVERIFY(!QFileInfo::exists(path));
+  const auto connections = QSqlDatabase::connectionNames();
+  const QString cutoff = QStringLiteral("2026-01-01T00:00:00Z");
+  const auto snap = StatisticsService::gather(path, cutoff);
+  QVERIFY(!QFileInfo::exists(path));
+  QVERIFY(!snap.ok);
+  QVERIFY(!StatisticsService::gather(dir.path(), cutoff).ok);
+  QVERIFY(!StatisticsService::gather(existing + "/media.db", cutoff).ok);
+#ifdef Q_OS_UNIX
+  // A link to the file is readable by its literal name, but isn't a directory either.
+  const QString link = dir.filePath("media.db\nlink");
+  QVERIFY(QFile::link(existing, link));
+  QVERIFY(StatisticsService::gather(link, QString()).ok);
+  QVERIFY(!StatisticsService::gather(link + "/media.db", cutoff).ok);
+#endif
+  QCOMPARE(QSqlDatabase::connectionNames(), connections);
+}
+
+void TestStatisticsService::gather_failedSelect_data() {
+  QTest::addColumn<QStringList>("statements");
+  QTest::newRow("items") << QStringList{"DROP TABLE items"};
+  QTest::newRow("history") << QStringList{"DROP TABLE launch_history"};
+  // The aggregates and counts still work when only the list queries lack a column.
+  QTest::newRow("item-lists") << QStringList{"ALTER TABLE items RENAME COLUMN name TO old_name"};
+  QTest::newRow("history-list") << QStringList{
+      "ALTER TABLE launch_history RENAME COLUMN name TO old_name"};
+  // Unlike an ordinary WAL write, this holds off readers past the busy timeout.
+  QTest::newRow("busy-timeout") << QStringList{"PRAGMA journal_mode = DELETE", "BEGIN EXCLUSIVE"};
+}
+
+void TestStatisticsService::gather_failedSelect() {
+  QFETCH(QStringList, statements);
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString path = dir.filePath("media.db");
+  const QString conn = "stats_failed_select_writer";
+  auto db = openFileDb(conn, path);
+  const auto cleanup = qScopeGuard([&] { closeAndRemove(db, conn); });
+  QVERIFY(db.isOpen());
+  insertItem(db, "u1", "/g/1", "Game 1");
+  const QString cutoff = QStringLiteral("2026-01-01T00:00:00Z");
+  QVERIFY(StatisticsService::gather(path, cutoff).ok);
+
+  QSqlQuery q(db);
+  for (const auto &sql : statements) {
+    QVERIFY2(q.exec(sql), qPrintable(q.lastError().text()));
+  }
+  const auto connections = QSqlDatabase::connectionNames();
+  const auto snap = StatisticsService::gather(path, cutoff);
+  QVERIFY(!snap.ok);
+  QCOMPARE(QSqlDatabase::connectionNames(), connections);
+}
+
+void TestStatisticsService::gather_emptyMigratedDatabase_returnsZeros() {
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString path = dir.filePath("media.db");
+  const QString conn = "stats_empty_writer";
+  auto db = openFileDb(conn, path);
+  QVERIFY(db.isOpen());
+  closeAndRemove(db, conn);
+
+  const auto snap = StatisticsService::gather(path, QStringLiteral("2026-01-01T00:00:00Z"));
+  QVERIFY(snap.ok);
+  QCOMPARE(snap.agg.totalItems, 0);
+  QCOMPARE(snap.agg.totalLaunches, 0);
+  QCOMPARE(snap.agg.totalPlaySeconds, 0);
+  QCOMPARE(snap.agg.itemsLaunchedAtLeastOnce, 0);
+  QCOMPARE(snap.played7Days, 0);
+  QCOMPARE(snap.totalNever, 0);
+  QCOMPARE(snap.historyCount, 0);
+  QVERIFY(snap.topPlayed.isEmpty());
+  QVERIFY(snap.recentlyPlayed.isEmpty());
+  QVERIFY(snap.neverPlayed.isEmpty());
+  QVERIFY(snap.byCollection.isEmpty());
+  QVERIFY(snap.history.isEmpty());
+}
+
+void TestStatisticsService::gather_readsCommittedWalDuringWriteAndAfterClose() {
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString path = dir.filePath("media.db");
+  const QString conn = "stats_wal_writer";
+  auto db = openFileDb(conn, path);
+  QVERIFY(db.isOpen());
+  insertItem(db, "u1", "/g/1", "Game 1");
+  QVERIFY(QFileInfo::exists(path + "-wal"));
+  QVERIFY(db.transaction());
+  QVERIFY(UsageStatsStore::recordLaunch(db, "u1", "/g/1").isOk());
+
+  const QString cutoff = QStringLiteral("2000-01-01T00:00:00Z");
+  const auto during = StatisticsService::gather(path, cutoff);
+  QVERIFY(during.ok);
+  QCOMPARE(during.agg.totalItems, 1);
+  QCOMPARE(during.agg.totalLaunches, 0);
+
+  QVERIFY(db.commit());
+  closeAndRemove(db, conn);
+  const auto after = StatisticsService::gather(path, cutoff);
+  QVERIFY(after.ok);
+  QCOMPARE(after.agg.totalLaunches, 1);
 }
 
 void TestStatisticsService::gather_aggregatesEveryFigureAcrossLibrary() {
