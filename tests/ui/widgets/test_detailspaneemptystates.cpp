@@ -7,22 +7,33 @@
 // Constructed headlessly and never shown, same pattern as
 // test_detailspanefileinfo.cpp: labels are reached by objectName so the
 // test needs no friendship with DetailsPane.
+#include <algorithm>
+#include <QColor>
 #include <QCoreApplication>
+#include <QDir>
 #include <QEvent>
+#include <QFileInfo>
 #include <QFrame>
 #include <QGridLayout>
 #include <QImage>
 #include <QLabel>
 #include <QLocale>
 #include <QObject>
+#include <QPixmap>
+#include <QPushButton>
 #include <QRegularExpression>
 #include <QScopeGuard>
 #include <QScrollArea>
+#include <QTabBar>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTextDocumentFragment>
+#include <QThreadPool>
+#include <QToolButton>
 
 #include "detailspane.h"
+#include "uiconstants/detailspaneconstants.h"
+#include "videopreviewwidget.h"
 
 class TestDetailsPaneEmptyStates : public QObject {
   Q_OBJECT
@@ -49,9 +60,90 @@ private slots:
   void summaryCardCapNeverClipsContent();
   void fileTabItemViewIsCompact();
   void collectionSurfacesShowScrapedImageGallery();
+  void collectionTabStripIgnoresItemPushes();
+  void collectionTabDropsLateItemCover();
+  void collectionTabHidesItemVideo();
+  void horizontalDockCollectionTabMatchesStrip();
 
 private:
   QTemporaryDir m_dir;
+
+  // A solid-colour PNG, so the big preview's centre pixel names its source.
+  QString stageImage(const QString &relativePath, const QColor &color) {
+    const QString path = m_dir.filePath(relativePath);
+    if (!QDir().mkpath(QFileInfo(path).absolutePath())) {
+      return {};
+    }
+    QImage img(64, 64, QImage::Format_RGB32);
+    img.fill(color);
+    return img.save(path) ? path : QString();
+  }
+
+  static QColor previewColor(DetailsPane &pane) {
+    const QImage img = label(pane, "artworkDisplay")->pixmap().toImage();
+    return img.isNull() ? QColor() : img.pixelColor(img.rect().center());
+  }
+
+  // Lets every pending decode finish on the pool and deliver its result.
+  static void finishImageLoads() {
+    QThreadPool::globalInstance()->waitForDone();
+    QTest::qWait(50);
+  }
+
+  static QWidget *gallerySection(DetailsPane &pane) {
+    return pane.findChild<QWidget *>(QStringLiteral("galleryBackdrop"));
+  }
+
+  static QList<QToolButton *> stripThumbs(DetailsPane &pane) {
+    // Replaced thumbs stay QObject children until deleteLater runs.
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QList<QToolButton *> thumbs;
+    const auto buttons = gallerySection(pane)->findChildren<QToolButton *>();
+    for (QToolButton *button : buttons) {
+      if (button->property("kartendGalleryPath").isValid()) thumbs.append(button);
+    }
+    return thumbs;
+  }
+
+  static QStringList stripPaths(DetailsPane &pane) {
+    QStringList paths;
+    const auto thumbs = stripThumbs(pane);
+    for (const QToolButton *thumb : thumbs) {
+      paths.append(thumb->property("kartendGalleryPath").toString());
+    }
+    return paths;
+  }
+
+  static bool stripEditButtonShown(DetailsPane &pane) {
+    const auto *button = gallerySection(pane)->findChild<QPushButton *>();
+    return button && button->isVisibleTo(&pane);
+  }
+
+  // The horizontal dock's visible thumbs. They carry a label but, unlike the
+  // vertical strip's, no path property.
+  static QStringList dockThumbLabels(DetailsPane &pane) {
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QStringList labels;
+    const auto buttons = pane.findChildren<QToolButton *>();
+    for (const QToolButton *button : buttons) {
+      if (!button->isVisibleTo(&pane) || button->accessibleName().isEmpty() ||
+          button->property("kartendGalleryPath").isValid() ||
+          qobject_cast<QTabBar *>(button->parentWidget())) {
+        continue;
+      }
+      labels.append(button->accessibleName());
+    }
+    return labels;
+  }
+
+  // What the manager pushes for a selected item, whatever tab is active.
+  static void pushItem(DetailsPane &pane, const QString &path, const QString &artworkDirectory,
+                       const QList<DetailsPane::GalleryEntry> &entries) {
+    pane.setMetadata(path, QStringLiteral("A Game"), artworkDirectory);
+    pane.setExtendedMetadata({});
+    pane.setArtworkGallery(entries);
+    pane.setArtworkEditEnabled(true);
+  }
 
   QString stageFile(const QString &name) {
     const QString path = m_dir.filePath(name);
@@ -745,6 +837,266 @@ void TestDetailsPaneEmptyStates::collectionSurfacesShowScrapedImageGallery() {
   pane.setCollectionSummary(bare);
   QTest::qWait(50);
   QVERIFY(!gallery->isVisibleTo(&pane));
+}
+
+// Kartend-5b5r1: the manager pushes the selected item's gallery and edit
+// permission on every tab; the Collection tab's strip stays the collection's.
+void TestDetailsPaneEmptyStates::collectionTabStripIgnoresItemPushes() {
+  const QString icon = stageImage(QStringLiteral("strip/icon.png"), Qt::green);
+  const QString wheel = stageImage(QStringLiteral("strip/platform_42.png"), Qt::blue);
+  const QString photo = stageImage(QStringLiteral("strip/collection_u1.png"), Qt::blue);
+  const QString front = stageImage(QStringLiteral("strip-item/front/Game.png"), Qt::red);
+  const QString item = stageFile(QStringLiteral("Game.kartlink"));
+  const QString plainItem = stageFile(QStringLiteral("Plain.kartlink"));
+  QVERIFY(!icon.isEmpty() && !wheel.isEmpty() && !photo.isEmpty() && !front.isEmpty());
+  QVERIFY(!item.isEmpty() && !plainItem.isEmpty());
+  const QString itemArt = m_dir.filePath(QStringLiteral("strip-item"));
+  const QList<DetailsPane::GalleryEntry> itemEntries{{QStringLiteral("Front"), front, false}};
+
+  DetailsPane pane;
+  pane.resize(340, 900);
+  pane.show();
+  DetailsPane::CollectionSummary s = gamesSummary();
+  s.artworkPath = icon;
+  s.galleryEntries = {{QStringLiteral("wheel"), wheel, false},
+                      {QStringLiteral("photo"), photo, false}};
+  const QStringList collectionStrip{icon, wheel, photo};
+  pane.setCollectionSummary(s);
+
+  pane.setActiveTab(DetailsPaneTab::Item);
+  pushItem(pane, item, itemArt, itemEntries);
+  finishImageLoads();
+  QCOMPARE(stripPaths(pane), QStringList{front});
+  QVERIFY(stripEditButtonShown(pane));
+
+  pane.setActiveTab(DetailsPaneTab::Collection);
+  QCOMPARE(stripPaths(pane), collectionStrip);
+  pushItem(pane, item, itemArt, itemEntries);
+  finishImageLoads();
+  QCOMPARE(stripPaths(pane), collectionStrip);
+  QVERIFY(gallerySection(pane)->isVisibleTo(&pane));
+  QVERIFY(!stripEditButtonShown(pane));
+  // The expand-mode overlay mirrors the ITEM's artwork through this call.
+  QStringList overlayPaths;
+  const auto overlayEntries = pane.currentGalleryEntries();
+  for (const auto &entry : overlayEntries) overlayPaths.append(entry.path);
+  QCOMPARE(overlayPaths, QStringList{front});
+
+  // No scraped images: no section, not even a heading kept by the item's
+  // edit permission. The collection's own artwork alone is no gallery.
+  DetailsPane::CollectionSummary bare = gamesSummary();
+  bare.artworkPath = icon;
+  pane.setCollectionSummary(bare);
+  QVERIFY(!gallerySection(pane)->isVisibleTo(&pane));
+  pushItem(pane, item, itemArt, itemEntries);
+  finishImageLoads();
+  QVERIFY(!gallerySection(pane)->isVisibleTo(&pane));
+
+  // Back on the Item tab the item's gallery and edit button return.
+  pane.setActiveTab(DetailsPaneTab::Item);
+  pushItem(pane, item, itemArt, itemEntries);
+  finishImageLoads();
+  QCOMPARE(stripPaths(pane), QStringList{front});
+  QVERIFY(stripEditButtonShown(pane));
+  // An item without art keeps the heading for its edit button.
+  pushItem(pane, plainItem, itemArt, {});
+  finishImageLoads();
+  QCOMPARE(stripPaths(pane), QStringList{});
+  QVERIFY(gallerySection(pane)->isVisibleTo(&pane));
+  QVERIFY(stripEditButtonShown(pane));
+
+  // The no-item overview still shows the collection's images.
+  pane.setCollectionSummary(s);
+  pane.clearMetadata();
+  QCOMPARE(stripPaths(pane), collectionStrip);
+  QVERIFY(!stripEditButtonShown(pane));
+}
+
+// Kartend-5b5r1: an item cover still decoding when the Collection tab opens
+// must not replace the collection's preview; a clicked collection thumb must,
+// even when a summary refresh lands before its image does.
+void TestDetailsPaneEmptyStates::collectionTabDropsLateItemCover() {
+  const QString icon = stageImage(QStringLiteral("late/icon.png"), Qt::green);
+  const QString photo = stageImage(QStringLiteral("late/photo.png"), Qt::blue);
+  const QString cover = stageImage(QStringLiteral("late-item/Late.png"), Qt::red);
+  const QString item = stageFile(QStringLiteral("Late.kartlink"));
+  QVERIFY(!icon.isEmpty() && !photo.isEmpty() && !cover.isEmpty() && !item.isEmpty());
+  const QString itemArt = m_dir.filePath(QStringLiteral("late-item"));
+
+  DetailsPane pane;
+  pane.resize(340, 900);
+  pane.show();
+  DetailsPane::CollectionSummary s = gamesSummary();
+  s.artworkPath = icon;
+  s.galleryEntries = {{QStringLiteral("photo"), photo, false}};
+  pane.setCollectionSummary(s);
+
+  // Control: left alone on the Item tab, this cover does arrive.
+  pane.setActiveTab(DetailsPaneTab::Item);
+  pushItem(pane, item, itemArt, {});
+  finishImageLoads();
+  QCOMPARE(previewColor(pane), QColor(Qt::red));
+
+  // The result can only be delivered by the event loop, which has not run
+  // between the push and the tab switch: the cover is late by construction.
+  pushItem(pane, item, itemArt, {});
+  pane.setActiveTab(DetailsPaneTab::Collection);
+  finishImageLoads();
+  QCOMPARE(previewColor(pane), QColor(Qt::green));
+
+  // A selection change while the tab is open pushes another cover.
+  pushItem(pane, item, itemArt, {});
+  finishImageLoads();
+  QCOMPARE(previewColor(pane), QColor(Qt::green));
+
+  const auto thumbs = stripThumbs(pane);
+  QCOMPARE(stripPaths(pane), (QStringList{icon, photo}));
+  thumbs.last()->click();
+  pane.refreshCollectionSummary(s);
+  finishImageLoads();
+  QCOMPARE(previewColor(pane), QColor(Qt::blue));
+  // Nor may a refresh or an item push flip it back once it is shown.
+  pane.refreshCollectionSummary(s);
+  QCOMPARE(previewColor(pane), QColor(Qt::blue));
+  pushItem(pane, item, itemArt, {});
+  finishImageLoads();
+  QCOMPARE(previewColor(pane), QColor(Qt::blue));
+  QCOMPARE(stripPaths(pane), (QStringList{icon, photo}));
+  // Leaving the tab, or viewing another collection, ends the pick.
+  pane.setActiveTab(DetailsPaneTab::File);
+  pane.setActiveTab(DetailsPaneTab::Collection);
+  QCOMPARE(previewColor(pane), QColor(Qt::green));
+  stripThumbs(pane).last()->click();
+  finishImageLoads();
+  QCOMPARE(previewColor(pane), QColor(Qt::blue));
+  pane.setCollectionSummary(s); // the same one again, as a settings save does
+  QCOMPARE(previewColor(pane), QColor(Qt::blue));
+  DetailsPane::CollectionSummary other = s;
+  other.name = QStringLiteral("Films");
+  pane.setCollectionSummary(other);
+  QCOMPARE(previewColor(pane), QColor(Qt::green));
+
+  // The item's own cover comes back with the Item tab's push.
+  pane.setActiveTab(DetailsPaneTab::Item);
+  pushItem(pane, item, itemArt, {});
+  finishImageLoads();
+  QCOMPARE(previewColor(pane), QColor(Qt::red));
+}
+
+// Kartend-5b5r1: the item's preview video shares the artwork slot; on the
+// Collection tab the slot is the collection's.
+void TestDetailsPaneEmptyStates::collectionTabHidesItemVideo() {
+  const QString icon = stageImage(QStringLiteral("video/icon.png"), Qt::green);
+  const QString item = stageFile(QStringLiteral("Trailer.kartlink"));
+  QVERIFY(!icon.isEmpty() && !item.isEmpty());
+  QVERIFY(!stageFile(QStringLiteral("Trailer.mp4")).isEmpty());
+
+  DetailsPane pane;
+  pane.resize(340, 900);
+  pane.show();
+  DetailsPane::CollectionSummary s = gamesSummary();
+  s.artworkPath = icon;
+  pane.setCollectionSummary(s);
+  auto *video = pane.findChild<VideoPreviewWidget *>();
+  QVERIFY(video);
+
+  pane.setActiveTab(DetailsPaneTab::Item);
+  pane.setMetadata(item, QStringLiteral("Trailer"), QString(), m_dir.path());
+  QTRY_VERIFY_WITH_TIMEOUT(video->isVisible(), 5000);
+  // Control: closing an overlay brings the video back on the Item tab.
+  pane.pausePreviewVideo();
+  QVERIFY(!video->isVisible());
+  pane.resumePreviewVideo();
+  QVERIFY(video->isVisible());
+
+  pane.setActiveTab(DetailsPaneTab::Collection);
+  QVERIFY(!video->isVisible());
+  QVERIFY(label(pane, "artworkDisplay")->isVisibleTo(&pane));
+  QCOMPARE(previewColor(pane), QColor(Qt::green));
+  pane.pausePreviewVideo();
+  pane.resumePreviewVideo();
+  QVERIFY(!video->isVisible());
+
+  // The manager's re-push schedules the video again; it must not start here.
+  pane.setMetadata(item, QStringLiteral("Trailer"), QString(), m_dir.path());
+  QTest::qWait(UIConstants::DetailsPane::VIDEO_PREVIEW_DEBOUNCE_MS + 200);
+  QVERIFY(!video->isVisible());
+  QVERIFY(label(pane, "artworkDisplay")->isVisibleTo(&pane));
+  QCOMPARE(previewColor(pane), QColor(Qt::green));
+}
+
+// Kartend-5b5r1: docked at the bottom, the Collection tab shows the same
+// entries as the vertical strip, and no item edit button.
+void TestDetailsPaneEmptyStates::horizontalDockCollectionTabMatchesStrip() {
+  const QString icon = stageImage(QStringLiteral("dock/icon.png"), Qt::green);
+  const QString photo = stageImage(QStringLiteral("dock/photo.png"), Qt::blue);
+  const QString wheel = stageImage(QStringLiteral("dock/wheel.png"), Qt::blue);
+  const QString front = stageImage(QStringLiteral("dock-item/front/Dock.png"), Qt::red);
+  const QString item = stageFile(QStringLiteral("Dock.kartlink"));
+  QVERIFY(!icon.isEmpty() && !photo.isEmpty() && !wheel.isEmpty() && !front.isEmpty());
+  QVERIFY(!item.isEmpty());
+  const QString itemArt = m_dir.filePath(QStringLiteral("dock-item"));
+  const QList<DetailsPane::GalleryEntry> itemEntries{{QStringLiteral("Front"), front, false}};
+
+  DetailsPane pane;
+  pane.setFixedSize(900, 220);
+  pane.show();
+  DetailsPane::CollectionSummary s = gamesSummary();
+  s.artworkPath = icon;
+  s.galleryEntries = {{QStringLiteral("photo"), photo, false},
+                      {QStringLiteral("wheel"), wheel, false}};
+  pane.setCollectionSummary(s);
+  CollectionConfig bottomDock;
+  bottomDock.sidebar.sidebarPosition = DetailsPanePosition::Bottom;
+  bottomDock.sidebar.sidebarActiveTab = DetailsPaneTab::Item;
+  pane.applyAppearance(bottomDock);
+
+  const auto dockEditShown = [&pane] {
+    const auto buttons = pane.findChildren<QPushButton *>();
+    return std::any_of(buttons.cbegin(), buttons.cend(), [&pane](const QPushButton *button) {
+      return button->text() == QStringLiteral("Edit") && button->isVisibleTo(&pane);
+    });
+  };
+  const auto dockShowsName = [&pane](const QString &name) {
+    const auto labels = pane.findChildren<QLabel *>();
+    return std::any_of(labels.cbegin(), labels.cend(),
+                       [&](const QLabel *l) { return l->isVisibleTo(&pane) && l->text() == name; });
+  };
+
+  pushItem(pane, item, itemArt, itemEntries);
+  finishImageLoads();
+  QCOMPARE(dockThumbLabels(pane), QStringList{QStringLiteral("Front")});
+  QVERIFY(dockEditShown());
+
+  const QStringList expected{QStringLiteral("Artwork"), QStringLiteral("photo"),
+                             QStringLiteral("wheel")};
+  pane.setActiveTab(DetailsPaneTab::Collection);
+  finishImageLoads(); // a layout shows newly added buttons on the next turn
+  QCOMPARE(dockThumbLabels(pane), expected);
+  pushItem(pane, item, itemArt, itemEntries);
+  finishImageLoads();
+  QCOMPARE(dockThumbLabels(pane), expected);
+  QCOMPARE(stripPaths(pane), (QStringList{icon, photo, wheel}));
+  QVERIFY(!dockEditShown());
+  QVERIFY(dockShowsName(QStringLiteral("Games")));
+
+  // The item's owning collection takes over both the entries and the name.
+  DetailsPane::CollectionSummary owner;
+  owner.name = QStringLiteral("Famicom");
+  owner.galleryEntries = {{QStringLiteral("wheel"), wheel, false}};
+  pane.setOwnerCollectionSummary(owner);
+  finishImageLoads();
+  QCOMPARE(dockThumbLabels(pane), QStringList{QStringLiteral("wheel")});
+  QVERIFY(dockShowsName(QStringLiteral("Famicom")));
+
+  // The File tab stays without thumbs, the Item tab gets the item's back.
+  pane.setActiveTab(DetailsPaneTab::File);
+  QCOMPARE(dockThumbLabels(pane), QStringList{});
+  pane.setActiveTab(DetailsPaneTab::Item);
+  pushItem(pane, item, itemArt, itemEntries);
+  finishImageLoads();
+  QCOMPARE(dockThumbLabels(pane), QStringList{QStringLiteral("Front")});
+  QVERIFY(dockEditShown());
 }
 
 QTEST_MAIN(TestDetailsPaneEmptyStates)

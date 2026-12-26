@@ -490,6 +490,13 @@ if (TARGET kartend_core)
            COMMAND test_integration TestDetailsPaneManager
                    testCollectionSummaryShowsCollectionRowCpu)
   set_tests_properties(collection_summary_collection_cpu PROPERTIES TIMEOUT 900)
+  # The details pane's Collection tab with an item selected (Kartend-5b5r1):
+  # the manager's item push must leave the collection's gallery and preview
+  # alone. Same real database and window start-up.
+  add_test(NAME collection_tab_keeps_collection_gallery
+           COMMAND test_integration TestDetailsPaneManager
+                   testCollectionTabKeepsCollectionGallery)
+  set_tests_properties(collection_tab_keeps_collection_gallery PROPERTIES TIMEOUT 900)
   # The same start-up on the real sandboxed SQLite database (MainWindowFixture),
   # checked after the worker's count reply and the finished restore.
   add_test(NAME startup_selection_restore_after_count

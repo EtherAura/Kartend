@@ -420,6 +420,10 @@ void DetailsPane::setMetadata(const QString &filePath, const QString &itemName,
       }
     }
   }
+  // Keep the item's cover path apart: rendering the Collection tab below
+  // repoints m_primaryArtworkPath at the collection's artwork.
+  m_itemPrimaryArtworkPath = m_primaryArtworkPath;
+  m_itemGalleryEntries.clear();
 
   // Resolve + apply the preview video (see detailspanevideo.cpp). A single
   // phase now; the per-lookup sub-timings were only needed to find the
@@ -484,6 +488,7 @@ void DetailsPane::clearMetadata() {
   ui->fileExtensionValue->setText("-");
   m_artworkSource = QPixmap();
   m_primaryArtworkPath.clear();
+  m_itemPrimaryArtworkPath.clear();
   applyPreviewSize();
 
   applyTabVisibility();

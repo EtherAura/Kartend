@@ -129,6 +129,8 @@ public:
   /// references (DetailsPaneGalleryView, the horizontal-dock helper, etc.)
   /// keep compiling.
   using GalleryEntry = DetailsPaneGalleryEntry;
+  /// The Collection tab keeps showing the collection's own images; there the
+  /// item's entries are only remembered (see currentGalleryEntries).
   void setArtworkGallery(const QList<GalleryEntry> &entries);
   /// Swap the main artwork preview tile to a specific gallery entry.
   /// Used by the gallery-thumb click handler so the user can flip the
@@ -152,7 +154,9 @@ public:
   /// the sidebar's thumb strip is rendering). Used by the expand-mode
   /// ArtworkPreviewOverlay to mirror the sidebar gallery in its own strip
   /// without re-running the DB → resolve cycle. Empty list when no item
-  /// is selected or when the item has no resolvable artwork.
+  /// is selected or when the item has no resolvable artwork. While the
+  /// Collection tab is open with an item selected this is still the ITEM's
+  /// gallery, not the collection's shown in the strip.
   [[nodiscard]] QList<DetailsPaneGalleryEntry> currentGalleryEntries() const override;
   /// Controls whether the gallery section's edit affordance is shown
   /// Independent of `setArtworkGallery` so the "Edit links…"
@@ -441,6 +445,11 @@ private:
   /// `m_galleryEntries`, filtering out video entries (the live preview tile
   /// already plays the video). Runs on every gallery / orientation change.
   void rebuildHorizontalGallery();
+  /// Fill the gallery strip (and the horizontal dock's copy) with @p entries,
+  /// adding @p primaryArtworkPath when non-empty and not among them. Item
+  /// pushes come through setArtworkGallery, the collection surfaces call this
+  /// directly.
+  void showGalleryEntries(const QList<GalleryEntry> &entries, const QString &primaryArtworkPath);
   void schedulePreviewVideo(const QString &videoPath);
   /// Resolve the preview video for @p filePath — collection `videoDirectory`
   /// first, then `{artworkDirectory}/video/` — and, when the resolved path
@@ -482,9 +491,19 @@ private:
   /// artworkDirectory" layout shows up in the gallery row alongside any
   /// typed-subdirectory thumbs and the video tile.
   QString m_primaryArtworkPath;
+  /// The selected item's last pushed gallery and the cover path setMetadata
+  /// resolved for it. The Collection tab's strip and preview describe the
+  /// collection, so currentGalleryEntries() needs the item's own copy there.
+  QList<GalleryEntry> m_itemGalleryEntries;
+  QString m_itemPrimaryArtworkPath;
+  /// The gallery image the user picked on the Collection tab; empty = the
+  /// collection's representative artwork. Lasts until the tab is left or the
+  /// viewed collection changes.
+  QString m_collectionPreviewPath;
   /// Generation counter for async loadArtwork. Each loadArtwork call bumps
   /// the counter and captures its value in the worker callback; if a newer
-  /// load has started by the time the worker finishes, the stale result is
+  /// load has started — or the Collection tab was rendered, which bumps it
+  /// too — by the time the worker finishes, the stale result is
   /// dropped instead of overwriting the currently-displayed pixmap. Without
   /// this guard a rapid wheel/arrow burst could deliver an older selection's
   /// image AFTER the new one (out-of-order completion via QThreadPool).

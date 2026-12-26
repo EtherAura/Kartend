@@ -13,8 +13,10 @@
 #include "detailspanemetadataview.h"
 #include "ui_detailspane.h"
 
+#include <algorithm>
 #include <QFrame>
 #include <QLayout>
+#include <QPixmap>
 #include <QScrollArea>
 
 void DetailsPane::setCollectionSummary(const CollectionSummary &summary) {
@@ -24,6 +26,12 @@ void DetailsPane::setCollectionSummary(const CollectionSummary &summary) {
   // owner summary is selection-scoped too (Kartend-6i10t).
   m_selectionSummary = CollectionSummary{};
   m_ownerSummary = CollectionSummary{};
+  // The same collection is sent again whenever its settings are saved, which a
+  // tab switch does by itself; only another one ends the user's thumb pick.
+  if (summary.name != m_collectionSummary.name ||
+      summary.parentName != m_collectionSummary.parentName) {
+    m_collectionPreviewPath.clear();
+  }
   refreshCollectionSummary(summary);
 }
 
@@ -36,6 +44,8 @@ void DetailsPane::refreshCollectionSummary(const CollectionSummary &summary) {
   // silently and applies on the next tab switch / deselect.
   if (m_activeTab == DetailsPaneTab::Collection) {
     renderCollectionSummary();
+    // The horizontal dock mirrors the name row just written.
+    updateHorizontalView();
   } else if (m_activeTab == DetailsPaneTab::Item && !m_hasItemDisplayed) {
     applyTabVisibility();
   }
@@ -58,10 +68,26 @@ void DetailsPane::renderCollectionSummary() {
     m_artworkSource = QPixmap();
     m_primaryArtworkPath.clear();
   }
+  // A thumb the user picked stays the big preview: this also runs for every
+  // summary refresh (the tab switch itself saves the settings, which triggers
+  // one) and item push, and none of those is a reason to flip it back.
+  const bool pickShown =
+      std::any_of(active.galleryEntries.cbegin(), active.galleryEntries.cend(),
+                  [this](const GalleryEntry &e) { return e.path == m_collectionPreviewPath; });
+  if (pickShown && !m_artworkSource.isNull()) {
+    const QPixmap picked(m_collectionPreviewPath);
+    if (!picked.isNull()) {
+      m_artworkSource = picked;
+      m_primaryArtworkPath = m_collectionPreviewPath;
+    }
+  }
   applyPreviewSize();
   setArtworkSectionVisible(!m_artworkSource.isNull());
   setFileInfoRowsVisible(false);
-  setArtworkGallery(active.galleryEntries);
+  // The representative artwork joins the strip as a way back to it after a
+  // thumb click; without scraped images it alone is no gallery.
+  showGalleryEntries(active.galleryEntries,
+                     active.galleryEntries.isEmpty() ? QString() : active.artworkPath);
   ui->titleLabel->setText(tr("Collection Information"));
   ui->itemNameValue->setText(active.name);
 
@@ -150,6 +176,7 @@ void DetailsPane::setOwnerCollectionSummary(const CollectionSummary &summary) {
   m_ownerSummary = summary;
   if (m_activeTab == DetailsPaneTab::Collection) {
     renderCollectionSummary();
+    updateHorizontalView();
   }
 }
 
@@ -160,6 +187,7 @@ void DetailsPane::clearOwnerCollectionSummary() {
   m_ownerSummary = CollectionSummary{};
   if (m_activeTab == DetailsPaneTab::Collection) {
     renderCollectionSummary();
+    updateHorizontalView();
   }
 }
 
@@ -242,7 +270,7 @@ void DetailsPane::renderItemAreaCollectionOverview() {
 
   // Kartend-5b5r1: every scraped system image rides the same gallery strip
   // items get; clicking a thumb swaps the big preview above.
-  setArtworkGallery(s.galleryEntries);
+  showGalleryEntries(s.galleryEntries, m_primaryArtworkPath);
 
   if (m_metadataView) m_metadataView->ensureDetailsSection();
   if (!m_detailsContainer) {

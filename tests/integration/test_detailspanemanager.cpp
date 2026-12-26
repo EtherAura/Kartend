@@ -11,8 +11,9 @@
 // (never on persisted rows/INI), so it runs against the mocked fixture —
 // no SQLite/QSettings setup per slot.
 #include "mocks/mockedmainwindowfixture.h"
-// The collection-row CPU test below reads entity_metadata, so it runs on the
-// real sandboxed on-disk SQLite database instead.
+// The collection-row CPU test and the Collection-tab gallery test below read
+// the library database, so they run on the real sandboxed on-disk SQLite
+// database instead.
 #include "applicationcontext.h"
 #include "collection/typehelpers.h"
 #include "entitymetadata.h"
@@ -21,12 +22,25 @@
 #include "pathutils.h"
 #include "settingsmanager.h"
 
+#include <QColor>
+#include <QCoreApplication>
+#include <QDir>
+#include <QEvent>
+#include <QFile>
+#include <QFileInfo>
+#include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLabel>
+#include <QPixmap>
+#include <QPushButton>
 #include <QSignalSpy>
 #include <QStringList>
+#include <QTabBar>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThreadPool>
+#include <QToolButton>
 
 void TestDetailsPaneManager::testConstructionInitialDefaults() {
   DetailsPaneManager mgr;
@@ -296,4 +310,185 @@ void TestDetailsPaneManager::testCollectionSummaryShowsCollectionRowCpu() {
       db->loadEntityMetadata(collectionRow.entityType, collectionRow.entityIdentity, uuid);
   QVERIFY(storedCollection.isOk());
   QCOMPARE(storedCollection.value().customFields, collectionRow.customFields);
+}
+
+namespace {
+bool writeImage(const QString &path, const QColor &color) {
+  if (!QDir().mkpath(QFileInfo(path).absolutePath())) return false;
+  QImage img(64, 64, QImage::Format_RGB32);
+  img.fill(color);
+  return img.save(path);
+}
+
+bool writeFile(const QString &path) {
+  if (!QDir().mkpath(QFileInfo(path).absolutePath())) return false;
+  QFile f(path);
+  return f.open(QIODevice::WriteOnly) && f.write(QByteArrayLiteral("x")) == 1;
+}
+
+QWidget *gallerySection(DetailsPane *pane) {
+  return pane->findChild<QWidget *>(QStringLiteral("galleryBackdrop"));
+}
+
+QList<QToolButton *> galleryThumbs(DetailsPane *pane) {
+  // Replaced thumbs stay QObject children until deleteLater runs.
+  QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  QList<QToolButton *> thumbs;
+  const auto buttons = gallerySection(pane)->findChildren<QToolButton *>();
+  for (QToolButton *button : buttons) {
+    if (button->property("kartendGalleryPath").isValid()) thumbs.append(button);
+  }
+  return thumbs;
+}
+
+QStringList galleryPaths(DetailsPane *pane) {
+  QStringList paths;
+  const auto thumbs = galleryThumbs(pane);
+  for (const QToolButton *thumb : thumbs) {
+    paths.append(thumb->property("kartendGalleryPath").toString());
+  }
+  return paths;
+}
+
+bool galleryEditShown(DetailsPane *pane) {
+  const auto *button = gallerySection(pane)->findChild<QPushButton *>();
+  return button && button->isVisibleTo(pane);
+}
+
+QColor previewColor(DetailsPane *pane) {
+  const QImage img =
+      pane->findChild<QLabel *>(QStringLiteral("artworkDisplay"))->pixmap().toImage();
+  return img.isNull() ? QColor() : img.pixelColor(img.rect().center());
+}
+
+// Lets the pending decodes finish on the pool and deliver their results.
+void finishImageLoads() {
+  QThreadPool::globalInstance()->waitForDone(10000);
+  QTest::qWait(100);
+}
+} // namespace
+
+void TestDetailsPaneManager::testCollectionTabKeepsCollectionGallery() {
+  // Kartend-5b5r1: opening the Collection tab re-pushes the selected item
+  // (metadata, cover, gallery, edit permission). None of it may land on the
+  // collection's gallery or preview.
+  QTemporaryDir root;
+  QVERIFY(root.isValid());
+  const QString mediaDir = root.filePath(QStringLiteral("media"));
+  const QString artDir = root.filePath(QStringLiteral("art"));
+  const QString alpha = mediaDir + QStringLiteral("/alpha.md");
+  const QString beta = mediaDir + QStringLiteral("/beta.md");
+  QVERIFY(writeFile(alpha) && writeFile(beta));
+  const QString alphaFront = artDir + QStringLiteral("/front/alpha.png");
+  const QString betaFront = artDir + QStringLiteral("/front/beta.png");
+  QVERIFY(writeImage(alphaFront, Qt::red) && writeImage(betaFront, Qt::red));
+  QVERIFY(writeImage(artDir + QStringLiteral("/alpha.png"), Qt::red));
+  QVERIFY(writeImage(artDir + QStringLiteral("/beta.png"), Qt::red));
+  const QString icon = root.filePath(QStringLiteral("icon.png"));
+  QVERIFY(writeImage(icon, Qt::green));
+
+  CollectionConfig cfg;
+  cfg.name = QStringLiteral("Mega Drive");
+  cfg.type = QStringLiteral("games");
+  cfg.mediaDirectory = mediaDir;
+  cfg.artworkDirectory = artDir;
+  cfg.collectionIcon = icon;
+  cfg.extensions = QStringList{QStringLiteral("md")};
+  cfg.sidebar.sidebarActiveTab = DetailsPaneTab::Item;
+  const QString uuid = CollectionUtils::computeCollectionUuid(
+      cfg.name, PathUtils::validateAndExpandPath(cfg.mediaDirectory, cfg.name));
+  const QString photo =
+      artDir + QStringLiteral("/_shared/photo/collection_") + uuid + QStringLiteral(".png");
+  QVERIFY(writeImage(photo, Qt::blue));
+  // Last-scanned stamps count whole seconds: a media folder written in the
+  // same second as the scan counts as changed and is rescanned over and over,
+  // each time refreshing the pane and re-pushing the grid's own selection.
+  QTest::qWait(1100);
+
+  KartendTest::MainWindowFixture fixture([&cfg]() {
+    ApplicationContext seedCtx; // saveCollections never reads ctx
+    SettingsManager seedSettings(&seedCtx);
+    if (seedSettings.saveCollections({cfg}).isError()) {
+      qFatal("failed to seed the sandbox collection INI");
+    }
+  });
+  MainWindow *win = fixture.window();
+  auto *details = win->getApplicationManager()->getDetailsPaneManager();
+  QVERIFY(details);
+  auto *pane = dynamic_cast<DetailsPane *>(details->sidebarWidget());
+  QVERIFY2(pane, "the live fixture must wire a real DetailsPane");
+  auto *tabBar = pane->findChild<QTabBar *>();
+  QVERIFY(tabBar);
+  IDatabaseManager *db = win->getApplicationManager()->getDatabaseManager();
+  QVERIFY(db);
+  QSignalSpy scans(db, &IDatabaseManager::collectionScanCompleted);
+  win->m_collections = {cfg};
+  details->applySidebarStateForCollection(0);
+  // Let the start-up scan finish first: its own summary refresh and first
+  // selection would otherwise land in the middle of the steps below.
+  const auto scannedItems = [details, pane] {
+    details->refreshCollectionSummary();
+    return pane->collectionSummaryForTesting().itemCount;
+  };
+  QTRY_COMPARE_WITH_TIMEOUT(scannedItems(), qint64(2), 20000);
+  qsizetype seenScans = -1;
+  for (int i = 0; i < 20 && seenScans != scans.count(); ++i) {
+    seenScans = scans.count();
+    QTest::qWait(500);
+  }
+  QCOMPARE(qsizetype(scans.count()), seenScans);
+
+  details->updateSidebarMetadata(alpha, QStringLiteral("Alpha"));
+  details->refreshSidebarMetadataImmediate();
+  QVERIFY(galleryPaths(pane).contains(alphaFront));
+  QVERIFY(!galleryPaths(pane).contains(photo));
+  QVERIFY(galleryEditShown(pane));
+
+  // The user's click: the tab switch and the manager's re-push run at once,
+  // with the item's cover still decoding.
+  const QStringList collectionStrip{icon, photo};
+  tabBar->setCurrentIndex(static_cast<int>(DetailsPaneTab::Collection));
+  QCOMPARE(galleryPaths(pane), collectionStrip);
+  QVERIFY(gallerySection(pane)->isVisibleTo(pane));
+  QVERIFY(!galleryEditShown(pane));
+  finishImageLoads();
+  QCOMPARE(galleryPaths(pane), collectionStrip);
+  QCOMPARE(previewColor(pane), QColor(Qt::green));
+
+  // Clicking a collection thumb swaps the big preview, and it stays: the tab
+  // switch above saves the settings a moment later, and that save both
+  // refreshes the summary and re-applies the sidebar state.
+  galleryThumbs(pane).last()->click();
+  finishImageLoads();
+  QCOMPARE(previewColor(pane), QColor(Qt::blue));
+  details->refreshCollectionSummary();
+  QCOMPARE(previewColor(pane), QColor(Qt::blue));
+  details->applySidebarStateForCollection(0);
+  QCOMPARE(previewColor(pane), QColor(Qt::blue));
+
+  // Selecting another item of the collection changes neither, while the
+  // expand-mode overlay still gets that item's artwork.
+  details->updateSidebarMetadata(beta, QStringLiteral("Beta"));
+  details->refreshSidebarMetadataImmediate();
+  finishImageLoads();
+  QCOMPARE(galleryPaths(pane), collectionStrip);
+  QVERIFY(!galleryEditShown(pane));
+  QCOMPARE(previewColor(pane), QColor(Qt::blue));
+  QStringList overlayPaths;
+  const auto overlayEntries = pane->currentGalleryEntries();
+  for (const auto &entry : overlayEntries) overlayPaths.append(entry.path);
+  QVERIFY(overlayPaths.contains(betaFront));
+  QVERIFY(!overlayPaths.contains(photo));
+
+  // Back on the Item tab: the item's gallery, edit button and cover. The
+  // selection is pushed anew because the grid, which never selected beta, may
+  // have queued its own item meanwhile, and the manager prefers a queued one.
+  details->updateSidebarMetadata(beta, QStringLiteral("Beta"));
+  tabBar->setCurrentIndex(static_cast<int>(DetailsPaneTab::Item));
+  const QStringList itemStrip = galleryPaths(pane);
+  QVERIFY2(itemStrip.contains(betaFront), qPrintable(itemStrip.join(QLatin1Char(' '))));
+  QVERIFY(!itemStrip.contains(photo));
+  QVERIFY(galleryEditShown(pane));
+  finishImageLoads();
+  QCOMPARE(previewColor(pane), QColor(Qt::red));
 }
