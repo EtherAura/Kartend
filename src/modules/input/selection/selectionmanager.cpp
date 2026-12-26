@@ -156,6 +156,9 @@ void SelectionManager::clearSelection(bool isShuttingDown) {
   if (state()) {
     state()->setHorizAnimActive(false);
     state()->nextHorizAnimGen();
+    // A key or stick release can arrive after the view is replaced. Its
+    // deferred index belongs to the old collection, even if it still fits.
+    state()->endSelectionSuppression();
   }
 
   clearWidgetSelectionStates();

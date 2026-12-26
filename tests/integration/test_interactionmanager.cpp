@@ -540,14 +540,17 @@ void TestInteractionManager::testFolderSelection() {
 
 void TestInteractionManager::testClearedClick_data() {
   QTest::addColumn<int>("replacementCount");
-  QTest::newRow("single-item") << 1;
-  QTest::newRow("empty") << 0;
-  QTest::newRow("different-items-at-same-indices") << 4;
-  QTest::newRow("uninterrupted") << -1;
+  QTest::addColumn<bool>("releaseAfterClear");
+  QTest::newRow("single-item") << 1 << false;
+  QTest::newRow("empty") << 0 << false;
+  QTest::newRow("different-items-at-same-indices") << 4 << false;
+  QTest::newRow("pending-release") << 4 << true;
+  QTest::newRow("uninterrupted") << -1 << false;
 }
 
 void TestInteractionManager::testClearedClick() {
   QFETCH(int, replacementCount);
+  QFETCH(bool, releaseAfterClear);
   QTemporaryDir sourceDir;
   QTemporaryDir otherDir;
   QVERIFY(sourceDir.isValid() && otherDir.isValid());
@@ -622,6 +625,7 @@ void TestInteractionManager::testClearedClick() {
   emit im->eventManager()->widgetClicked(target, 3, target->rect().center(), nullptr);
   QVERIFY(im->state().horizAnimActive());
   QCOMPARE(im->currentSelectedIndex(), 0);
+  QVERIFY(changes.isEmpty());
 
   if (replacementCount < 0) {
     QTRY_COMPARE_WITH_TIMEOUT(im->currentSelectedIndex(), 3, 3000);
@@ -636,12 +640,21 @@ void TestInteractionManager::testClearedClick() {
 
   // Replace the view before the first hop. Installing preloaded data directly
   // avoids scheduling navigation's own selection restore for the new view.
+  if (releaseAfterClear) {
+    // A held direction can also leave an index to commit on release.
+    im->state().beginSelectionSuppression(0);
+  }
   im->clearSelectionAndFocus();
+  QVERIFY(!im->state().horizAnimActive());
   win->m_currentCollectionIndex = replacement.currentIndex;
   scroll->setupVirtualScrolling(replacementCount, replacement);
   QCOMPARE(scroll->getTotalItems(), replacementCount);
   QCOMPARE(scroll->getFilePaths(), replacement.filePaths);
   QCOMPARE(im->currentSelectedIndex(), -1);
+  if (releaseAfterClear) {
+    im->stopRepeat();
+    QCOMPARE(im->currentSelectedIndex(), -1);
+  }
 
   QTest::qWait(200); // Process events well past all three hops at 12, 24 and 36 ms.
   QCOMPARE(scroll->getTotalItems(), replacementCount);
