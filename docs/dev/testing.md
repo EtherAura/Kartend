@@ -346,6 +346,10 @@ Key properties:
 - Does **not** call `show()`. Tests that need rendering can do
   `fixture.window()->show()` themselves; the `offscreen` QPA platform plugin
   is selected by `test_main.cpp` so this works on headless CI.
+- Suspends gamepad dispatch when constructing the window. SDL can read a
+  connected controller even with the offscreen plugin. Drive navigation
+  through the interaction manager in window tests. The gamepad manager
+  tests inject controller state directly and cover dispatch and suspension.
 - **Sandbox escape guard (Kartend-jcj7):** the constructor verifies
   `QStandardPaths::isTestModeEnabled()` actually stuck, and snapshots the
   developer's real per-app config / data dirs (`~/.config/kartend`,
