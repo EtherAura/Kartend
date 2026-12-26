@@ -8,21 +8,18 @@
 // frames in Qt's normal paint pipeline and works regardless of window
 // state.
 #include "videopreviewwidget.h"
+#include "previewplayback.h"
 
 #include <algorithm>
 #include <utility>
 
 #include <QAudioOutput>
-#include <QHideEvent>
 #include <QImage>
 #include <QLabel>
 #include <QLoggingCategory>
-#include <QMediaPlayer>
 #include <QPixmap>
-#include <QShowEvent>
 #include <QSizePolicy>
 #include <QTimer>
-#include <QUrl>
 #include <QVBoxLayout>
 #include <QVideoFrame>
 #include <QVideoSink>
@@ -54,7 +51,7 @@ void VideoPreviewWidget::ensureMediaPipeline() {
   if (m_player) {
     return;
   }
-  m_player = new QMediaPlayer(this);
+  m_player = new PreviewPlayback(this);
   m_audioOutput = new QAudioOutput(this);
   // Audio is unmuted by default; volume comes from s_globalVolume so a
   // toolbar slider controls every preview surface uniformly.
@@ -64,7 +61,6 @@ void VideoPreviewWidget::ensureMediaPipeline() {
 
   m_sink = new QVideoSink(this);
   m_player->setVideoSink(m_sink);
-  m_player->setLoops(QMediaPlayer::Infinite);
 
   connect(m_sink, &QVideoSink::videoFrameChanged, this,
           [this](const QVideoFrame &frame) { renderFrame(frame); });
@@ -89,8 +85,7 @@ void VideoPreviewWidget::ensureMediaPipeline() {
 VideoPreviewWidget::~VideoPreviewWidget() {
   s_instances.removeOne(this);
   if (m_player) {
-    m_player->stop();
-    m_player->setSource(QUrl());
+    m_player->setClip({});
   }
 }
 
@@ -215,32 +210,26 @@ void VideoPreviewWidget::playVideo(const QString &filePath) {
     stop();
     return;
   }
-  if (filePath == m_currentPath && m_player &&
-      m_player->playbackState() == QMediaPlayer::PlayingState) {
+  if (filePath == m_currentPath) {
     return;
   }
   m_currentPath = filePath;
-  // Loading a new clip resets the user's manual pause — the user is asking
-  // to play this new video, not pause it.
-  m_userPaused = false;
+  m_currentImage = {};
+  m_imageLabel->clear();
   if (m_startPlaybackForTesting) {
     m_startPlaybackForTesting(filePath);
     return;
   }
   ensureMediaPipeline();
-  m_player->stop();
-  m_player->setSource(QUrl::fromLocalFile(filePath));
-  m_player->play();
+  m_player->setClip(filePath);
 }
 
 void VideoPreviewWidget::stop() {
   if (m_player) {
-    m_player->stop();
-    m_player->setSource(QUrl());
+    m_player->setClip({});
   }
   m_currentPath.clear();
   m_currentImage = QImage();
-  m_userPaused = false;
   if (m_imageLabel) {
     m_imageLabel->clear();
   }
@@ -250,47 +239,15 @@ bool VideoPreviewWidget::togglePauseResume() {
   if (!m_player || m_currentPath.isEmpty()) {
     return false;
   }
-  if (m_player->playbackState() == QMediaPlayer::PlayingState) {
-    m_player->pause();
-    m_userPaused = true;
-    // The paused frame is the one the user will actually study — replace the
-    // fast-scaled streaming pixmap with a smooth-scaled render of it.
+  m_player->setUserPaused(!m_player->userPaused());
+  if (m_player->userPaused()) {
     paintCurrentImageScaled();
-  } else {
-    m_player->play();
-    m_userPaused = false;
   }
-  return m_userPaused;
+  return m_player->userPaused();
 }
 
 bool VideoPreviewWidget::isPaused() const {
-  if (!m_player || m_currentPath.isEmpty()) {
-    return false;
-  }
-  return m_player->playbackState() == QMediaPlayer::PausedState;
-}
-
-void VideoPreviewWidget::hideEvent(QHideEvent *event) {
-  // Pause (not stop) while hidden: decoding halts, so no CPU is spent on a
-  // video the user cannot see, but the source and position are preserved on
-  // purpose — sidebar previews resume from where they left off when
-  // showEvent() runs (a stop() here would drop the loaded source and restart
-  // playback from the beginning on every collapse/expand cycle).
-  if (m_player) {
-    m_player->pause();
-  }
-  QWidget::hideEvent(event);
-}
-
-void VideoPreviewWidget::showEvent(QShowEvent *event) {
-  // Resume playback if a source is loaded and we were previously paused
-  // by hideEvent() — but skip when the user has explicitly paused via
-  // togglePauseResume(), so their intent survives a hide/show cycle.
-  if (m_player && !m_currentPath.isEmpty() && !m_userPaused &&
-      m_player->playbackState() != QMediaPlayer::PlayingState) {
-    m_player->play();
-  }
-  QWidget::showEvent(event);
+  return m_player && m_player->userPaused();
 }
 
 void VideoPreviewWidget::resizeEvent(QResizeEvent *event) {

@@ -8,12 +8,11 @@
 #include <QWidget>
 #include <utility>
 
+class PreviewPlayback;
+
 QT_BEGIN_NAMESPACE
 class QAudioOutput;
-class QHideEvent;
 class QLabel;
-class QMediaPlayer;
-class QShowEvent;
 class QVideoFrame;
 class QVideoSink;
 QT_END_NAMESPACE
@@ -29,8 +28,8 @@ QT_END_NAMESPACE
  * adequate for the small sidebar / overlay preview sizes we use.
  *
  * Audio plays at full volume — selection-change debouncing in callers
- * (DetailsPane uses 500ms) governs how often it kicks in. Stops
- * playback automatically on hide and on destruction.
+ * (DetailsPane uses 500ms) governs how often it kicks in. Hidden
+ * previews release their decoder and remember their playback position.
  */
 class VideoPreviewWidget : public QWidget {
   Q_OBJECT
@@ -45,9 +44,7 @@ public:
    * @p percent is clamped to [0, 100]. The value is applied to every live
    * VideoPreviewWidget immediately and stored as the default for any
    * subsequently constructed instances. This is the only audio knob that
-   * matters in the app — preview videos are the only video surfaces with
-   * a QAudioOutput attached (background video and toolbar logos are silent
-   * by design).
+   * matters in the app — only preview videos have audible output.
    */
   static void setGlobalVolume(int percent);
 
@@ -58,7 +55,7 @@ public:
    * @brief Begin (or restart) playback of the video at @p filePath.
    *
    * The same path may be passed repeatedly; if it matches the currently
-   * playing video the call is a no-op.
+   * selected video the call keeps its position and manual pause.
    */
   void playVideo(const QString &filePath);
 
@@ -76,22 +73,19 @@ public:
   /**
    * @brief Toggle between playing and paused states.
    *
-   * No-op when no source is loaded. Unlike stop(), the source is preserved
-   * so playback resumes from the same position. Returns the new paused
+   * No-op when no clip is selected. Playback resumes from the saved
+   * position when visible. Returns the new paused
    * state (true = now paused, false = now playing).
    */
   bool togglePauseResume();
 
   /**
-   * @brief Whether playback is currently paused.
-   *
-   * Distinguishes "paused with source loaded" from "stopped / no source"
-   * — togglePauseResume only acts on the former.
+   * @brief Whether the user has paused the selected clip.
    */
   [[nodiscard]] bool isPaused() const;
 
   /**
-   * @brief Whether a source is currently loaded (playing OR paused).
+   * @brief Whether a clip is selected, including while its decoder is unloaded.
    *
    * Lets callers decide whether a pause-toggle keystroke is meaningful
    * for this widget instance.
@@ -99,13 +93,11 @@ public:
   [[nodiscard]] bool hasLoadedSource() const { return !m_currentPath.isEmpty(); }
 
   /**
-   * @brief The path of the video currently loaded (empty if none).
+   * @brief The path of the selected video (empty if none).
    */
   [[nodiscard]] QString currentVideoPath() const { return m_currentPath; }
 
 protected:
-  void hideEvent(QHideEvent *event) override;
-  void showEvent(QShowEvent *event) override;
   void resizeEvent(QResizeEvent *event) override;
 
 private:
@@ -120,7 +112,7 @@ private:
   // without a real audio device.
   void ensureMediaPipeline();
 
-  QMediaPlayer *m_player = nullptr;
+  PreviewPlayback *m_player = nullptr;
   QAudioOutput *m_audioOutput = nullptr;
   QVideoSink *m_sink = nullptr;
   QLabel *m_imageLabel = nullptr;
@@ -131,11 +123,6 @@ private:
   QImage m_currentImage;
   QString m_currentPath;
   std::function<void(const QString &)> m_startPlaybackForTesting;
-  // distinguishes user-initiated pause from the visibility
-  // pause done by hideEvent(). showEvent() must not silently resume a
-  // user-paused video — the user's intent should survive a sidebar
-  // collapse/expand cycle.
-  bool m_userPaused = false;
   // Frame-drop coalescing: true while a singleShot(0) apply queued by
   // renderFrame() has not yet run. Further decoded frames arriving in that
   // window are dropped before their (expensive) toImage() conversion — at

@@ -138,11 +138,8 @@ void DetailsPaneArtwork::applyPreviewSize() {
 void DetailsPaneArtwork::pausePreviewVideo() {
   if (!m_host) return;
   // Cancel any debounced start so a delayed playVideo() doesn't fire under
-  // the overlay. Soft-pause via hide() — the widget's hideEvent pauses the
-  // QMediaPlayer but keeps the loaded source so resumePreviewVideo() can
-  // pick up at the same playback position. m_videoPlayback.pendingVideoPath is preserved
-  // for the same reason: the resume path uses it when the prior schedule
-  // was caught mid-debounce (path set but not yet loaded into the widget).
+  // the overlay. Hiding preserves the selected clip and position. Keep
+  // pendingVideoPath too, in case the start timer hasn't fired yet.
   if (m_host->m_videoPlayback.videoStartTimer) {
     m_host->m_videoPlayback.videoStartTimer->stop();
   }
@@ -165,12 +162,9 @@ void DetailsPaneArtwork::resumePreviewVideo() {
     return;
   }
   if (m_host->m_videoPlayback.videoPreview->hasLoadedSource()) {
-    // showEvent inside VideoPreviewWidget calls QMediaPlayer::play() — and
-    // the player was left in PausedState by hideEvent, so play() resumes
-    // from the same position rather than restarting. Hide the static
-    // artwork in vertical dock since the two share the same slot; in
-    // horizontal dock they sit side-by-side and artwork visibility is
-    // owned by the scrollArea (already hidden by applyDockOrientation).
+    // The preview restores its saved position on show. In a vertical dock
+    // it shares the artwork slot. In a horizontal dock applyDockOrientation
+    // already manages artwork visibility through the scroll area.
     if (!CollectionUtils::isDetailsPaneHorizontal(m_host->m_position)) {
       m_host->ui->artworkDisplay->hide();
     }

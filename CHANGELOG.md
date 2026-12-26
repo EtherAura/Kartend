@@ -25,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Hidden video previews, collection backgrounds, toolbar logos and marquees
+  release their video decoders. They resume from the saved position when
+  visible again, respecting manually paused previews.
 - Newly imported launcher collections now pick up games you install without
   needing a restart or manual sync.
 - JSON playlists now import even when an item has no source collection.

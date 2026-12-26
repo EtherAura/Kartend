@@ -4,13 +4,13 @@
 #include <QPixmap>
 #include <QStackedLayout>
 #include <QString>
-#include <QUrl>
 #include <QWidget>
+
+class PreviewPlayback;
 
 QT_BEGIN_NAMESPACE
 class QAudioOutput;
 class QLabel;
-class QMediaPlayer;
 class QScreen;
 class QVideoWidget;
 QT_END_NAMESPACE
@@ -52,7 +52,7 @@ public:
 
   /// Replace the playing video and switch to video rendering. An empty
   /// `videoPath` stops playback and clears to background. Loops
-  /// indefinitely while playing; muted (no audio output).
+  /// indefinitely with audio muted.
   void setVideo(const QString &videoPath);
 
 protected:
@@ -81,15 +81,11 @@ private:
   QPixmap m_sourcePixmap;
 
   QVideoWidget *m_videoWidget = nullptr;
-  QMediaPlayer *m_mediaPlayer = nullptr;
+  PreviewPlayback *m_mediaPlayer = nullptr;
   /// Audio output kept alive but volume zeroed. QMediaPlayer leaks
   /// audio device handles when constructed without a sink, so we
   /// instantiate one and mute it rather than skipping audio entirely.
   QAudioOutput *m_audioOutput = nullptr;
-  /// Source we're currently playing (or empty when stopped). Used by
-  /// the looping handler so we can re-set the source on EndOfMedia
-  /// without holding the path elsewhere.
-  QString m_currentVideoPath;
 };
 
 #endif // MARQUEEWINDOW_H
