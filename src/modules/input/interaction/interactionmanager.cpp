@@ -306,7 +306,9 @@ void InteractionManager::updateFilePathForSelection(int index, const QList<int> 
 }
 
 bool InteractionManager::shuttingDown() const {
-  return QApplication::closingDown() || (m_isShuttingDown && *m_isShuttingDown);
+  // A window can be destroyed while the application stays alive. Releasing a
+  // pending selection then would notify controllers already torn down.
+  return m_destroying || QApplication::closingDown() || (m_isShuttingDown && *m_isShuttingDown);
 }
 
 void InteractionManager::clearSelection() {
