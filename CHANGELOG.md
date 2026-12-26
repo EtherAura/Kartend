@@ -25,6 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Closing Kartend while scrolling through a collection no longer risks a
+  crash from a pending selection.
 - Newly imported launcher collections now pick up games you install without
   needing a restart or manual sync.
 - JSON playlists now import even when an item has no source collection.

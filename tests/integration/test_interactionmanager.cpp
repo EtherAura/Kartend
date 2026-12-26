@@ -18,6 +18,7 @@
 #include "sessionmanager.h"
 #include "settingsmanager.h"
 
+#include <memory>
 #include <QAction>
 #include <QApplication>
 #include <QDeadlineTimer>
@@ -157,6 +158,35 @@ void TestInteractionManager::testStopRepeatFlushesPendingSuppressedSelection() {
 
   QVERIFY(!im->state().click().selectionSuppressed);
   QCOMPARE(im->state().click().pendingSelectionIndex, -1);
+}
+
+void TestInteractionManager::testTeardownDiscardsPendingSelection() {
+  auto fixture = std::make_unique<KartendTest::MockedMainWindowFixture>();
+  auto *im = interaction(*fixture);
+  auto *scroll = fixture->window()->getApplicationManager()->getScrollManager();
+  QVERIFY(im && im->selectionManager() && scroll);
+  CollectionContext context;
+  context.filePaths = {QStringLiteral("/items/Alpha.bin"), QStringLiteral("/items/Beta.bin")};
+  scroll->setupVirtualScrolling(context.filePaths.size(), context);
+  QCOMPARE(scroll->getTotalItems(), 2);
+
+  // A real release must still publish a pending selection.
+  QSignalSpy changed(im, &InteractionManager::selectionChanged);
+  QSignalSpy cleared(im->selectionManager(), &SelectionManager::selectionCleared);
+  QVERIFY(changed.isValid() && cleared.isValid());
+  im->state().beginSelectionSuppression(0);
+  im->stopRepeat();
+  QCOMPARE(im->currentSelectedIndex(), 0);
+  QCOMPARE(changed.size(), 1);
+  changed.clear();
+  cleared.clear();
+
+  // Destruction with another valid row pending must not call the window's
+  // selection handlers after its controllers have been destroyed.
+  im->state().beginSelectionSuppression(1);
+  fixture.reset();
+  QVERIFY(changed.isEmpty());
+  QVERIFY(cleared.isEmpty());
 }
 
 void TestInteractionManager::testNewRowClickDoesNotLeaveSelectionSuppressionArmed() {
