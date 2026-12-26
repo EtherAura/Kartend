@@ -1,5 +1,8 @@
 #include "mainwindowfixture.h"
 
+#include "applicationmanager.h"
+#include "gamepadmanager.h"
+#include "interactionmanager.h"
 #include "mainwindow.h"
 #include "settingsutils.h"
 
@@ -154,6 +157,12 @@ MainWindowFixture::MainWindowFixture(const std::function<void()> &seedSandbox) {
   }
 
   m_window = std::make_unique<MainWindow>();
+
+  // Offscreen windows still receive input from controllers attached to the
+  // host. A direction can move focus off the tree or select an item while a
+  // test waits for a timer. Keep the real routing and timers under test,
+  // with input supplied by the test itself.
+  m_window->getApplicationManager()->getInteractionManager()->gamepadManager()->setSuspended(true);
 
   // Kartend-ud6q2: the creation-time collection-artwork fetch is a live
   // NETWORK call. Appending to m_collections and calling
