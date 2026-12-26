@@ -68,6 +68,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now keeps play counts and play time for files still in the collection.
 - Opening another collection right after clicking an item no longer brings
   back the old selection.
+- Releasing a held direction after switching collections no longer selects
+  an item at the old position in the new collection.
 - When a narrow window shows fewer columns than configured, the mouse wheel
   now moves the selection to the row directly above or below.
 - If you hold the Down arrow to reach the last item in a partially filled
