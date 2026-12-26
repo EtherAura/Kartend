@@ -25,9 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Hidden video previews, collection backgrounds, toolbar logos and marquees
-  release their video decoders. They resume from the saved position when
-  visible again, respecting manually paused previews.
+- Closing Kartend while scrolling through a collection no longer risks a
+  crash from a pending selection.
 - Newly imported launcher collections now pick up games you install without
   needing a restart or manual sync.
 - JSON playlists now import even when an item has no source collection.
@@ -77,6 +76,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The details pane's **Collection** tab now shows the collection's own images
   while a game is selected. Before, its gallery was empty or showed the game's
   artwork, and the game's cover or video could replace the large picture.
+- Hidden video previews, collection backgrounds, toolbar logos and marquees
+  release their video decoders. They resume from the saved position when
+  visible again, respecting manually paused previews.
 - Folders now show only their own items when you use Random sort or browse
   very large collections.
 - Searching for a word inside a folder now shows matching items in that folder and its subfolders.
