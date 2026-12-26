@@ -103,12 +103,12 @@ public:
   /// @p scanCompletedOut (optional, Kartend-fys4o) is set true only when the
   /// directory EXISTS and the walk ran to completion uncancelled — i.e. an
   /// empty result genuinely means "zero files on disk" and is safe to
-  /// persist (prune + scan-metadata update). It stays false for a missing /
-  /// unmounted directory and for cancelled scans, where persisting an empty
-  /// result would wrongly delete the collection's rows.
+  /// persist (prune + scan-metadata update). Incomplete scans return no
+  /// partial results. @p readFailedOut distinguishes an unreadable folder
+  /// (show the committed items) from a missing root or a cancellation.
   QStringList scanMediaDirectory(const CollectionConfig &collection,
                                  QHash<QString, QDateTime> &timestamps, QString *dirSignatureOut,
-                                 bool *scanCompletedOut = nullptr);
+                                 bool *scanCompletedOut = nullptr, bool *readFailedOut = nullptr);
 
   /// In-memory save pipeline: stages the supplied file list into scanned_items
   /// then upserts into the persistent items table.
@@ -129,8 +129,8 @@ public:
                                const QList<CollectionConfig> &allCollections);
 
   /// Test-only seam for the recursive directory walk (walkDirectoriesParallel).
-  /// Defaults off and changes no production behaviour. @p exposeHidden adds
-  /// QDir::Hidden to the walk's per-directory listings, so a test on Linux or
+  /// Defaults off and changes no production behaviour. @p exposeHidden includes
+  /// hidden entries in the walk's directory listings, so a test on Linux or
   /// macOS sees dot folders the way Windows does (Kartend-hnczr).
   /// @p directoryOpened is called with every directory the walk lists, on the
   /// thread that runs the scan (never on a pool worker).
@@ -162,31 +162,29 @@ private:
                                              const CollectionConfig &collection,
                                              const QString &storedDirSignature);
 
-  // scanMediaDirectory's two arms, split out verbatim. scanSequential walks a
-  // flat directory; scanParallel dispatches the recursive directory walk across
-  // the worker pool. Both append discovered relative paths to filePaths and
-  // their mtimes to timestamps, seed *dirSignatureOut, and clear both outputs on
-  // cancellation (caller returns the resulting filePaths unchanged).
-  void scanSequential(const QDir &dir, const QStringList &nameFilters,
-                      QHash<QString, QDateTime> &timestamps, QStringList &filePaths,
-                      QString *dirSignatureOut);
-  void scanParallel(const QDir &dir, const QStringList &nameFilters,
-                    QHash<QString, QDateTime> &timestamps, QStringList &filePaths,
-                    QString *dirSignatureOut);
+  // Both arms append discovered files and mtimes. scanMediaDirectory discards
+  // all outputs on failure or cancellation.
+  [[nodiscard]] bool scanSequential(const QDir &dir, const QStringList &nameFilters,
+                                    QHash<QString, QDateTime> &timestamps, QStringList &filePaths,
+                                    QString *dirSignatureOut);
+  [[nodiscard]] bool scanParallel(const CollectionConfig &collection,
+                                  const QStringList &nameFilters,
+                                  QHash<QString, QDateTime> &timestamps, QStringList &filePaths,
+                                  QString *dirSignatureOut);
 
   // Shared parallel directory-walk scaffolding for scanParallel (in-memory
   // accumulate) and stageRecursiveScan (stream into the batch stager): owns the
-  // bounded-in-flight queue / cancel / thread setup, the QDirIterator fill loop,
+  // bounded-in-flight queue / cancel / thread setup, the directory fill loop,
   // the dir-signature sampling, and worker shutdown. Invokes onResult(result)
   // for each completed directory's scan result; the caller decides how to
-  // consume it (accumulate vs. stage) and how to report progress. Writes the
-  // directory-signature JSON to dirSignatureOut. Returns false only when the
-  // scan-work cancel token is unavailable (controller torn down); mid-walk
-  // cancellation is observable via isScanCancelled() (Kartend audit 1jwfk).
-  bool walkDirectoriesParallel(
-      const QDir &dir, const QStringList &nameFilters,
+  // consume it (accumulate vs. stage) and how to report progress. Returns
+  // false if cancelled or a listing failure makes pruning unsafe.
+  [[nodiscard]] bool walkDirectoriesParallel(
+      const CollectionConfig &collection, const QStringList &nameFilters,
       const std::function<void(QueryManagerInternal::DirectoryScanResult &&)> &onResult,
       QString &dirSignatureOut);
+  [[nodiscard]] bool canSkipUnreadableDirectory(const CollectionConfig &collection,
+                                                const QString &path);
 
   // Per-file staging primitive shared by stageFilesystemScan's flat and
   // recursive arms: appends (relativePath, mtime) to the pending batch and
@@ -202,19 +200,14 @@ private:
                                                 int *outItemsScanned = nullptr,
                                                 int *outItemsApplied = nullptr);
 
-  // stageFilesystemScan's two arms, split out verbatim (mirroring the
-  // scanSequential/scanParallel split above). Both stream discovered files
-  // into the pending batch via stageScannedFile()/flushBatch and seed
-  // dirSignatureOut. stageRecursiveScan returns false only when the scan-work
-  // cancel token is unavailable (controller torn down); stageFlatScan always
-  // returns true — cancellation just stops the walk early and the caller's
-  // final-commit logic handles the partial batch.
+  // Both arms stream discovered files into the pending batch and seed
+  // dirSignatureOut. A false return aborts staging before the apply.
   [[nodiscard]] bool
   stageFlatScan(const QDir &dir, const QStringList &nameFilters, QStringList &batchPaths,
                 QHash<QString, QDateTime> &batchTimestamps, const std::function<bool()> &flushBatch,
                 const std::function<void(int, int)> &reportProgress, QString &dirSignatureOut);
-  [[nodiscard]] bool stageRecursiveScan(const QDir &dir, const QStringList &nameFilters,
-                                        QStringList &batchPaths,
+  [[nodiscard]] bool stageRecursiveScan(const CollectionConfig &collection,
+                                        const QStringList &nameFilters, QStringList &batchPaths,
                                         QHash<QString, QDateTime> &batchTimestamps,
                                         const std::function<bool()> &flushBatch,
                                         const std::function<void(int, int)> &reportProgress,
