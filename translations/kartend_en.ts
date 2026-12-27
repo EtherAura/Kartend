@@ -8849,9 +8849,14 @@ The app will still load, but please fix these — collections that share an iden
         <translation>No launcher is set for &quot;%1&quot; — choose one in Settings › Collections › Launcher.</translation>
     </message>
     <message>
-        <location line="+91"/>
+        <location line="+93"/>
         <source>More than one bottle is named &quot;%1&quot;, so the wrong game could start. Give one of the bottles a different name in Bottles, then import from Bottles again.</source>
         <translation>More than one bottle is named &quot;%1&quot;, so the wrong game could start. Give one of the bottles a different name in Bottles, then import from Bottles again.</translation>
+    </message>
+    <message>
+        <location line="+12"/>
+        <source>The bottle this game came from has been renamed, and another bottle now has its old name, &quot;%1&quot;. Import from Bottles again to start the right game.</source>
+        <translation>The bottle this game came from has been renamed, and another bottle now has its old name, &quot;%1&quot;. Import from Bottles again to start the right game.</translation>
     </message>
     <message>
         <location line="+61"/>

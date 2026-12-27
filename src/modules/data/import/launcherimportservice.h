@@ -79,6 +79,9 @@ struct GameEntry {
   /// Extra launcher arguments this game needs beyond the target — see
   /// KartLink::LinkData::args. Empty for every source but Bottles.
   QStringList launchArgs;
+  /// Canonical folder of the bottle this game comes from — see
+  /// KartLink::LinkData::bottleDirectory. Empty for every source but Bottles.
+  QString bottleDirectory;
   /// Cover that exists only as a URL (Heroic, itch.io). NOT fetched here:
   /// syncEntries is offline by contract, so this is carried through to
   /// SyncedStub for the controller's background pass (Kartend-g1g30).
