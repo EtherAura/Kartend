@@ -7,9 +7,10 @@
 #include <QString>
 #include <QWidget>
 
+class PreviewPlayback;
+
 QT_BEGIN_NAMESPACE
 class QHideEvent;
-class QMediaPlayer;
 class QMovie;
 class QPaintEvent;
 class QShowEvent;
@@ -79,7 +80,7 @@ private:
   QSize m_naturalSize;
 
   QMovie *m_movie = nullptr;
-  QMediaPlayer *m_player = nullptr;
+  PreviewPlayback *m_player = nullptr;
   QVideoSink *m_sink = nullptr;
 };
 

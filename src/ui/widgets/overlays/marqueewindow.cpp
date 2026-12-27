@@ -4,16 +4,15 @@
 // selection / collection changes; the window has no awareness of
 // Kartend's models.
 #include "marqueewindow.h"
+#include "previewplayback.h"
 
 #include <QAudioOutput>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QLabel>
-#include <QMediaPlayer>
 #include <QResizeEvent>
 #include <QScreen>
 #include <QStackedLayout>
-#include <QUrl>
 #include <QVBoxLayout>
 #include <QVideoWidget>
 
@@ -68,8 +67,7 @@ void MarqueeWindow::setPixmap(const QPixmap &pixmap) {
   // GPU isn't decoding frames the user can't see, and so the
   // QMediaPlayer doesn't keep the file handle open.
   if (m_mediaPlayer) {
-    m_mediaPlayer->stop();
-    m_currentVideoPath.clear();
+    m_mediaPlayer->setClip({});
   }
   m_stack->setCurrentIndex(STACK_IMAGE);
   rescaleLabel();
@@ -84,7 +82,7 @@ void MarqueeWindow::ensureVideoWidget() {
   m_videoWidget->setAttribute(Qt::WA_TransparentForMouseEvents);
   m_stack->insertWidget(STACK_VIDEO, m_videoWidget);
 
-  m_mediaPlayer = new QMediaPlayer(this);
+  m_mediaPlayer = new PreviewPlayback(this);
   m_mediaPlayer->setVideoOutput(m_videoWidget);
   // QMediaPlayer leaks audio device handles when constructed without
   // a sink on some Qt builds; instantiate a muted one rather than
@@ -93,53 +91,16 @@ void MarqueeWindow::ensureVideoWidget() {
   m_audioOutput->setMuted(true);
   m_audioOutput->setVolume(0.0);
   m_mediaPlayer->setAudioOutput(m_audioOutput);
-
-  // Loop the video by re-setting the source on EndOfMedia. Qt 6's
-  // QMediaPlayer doesn't have a built-in loop count, so the
-  // listen-and-restart pattern is the canonical workaround.
-  connect(m_mediaPlayer, &QMediaPlayer::mediaStatusChanged, this,
-          [this](QMediaPlayer::MediaStatus status) {
-            if (status == QMediaPlayer::EndOfMedia && !m_currentVideoPath.isEmpty()) {
-              m_mediaPlayer->setPosition(0);
-              m_mediaPlayer->play();
-            }
-          });
 }
 
 void MarqueeWindow::setVideo(const QString &videoPath) {
-  // Stop-and-clear path. The label is reused to render the black
-  // background while we switch back so the user doesn't see a flash
-  // of stale video.
-  if (videoPath.isEmpty()) {
-    if (m_mediaPlayer) {
-      m_mediaPlayer->stop();
-      m_mediaPlayer->setSource(QUrl());
-    }
-    m_currentVideoPath.clear();
-    m_sourcePixmap = QPixmap();
-    m_stack->setCurrentIndex(STACK_IMAGE);
-    rescaleLabel();
-    return;
-  }
-  // Caller passed a non-existent path — same fallback as above. We log
-  // through the parent's category so the marquee init path doesn't
-  // drag in a logging category just for one warning line.
-  if (!QFileInfo::exists(videoPath)) {
-    setVideo(QString());
-    return;
-  }
-  // Same source already playing? No-op so re-pushing the same item
-  // doesn't restart the loop mid-frame and cause a visible jump.
-  if (m_currentVideoPath == videoPath && m_mediaPlayer &&
-      m_mediaPlayer->playbackState() == QMediaPlayer::PlayingState) {
-    m_stack->setCurrentIndex(STACK_VIDEO);
+  if (videoPath.isEmpty() || !QFileInfo::exists(videoPath)) {
+    setPixmap({});
     return;
   }
   ensureVideoWidget();
-  m_currentVideoPath = videoPath;
-  m_mediaPlayer->setSource(QUrl::fromLocalFile(videoPath));
-  m_mediaPlayer->play();
   m_stack->setCurrentIndex(STACK_VIDEO);
+  m_mediaPlayer->setClip(videoPath);
 }
 
 void MarqueeWindow::resizeEvent(QResizeEvent *event) {

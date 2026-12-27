@@ -262,6 +262,14 @@ kartend_add_test(NAME CoverFlowWidget
   LINK kartend_chrome kartend_api kartend_utils
 )
 
+# Real window exposure with a local PCM timeline, no hardware decoder or audio output.
+kartend_add_test(NAME PreviewPlayback
+  SOURCES ui/widgets/test_previewplayback.cpp
+  LINK kartend_chrome kartend_api kartend_utils
+)
+set_property(TEST PreviewPlayback APPEND PROPERTY ENVIRONMENT
+  "QT_QPA_PLATFORM=offscreen" "QT_FFMPEG_DECODING_HW_DEVICE_TYPES=,")
+
 # Kartend-a0d6c: ItemWidget title-tint follows the system accent
 # (QPalette::Highlight) and the placeholder-tile cache invalidates on an
 # accent change so a runtime KDE accent shift re-tints missing-artwork tiles.

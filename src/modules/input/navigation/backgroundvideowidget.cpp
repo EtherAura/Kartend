@@ -4,14 +4,12 @@
 // scaling, mouse-event transparent, and no QAudioOutput attached so the
 // decoder doesn't spool up an audio stream.
 #include "backgroundvideowidget.h"
+#include "previewplayback.h"
 
 #include <QEvent>
-#include <QHideEvent>
-#include <QMediaPlayer>
 #include <QPainter>
 #include <QResizeEvent>
 #include <QShowEvent>
-#include <QUrl>
 #include <QVideoFrame>
 #include <QVideoSink>
 
@@ -21,10 +19,9 @@ BackgroundVideoWidget::BackgroundVideoWidget(QWidget *parent) : QWidget(parent) 
   setAttribute(Qt::WA_NoSystemBackground);
   setAutoFillBackground(false);
 
-  m_player = new QMediaPlayer(this);
+  m_player = new PreviewPlayback(this);
   m_sink = new QVideoSink(this);
   m_player->setVideoSink(m_sink);
-  m_player->setLoops(QMediaPlayer::Infinite);
   // No QAudioOutput attached on purpose — background video is ambient and
   // the decoder shouldn't spin up an audio path we'd just have to mute.
 
@@ -51,10 +48,7 @@ BackgroundVideoWidget::BackgroundVideoWidget(QWidget *parent) : QWidget(parent) 
 }
 
 BackgroundVideoWidget::~BackgroundVideoWidget() {
-  if (m_player) {
-    m_player->stop();
-    m_player->setSource(QUrl());
-  }
+  m_player->setClip({});
 }
 
 void BackgroundVideoWidget::setVideoPath(const QString &filePath) {
@@ -62,39 +56,20 @@ void BackgroundVideoWidget::setVideoPath(const QString &filePath) {
     clear();
     return;
   }
-  if (filePath == m_currentPath && m_player &&
-      m_player->playbackState() == QMediaPlayer::PlayingState) {
+  if (filePath == m_currentPath) {
     return;
   }
   m_currentPath = filePath;
-  m_currentImage = QImage();
-  if (m_player) {
-    m_player->stop();
-    m_player->setSource(QUrl::fromLocalFile(filePath));
-    if (isVisible()) {
-      m_player->play();
-    }
-  }
+  m_currentImage = {};
+  m_player->setClip(filePath);
   update();
 }
 
 void BackgroundVideoWidget::clear() {
   m_currentPath.clear();
-  m_currentImage = QImage();
-  if (m_player) {
-    m_player->stop();
-    m_player->setSource(QUrl());
-  }
+  m_currentImage = {};
+  m_player->setClip({});
   update();
-}
-
-void BackgroundVideoWidget::hideEvent(QHideEvent *event) {
-  // Free decoder time whenever the items page isn't visible (detail page
-  // overlay, settings dialog, etc.). showEvent resumes playback.
-  if (m_player && m_player->playbackState() == QMediaPlayer::PlayingState) {
-    m_player->pause();
-  }
-  QWidget::hideEvent(event);
 }
 
 void BackgroundVideoWidget::showEvent(QShowEvent *event) {
@@ -104,10 +79,6 @@ void BackgroundVideoWidget::showEvent(QShowEvent *event) {
   // pattern.
   if (auto *p = qobject_cast<QWidget *>(parent())) {
     setGeometry(p->rect());
-  }
-  if (m_player && !m_currentPath.isEmpty() &&
-      m_player->playbackState() != QMediaPlayer::PlayingState) {
-    m_player->play();
   }
   QWidget::showEvent(event);
 }

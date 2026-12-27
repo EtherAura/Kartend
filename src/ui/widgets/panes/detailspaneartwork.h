@@ -49,14 +49,11 @@ public:
   /// selected item has a sidecar video file.
   void schedulePreviewVideo(const QString &videoPath);
 
-  /// Soft-pause: hide the video preview widget (its hideEvent pauses the
-  /// QMediaPlayer in place so resumePreviewVideo picks up at the same
-  /// position) and re-show the static artwork. Idempotent.
+  /// Hide the preview and restore static artwork. The preview remembers its
+  /// position even if it releases the decoder while hidden.
   void pausePreviewVideo();
-  /// Reverse of pausePreviewVideo: if a source was loaded, re-show the
-  /// widget so the player resumes; if the prior pause caught the
-  /// debounce mid-flight, re-arm the start timer so the original
-  /// schedule runs again.
+  /// Show the selected clip again, respecting a manual pause. If the preview
+  /// was still waiting for its debounce interval, restart the timer.
   void resumePreviewVideo();
   /// Toggle the sidebar preview video between playing and paused.
   /// Returns true if a toggle occurred (i.e. a video is loaded), false

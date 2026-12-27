@@ -13,17 +13,16 @@
 // scaled copy, KeepAspectRatio, centered in whatever rect the layout
 // granted.
 #include "headerlogooverlay.h"
+#include "previewplayback.h"
 
 #include <QFileInfo>
 #include <QHideEvent>
 #include <QImage>
-#include <QMediaPlayer>
 #include <QMovie>
 #include <QPainter>
 #include <QPixmap>
 #include <QShowEvent>
 #include <QStringList>
-#include <QUrl>
 #include <QVideoFrame>
 #include <QVideoSink>
 
@@ -114,12 +113,12 @@ void HeaderLogoOverlay::teardownMedia() {
     m_movie = nullptr;
   }
   if (m_player) {
-    m_player->stop();
-    m_player->setSource(QUrl());
+    m_player->setClip({});
     m_player->deleteLater();
     m_player = nullptr;
   }
   if (m_sink) {
+    disconnect(m_sink, nullptr, this, nullptr);
     m_sink->deleteLater();
     m_sink = nullptr;
   }
@@ -170,20 +169,16 @@ void HeaderLogoOverlay::loadAnimated(const QString &path) {
 }
 
 void HeaderLogoOverlay::loadVideo(const QString &path) {
-  m_player = new QMediaPlayer(this);
+  m_player = new PreviewPlayback(this);
   m_sink = new QVideoSink(this);
   m_player->setVideoSink(m_sink);
-  m_player->setLoops(QMediaPlayer::Infinite);
   // No QAudioOutput attached on purpose — toolbar logos are silent and the
   // decoder shouldn't spin up an audio path we'd just have to mute.
 
   connect(m_sink, &QVideoSink::videoFrameChanged, this,
           [this](const QVideoFrame &frame) { onVideoFrame(frame); });
 
-  m_player->setSource(QUrl::fromLocalFile(path));
-  if (isVisible()) {
-    m_player->play();
-  }
+  m_player->setClip(path);
 }
 
 void HeaderLogoOverlay::onVideoFrame(const QVideoFrame &frame) {
@@ -231,13 +226,9 @@ void HeaderLogoOverlay::paintEvent(QPaintEvent *event) {
 }
 
 void HeaderLogoOverlay::hideEvent(QHideEvent *event) {
-  // Pause animation/video while hidden so a logo on a non-active stack
-  // page doesn't burn decoder cycles in the background.
+  // PreviewPlayback handles video. QMovie animations need their own pause.
   if (m_movie && m_movie->state() == QMovie::Running) {
     m_movie->setPaused(true);
-  }
-  if (m_player && m_player->playbackState() == QMediaPlayer::PlayingState) {
-    m_player->pause();
   }
   QWidget::hideEvent(event);
 }
@@ -249,10 +240,6 @@ void HeaderLogoOverlay::showEvent(QShowEvent *event) {
     } else if (m_movie->state() == QMovie::NotRunning) {
       m_movie->start();
     }
-  }
-  if (m_player && m_player->playbackState() != QMediaPlayer::PlayingState &&
-      !m_currentPath.isEmpty()) {
-    m_player->play();
   }
   QWidget::showEvent(event);
 }

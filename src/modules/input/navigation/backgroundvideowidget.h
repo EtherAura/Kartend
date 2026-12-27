@@ -5,9 +5,9 @@
 #include <QString>
 #include <QWidget>
 
+class PreviewPlayback;
+
 QT_BEGIN_NAMESPACE
-class QHideEvent;
-class QMediaPlayer;
 class QShowEvent;
 class QVideoFrame;
 class QVideoSink;
@@ -39,13 +39,12 @@ public:
   [[nodiscard]] QString currentVideoPath() const { return m_currentPath; }
 
 protected:
-  void hideEvent(QHideEvent *event) override;
   void showEvent(QShowEvent *event) override;
   void paintEvent(QPaintEvent *event) override;
   bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
-  QMediaPlayer *m_player = nullptr;
+  PreviewPlayback *m_player = nullptr;
   QVideoSink *m_sink = nullptr;
   // Last decoded frame kept as a CPU image so paintEvent can re-scale on
   // resize without waiting for the next frame from the decoder.

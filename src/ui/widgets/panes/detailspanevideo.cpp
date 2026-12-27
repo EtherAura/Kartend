@@ -50,15 +50,8 @@ void DetailsPane::applyPreviewVideo(const QString &filePath, const QString &artw
   qCDebug(lcVideo) << "preview lookup item=" << filePath << "videoDir=" << videoDirectory
                    << "artworkDir=" << artworkDirectory << "resolved=" << videoPath;
 
-  // Only churn the video preview when the resolved path actually changed
-  // for THIS item. setMetadata fires multiple times for the same selection
-  // (manager refreshes after artwork load, post-scrape updates, hover
-  // events, etc.); without this guard each invocation hides the video
-  // widget, which triggers VideoPreviewWidget's hideEvent -> m_player->
-  // pause(), then the 500ms debounce re-shows + re-plays — a glitchy
-  // ping-pong the user sees as "video stops playing". When the path is
-  // unchanged AND the widget is currently showing the same video, we leave
-  // the playback alone entirely.
+  // Metadata can refresh repeatedly for one selection. Hiding a live
+  // preview each time would interrupt playback for the debounce interval.
   const QString currentVideoPath =
       m_videoPlayback.videoPreview ? m_videoPlayback.videoPreview->currentVideoPath() : QString();
   const bool videoUnchanged = !videoPath.isEmpty() && videoPath == currentVideoPath &&
