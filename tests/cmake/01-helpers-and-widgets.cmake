@@ -269,11 +269,6 @@ kartend_add_test(NAME PreviewPlayback
 )
 set_property(TEST PreviewPlayback APPEND PROPERTY ENVIRONMENT
   "QT_QPA_PLATFORM=offscreen" "QT_FFMPEG_DECODING_HW_DEVICE_TYPES=,")
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  # The Qt 6.4 CI image ships the FFmpeg backend but lacks GStreamer elements
-  # needed to construct a player even for the local PCM fixture.
-  set_property(TEST PreviewPlayback APPEND PROPERTY ENVIRONMENT "QT_MEDIA_BACKEND=ffmpeg")
-endif()
 
 # Kartend-a0d6c: ItemWidget title-tint follows the system accent
 # (QPalette::Highlight) and the placeholder-tile cache invalidates on an
