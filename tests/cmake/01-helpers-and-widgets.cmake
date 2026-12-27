@@ -307,6 +307,15 @@ kartend_add_test(NAME DetailsPaneEmptyStates
 )
 set_property(TEST DetailsPaneEmptyStates APPEND PROPERTY ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+# Kartend-dtffi: a hidden details pane (Cover Flow, F9) must not start the
+# selected item's preview clip; the start waits until the pane is shown. No
+# case lets a clip start, so QtMultimedia is never brought up.
+kartend_add_test(NAME DetailsPaneVideoPreview
+  SOURCES ui/widgets/test_detailspanevideopreview.cpp
+  LINK kartend_ui kartend_input kartend_data kartend_chrome kartend_api kartend_utils
+)
+set_property(TEST DetailsPaneVideoPreview APPEND PROPERTY ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
 # Kartend-liye: PathStatusGlyph attaches a trailing-action warning glyph to a
 # QLineEdit. Test links kartend_ui (for the helper) + kartend_utils (for
 # PathStatus + pathStatusDescription).

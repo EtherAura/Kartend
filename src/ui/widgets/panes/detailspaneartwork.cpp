@@ -140,6 +140,7 @@ void DetailsPaneArtwork::pausePreviewVideo() {
   // Cancel any debounced start so a delayed playVideo() doesn't fire under
   // the overlay. Hiding preserves the selected clip and position. Keep
   // pendingVideoPath too, in case the start timer hasn't fired yet.
+  m_host->m_previewStartHeld = true;
   if (m_host->m_videoPlayback.videoStartTimer) {
     m_host->m_videoPlayback.videoStartTimer->stop();
   }
@@ -153,6 +154,7 @@ void DetailsPaneArtwork::pausePreviewVideo() {
 
 void DetailsPaneArtwork::resumePreviewVideo() {
   if (!m_host) return;
+  m_host->m_previewStartHeld = false;
   if (!m_host->m_videoPlayback.videoPreview) {
     return;
   }
@@ -325,7 +327,7 @@ void DetailsPaneArtwork::loadArtwork(const QString &baseName, const QString &art
 void DetailsPaneArtwork::showArtworkOnly() {
   if (!m_host) return;
   if (m_host->m_videoPlayback.videoPreview) {
-    // Skip the stop()+hide() when there's nothing to stop. Pre-fix the
+    // Skip the stop() when there's nothing to stop. Pre-fix the
     // unconditional QMediaPlayer::stop() blocked the GUI thread for
     // ~85-100ms per selection on items where the player had been left in
     // a pipeline-initialized state by a previous schedulePreviewVideo —
@@ -337,8 +339,12 @@ void DetailsPaneArtwork::showArtworkOnly() {
                            !m_host->m_videoPlayback.videoPreview->currentVideoPath().isEmpty();
     if (needsStop) {
       m_host->m_videoPlayback.videoPreview->stop();
-      m_host->m_videoPlayback.videoPreview->hide();
     }
+    // Hide even with nothing to stop: in a hidden pane the horizontal view may
+    // have laid out the tile without loading a clip (Kartend-dtffi), and
+    // isVisible() above is false for it. Left alone, the empty tile would
+    // appear next to the artwork when the pane is shown.
+    m_host->m_videoPlayback.videoPreview->hide();
   }
   m_host->ui->artworkDisplay->show();
 }
@@ -346,6 +352,7 @@ void DetailsPaneArtwork::showArtworkOnly() {
 void DetailsPaneArtwork::schedulePreviewVideo(const QString &videoPath) {
   if (!m_host) return;
   m_host->m_videoPlayback.pendingVideoPath = videoPath;
+  m_host->m_previewStartHeld = false;
   if (!m_host->m_videoPlayback.videoStartTimer) {
     return;
   }

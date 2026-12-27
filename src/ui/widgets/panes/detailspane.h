@@ -336,7 +336,8 @@ protected:
   /// Kartend-z0dob: the content cap is latched from the viewport, and at
   /// startup the pane is sized while still HIDDEN — so the viewport never
   /// settles and never emits the resize the eventFilter waits for. Becoming
-  /// visible is the missing seam.
+  /// visible is the missing seam. Also arms a preview-clip start that was
+  /// skipped while the pane was hidden (Kartend-dtffi).
   void showEvent(QShowEvent *event) override;
   /// Caps the scrolled content at the viewport width. The pane has no
   /// horizontal scrollbar, so anything wider is unreachable AND off-centres
@@ -482,6 +483,11 @@ private:
   /// keeps the call sites future-proof when extraction lands. See
   /// stateutils.h for member docs.
   VideoPlaybackState m_videoPlayback;
+  /// pausePreviewVideo() cancelled the pending start (artwork overlay on top,
+  /// or a program was launched). Showing the pane must not arm it again;
+  /// resumePreviewVideo() or the next schedulePreviewVideo() lifts it
+  /// (Kartend-dtffi).
+  bool m_previewStartHeld = false;
   /// original-resolution artwork pixmap kept so applyPreviewSize
   /// can re-render the centered/scaled artworkDisplay pixmap when the sidebar
   /// is resized, instead of re-reading the file from disk on every resize.

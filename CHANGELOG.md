@@ -27,6 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Closing Kartend while scrolling through a collection no longer risks a
   crash from a pending selection.
+- The details pane no longer plays an item's preview video, with sound, while
+  the pane is hidden, such as in Cover Flow or after you close it with F9. The
+  video starts when you show the pane again.
 - Newly imported launcher collections now pick up games you install without
   needing a restart or manual sync.
 - JSON playlists now import even when an item has no source collection.

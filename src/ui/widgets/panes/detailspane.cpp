@@ -317,6 +317,12 @@ void DetailsPane::setupVideo() {
     if (m_videoPlayback.pendingVideoPath.isEmpty() || !m_videoPlayback.videoPreview) {
       return;
     }
+    // Kartend-dtffi: items are still pushed to a hidden pane (Cover Flow, F9),
+    // and the player is not muted, so a start here would be heard. Leave the
+    // path pending and do not poll — showEvent arms the timer again.
+    if (!isVisible()) {
+      return;
+    }
     // Video preview is item-only chrome — File / Collection tabs hide
     // the artwork section entirely. Skip start-up there so we don't
     // burn QMediaPlayer resources on tabs that never render the widget.
@@ -744,6 +750,17 @@ void DetailsPane::showEvent(QShowEvent *event) {
   // has not run yet — reading the viewport here still returns the pre-show
   // width, which is the very staleness this exists to correct.
   QTimer::singleShot(0, this, [this]() { constrainContentToViewport(); });
+
+  // Kartend-dtffi: arm a clip start that was skipped while the pane was
+  // hidden. A clip that is already loaded needs none: VideoPreviewWidget
+  // resumes it at its position and keeps a manual pause, and playVideo() would
+  // undo both. The interval is explicit because the scroll deferral leaves a
+  // shorter one on the timer.
+  if (m_videoPlayback.videoStartTimer && m_videoPlayback.videoPreview && !m_previewStartHeld &&
+      !m_videoPlayback.pendingVideoPath.isEmpty() &&
+      m_videoPlayback.pendingVideoPath != m_videoPlayback.videoPreview->currentVideoPath()) {
+    m_videoPlayback.videoStartTimer->start(UIConstants::DetailsPane::VIDEO_PREVIEW_DEBOUNCE_MS);
+  }
 }
 
 void DetailsPane::resizeEvent(QResizeEvent *event) {

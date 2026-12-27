@@ -980,14 +980,19 @@ void TestCollectionTreePanel::rightStickTree_cooldownCommitsOnlyTheRestingRow() 
   // lets the real timer run, with a generous margin.
   settleOn(1); // B
   QVERIFY(!QTest::currentTestFailed());
+  QSignalSpy expirations(timer, &QTimer::timeout);
+  QVERIFY(expirations.isValid());
   QVERIFY(im->routeSectionInput(0, -1)); // B -> A
   QVERIFY(timer->isActive());
+  QVERIFY(tree->hasFocus());
   QVERIFY(activated.isEmpty());
   const QString single = tree->currentItem()->text(0);
   QTRY_COMPARE_WITH_TIMEOUT(activated.size(), 1, 10000);
+  QCOMPARE(expirations.size(), 1);
   QCOMPARE(activated.first(), single);
   QTest::qWait(cooldown + 200);
   QCOMPARE(activated.size(), 1);
+  QCOMPARE(expirations.size(), 1);
 
   // An explicit confirm during the cooldown opens the highlighted row at
   // once, and the cooldown it cut short does not open it a second time.
