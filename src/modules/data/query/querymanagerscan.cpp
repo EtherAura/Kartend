@@ -29,8 +29,9 @@ QStringList QueryManager::loadOrScanCollection(int collectionIndex,
   if (m_scanService.needsRescan(collectionIndex, collection)) {
     QString dirSignature;
     bool scanCompleted = false;
-    filePaths =
-        m_scanService.scanMediaDirectory(collection, timestamps, &dirSignature, &scanCompleted);
+    bool readFailed = false;
+    filePaths = m_scanService.scanMediaDirectory(collection, timestamps, &dirSignature,
+                                                 &scanCompleted, &readFailed);
     // Kartend-fys4o: persist zero-file results too, as long as the scan
     // genuinely COMPLETED (directory exists, not cancelled). Skipping the
     // save on empty conflated "emptied directory" with "missing directory /
@@ -40,7 +41,7 @@ QStringList QueryManager::loadOrScanCollection(int collectionIndex,
     // saveItemsToDatabase handles the empty list correctly: zero staged
     // rows -> deleteItemsMissingFromScan prunes everything -> scan metadata
     // is stamped.
-    if (!filePaths.isEmpty() || scanCompleted) {
+    if (scanCompleted) {
       m_scanService.saveItemsToDatabase(collectionIndex, filePaths, timestamps, collection,
                                         dirSignature);
       // Kartend-7r821: this inline scan-apply mutated THIS worker's own items
@@ -53,19 +54,21 @@ QStringList QueryManager::loadOrScanCollection(int collectionIndex,
       // would HIT the pre-rescan sorted order (missing added items, blank tiles
       // for removed ones). We own both sides here, so call the existing
       // invalidation directly rather than introducing a ScanService back-pointer.
-      // Guarded by the scan branch above, so unchanged collections (the else
-      // cached-load path) still hit the sorted cache.
+      // Only completed scans invalidate the cache.
       invalidateQueryCaches();
     }
-  } else {
-    const QString uuid =
-        CollectionUtils::computeCollectionUuid(collection.name, collection.mediaDirectory);
-    // Kartend-m9r1s: pull last_modified/file_size out of the same SELECT so
-    // the Date/Size sort modes downstream reuse them instead of statting
-    // every file again.
-    filePaths = loadItemsFromDatabaseByUuid(uuid, &timestamps, sizes, storedAbsByKey,
-                                            collection.mediaDirectory);
+    // Only a read failure falls back to the committed collection. A missing
+    // media root or a cancelled scan still returns an empty list.
+    if (!readFailed) {
+      return filePaths;
+    }
   }
 
-  return filePaths;
+  const QString uuid =
+      CollectionUtils::computeCollectionUuid(collection.name, collection.mediaDirectory);
+  // Kartend-m9r1s: pull last_modified/file_size out of the same SELECT so
+  // the Date/Size sort modes downstream reuse them instead of statting
+  // every file again.
+  return loadItemsFromDatabaseByUuid(uuid, &timestamps, sizes, storedAbsByKey,
+                                     collection.mediaDirectory);
 }

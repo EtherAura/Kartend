@@ -5,6 +5,7 @@
 #define QUERYMANAGERHELPERS_H
 
 #include <atomic>
+#include <filesystem>
 #include <memory>
 #include <QDateTime>
 #include <QDir>
@@ -28,6 +29,7 @@
 #include <QStringList>
 #include <QVector>
 #include <QWaitCondition>
+#include <system_error>
 #include <vector>
 
 #include "collection/collectionconfig.h"
@@ -88,7 +90,34 @@ inline void insertIfAbsent(Map &map, const Key &key, const Value &value) {
 struct DirectoryScanResult {
   QStringList relativePaths;
   QHash<QString, QDateTime> timestamps;
+  // A failed open must reach the driver even when the directory yielded no files.
+  QString unreadableDirectory;
 };
+
+[[nodiscard]] inline bool directoryListingFailed(const std::filesystem::path &path,
+                                                 const std::error_code &error) {
+  if (!error || error == std::errc::no_such_file_or_directory ||
+      error == std::errc::not_a_directory) {
+    return false;
+  }
+
+  // Windows can report a different error when a file replaced the directory.
+  // Only a definite deletion or change of type is safe to prune. A denied
+  // status lookup may leave the type unknown.
+  std::error_code statusError;
+  const auto type = std::filesystem::status(path, statusError).type();
+  using std::filesystem::file_type;
+  return type == file_type::directory || type == file_type::none || type == file_type::unknown;
+}
+
+// QDirIterator reports the same end for an empty folder and a failed open.
+// Probe only the open, leaving enumeration and filtering to Qt.
+[[nodiscard]] inline bool directoryListingFailed(const QString &path) {
+  const auto nativePath = QDir(path).filesystemPath();
+  std::error_code error;
+  (void)std::filesystem::directory_iterator(nativePath, error);
+  return directoryListingFailed(nativePath, error);
+}
 
 struct DirSignatureSample {
   QString relPath; // Relative to collection root. Empty means root.
@@ -401,8 +430,13 @@ public:
       }
     }
 
-    if (!m_cancelToken->load(std::memory_order_acquire) && !chunk.relativePaths.isEmpty()) {
-      pushChunk(std::move(chunk));
+    if (!m_cancelToken->load(std::memory_order_acquire)) {
+      if (directoryListingFailed(m_dirPath)) {
+        chunk.unreadableDirectory = m_dirPath;
+      }
+      if (!chunk.relativePaths.isEmpty() || !chunk.unreadableDirectory.isEmpty()) {
+        pushChunk(std::move(chunk));
+      }
     }
 
     // Mark this directory task as complete.

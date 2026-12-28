@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Rescanning a collection no longer removes items from a folder Kartend temporarily can't read.
 - Collection exports now include preview videos and manuals from the
   artwork folder's `video` and `manual` subfolders. Leaving a folder unset
   no longer adds unrelated files from the folder where you started Kartend.
