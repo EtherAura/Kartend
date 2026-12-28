@@ -47,6 +47,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   needing a restart or manual sync.
 - JSON playlists now import even when an item has no source collection.
   You can add and remove those items like any other playlist item.
+- When you rename a playlist, Kartend now rejects names longer than 512
+  characters. Longer names prevented you from importing the playlist again
+  after exporting it as JSON.
 - Removing an item from a playlist or Favorites no longer risks losing other
   items. If Kartend can't read the entire list, the list stays unchanged.
 - In **Usage Statistics**, sorting by **Last played** now orders items by

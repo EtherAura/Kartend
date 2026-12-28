@@ -305,12 +305,16 @@ PlaylistManager::loadSmartFilter(const QString &id) const {
 
 bool PlaylistManager::renamePlaylist(const QString &id, const QString &newName) {
   assertOwnerThread();
-  if (!m_db.isOpen() || id.isEmpty() || newName.trimmed().isEmpty()) {
+  if (!m_db.isOpen() || id.isEmpty()) {
+    return false;
+  }
+  const QString name = newName.trimmed();
+  if (name.isEmpty() || name.length() > kMaxPlaylistNameLength) {
     return false;
   }
   QSqlQuery q(m_db);
   q.prepare(QStringLiteral("UPDATE playlists SET name = ?, updated_at = ? WHERE id = ?"));
-  q.addBindValue(newName.trimmed());
+  q.addBindValue(name);
   q.addBindValue(PlaylistIo::isoNow());
   q.addBindValue(id);
   if (!q.exec() || q.numRowsAffected() <= 0) {

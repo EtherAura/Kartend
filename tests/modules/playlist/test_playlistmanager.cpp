@@ -43,6 +43,11 @@ private slots:
   void createPlaylist_returnsIdAndPersists();
   void createPlaylist_rejectsBlankName();
   void renamePlaylist_updatesName();
+  void renamePlaylist_maxLengthRoundTripsThroughJson();
+  void renamePlaylist_trimsBeforeCheckingLength();
+  void renamePlaylist_rejectsInvalidNameWithoutChanges_data();
+  void renamePlaylist_rejectsInvalidNameWithoutChanges();
+  void renamePlaylist_allowsDuplicateNames();
   void deletePlaylist_cascadesItems();
   void addItem_appendsAtEndAndIsIdempotent();
   void membership_nullAndEmptySourceUuidsAreEquivalent_data();
@@ -271,6 +276,104 @@ void TestPlaylistManager::renamePlaylist_updatesName() {
   // Unknown id should also fail without affecting other rows.
   QVERIFY(!m_pm->renamePlaylist("no-such-id", "Whatever"));
   QCOMPARE(m_pm->loadAll().first().name, QString("New"));
+}
+
+void TestPlaylistManager::renamePlaylist_maxLengthRoundTripsThroughJson() {
+  const auto created = m_pm->createPlaylist("Old");
+  QVERIFY(created.isOk());
+  const QString id = created.value();
+  QVERIFY(m_pm->addItem(id, "uuid-a", "/games/a.rom"));
+
+  const QString name(512, QLatin1Char('x'));
+  QVERIFY(m_pm->renamePlaylist(id, name));
+  const auto rows = m_pm->loadAll();
+  QCOMPARE(rows.size(), 1);
+  QCOMPARE(rows.first().name, name);
+
+  QVERIFY(m_tempDir.isValid());
+  const QString path = m_tempDir.filePath("renamed.json");
+  QVERIFY(m_pm->exportToJson(id, path).isOk());
+  QVERIFY(m_pm->deletePlaylist(id));
+  const auto imported = m_pm->importFromJson(path);
+  QVERIFY(imported.isOk());
+  const auto restored = m_pm->loadAll();
+  QCOMPARE(restored.size(), 1);
+  QCOMPARE(restored.first().id, imported.value());
+  QCOMPARE(restored.first().name, name);
+  QVERIFY(m_pm->containsItem(imported.value(), "uuid-a", "/games/a.rom"));
+}
+
+void TestPlaylistManager::renamePlaylist_trimsBeforeCheckingLength() {
+  const auto created = m_pm->createPlaylist("Old");
+  QVERIFY(created.isOk());
+  const QString name(512, QLatin1Char('x'));
+  QVERIFY(m_pm->renamePlaylist(created.value(), "  " + name + "  "));
+  const auto rows = m_pm->loadAll();
+  QCOMPARE(rows.size(), 1);
+  QCOMPARE(rows.first().name, name);
+}
+
+void TestPlaylistManager::renamePlaylist_rejectsInvalidNameWithoutChanges_data() {
+  QTest::addColumn<QString>("name");
+  const QString tooLong(513, QLatin1Char('x'));
+  QTest::newRow("513") << tooLong;
+  QTest::newRow("513-with-spaces") << "  " + tooLong + "  ";
+  QTest::newRow("513-including-newline") << QString(511, QLatin1Char('x')) + "\ny";
+  QTest::newRow("empty") << QStringLiteral("");
+  QTest::newRow("null") << QString();
+}
+
+void TestPlaylistManager::renamePlaylist_rejectsInvalidNameWithoutChanges() {
+  QFETCH(QString, name);
+  const auto created = m_pm->createPlaylist("Original");
+  QVERIFY(created.isOk());
+  const QString id = created.value();
+  QVERIFY(m_pm->addItem(id, "uuid-a", "/games/a.rom"));
+  const auto before = m_pm->loadItems(id);
+  QCOMPARE(before.size(), 1);
+
+  // A write in the same clock tick as addItem must still be detectable.
+  const QString oldStamp = "2000-01-01T00:00:00.000Z";
+  QSqlQuery stamp(QSqlDatabase::database("kartend_playlists_main"));
+  QVERIFY(stamp.prepare("UPDATE playlists SET updated_at = ? WHERE id = ?"));
+  stamp.addBindValue(oldStamp);
+  stamp.addBindValue(id);
+  QVERIFY(stamp.exec());
+  QCOMPARE(stamp.numRowsAffected(), 1);
+
+  QSignalSpy changed(m_pm, &PlaylistManager::playlistsChanged);
+  QVERIFY(changed.isValid());
+  QVERIFY(!m_pm->renamePlaylist(id, name));
+  QCOMPARE(changed.count(), 0);
+  const auto rows = m_pm->loadAll();
+  QCOMPARE(rows.size(), 1);
+  QCOMPARE(rows.first().id, id);
+  QCOMPARE(rows.first().name, QString("Original"));
+  QCOMPARE(rows.first().updatedAt, oldStamp);
+  const auto after = m_pm->loadItems(id);
+  QCOMPARE(after.size(), 1);
+  QCOMPARE(after.first().position, before.first().position);
+  QCOMPARE(after.first().sourceCollectionUuid, before.first().sourceCollectionUuid);
+  QCOMPARE(after.first().sourcePath, before.first().sourcePath);
+  QCOMPARE(after.first().addedAt, before.first().addedAt);
+}
+
+void TestPlaylistManager::renamePlaylist_allowsDuplicateNames() {
+  const auto first = m_pm->createPlaylist("Shared");
+  QVERIFY(first.isOk());
+  const auto second = m_pm->createPlaylist("Other");
+  QVERIFY(second.isOk());
+  QVERIFY(m_pm->renamePlaylist(second.value(), "Shared"));
+
+  const auto rows = m_pm->loadAll();
+  QCOMPARE(rows.size(), 2);
+  QStringList ids;
+  for (const auto &row : rows) {
+    QCOMPARE(row.name, QString("Shared"));
+    ids << row.id;
+  }
+  QVERIFY(ids.contains(first.value()));
+  QVERIFY(ids.contains(second.value()));
 }
 
 void TestPlaylistManager::deletePlaylist_cascadesItems() {
