@@ -104,6 +104,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The details pane's **Collection** tab now shows the collection's own images
   while a game is selected. Before, its gallery was empty or showed the game's
   artwork, and the game's cover or video could replace the large picture.
+- If you clear the selection or select a subcollection while an item's cover is
+  still loading, the cover no longer replaces the collection's artwork in the
+  details pane.
 - Saved DAT audit results no longer leave out missing ROMs when several games or
   DATs miss a ROM with the same file name. Before, the missing count was too low
   and a game with a missing ROM could be shown as Complete. Run the audit again

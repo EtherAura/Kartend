@@ -191,6 +191,9 @@ bool DetailsPaneArtwork::togglePreviewVideoPause() {
 
 void DetailsPaneArtwork::loadArtwork(const QString &baseName, const QString &artworkDirectory) {
   if (!m_host) return;
+  // Before the early return: an item without a base name (a file like ".name")
+  // loads nothing, but still ends the previous item's load (Kartend-kc9d3).
+  const quint64 myGen = ++m_host->m_artworkLoadGen;
   if (baseName.isEmpty() || artworkDirectory.isEmpty()) {
     return;
   }
@@ -247,13 +250,13 @@ void DetailsPaneArtwork::loadArtwork(const QString &baseName, const QString &art
   // thread-safe; QPixmap::fromImage runs on the main thread in the
   // watcher's finished slot.
   //
-  // Generation counter handles rapid-click races: if a newer loadArtwork
-  // call has bumped m_artworkLoadGen by the time this worker finishes,
-  // the older result is dropped instead of overwriting the currently
-  // displayed item's pixmap. QFutureWatcher parented to `this` so a
-  // pane destroy auto-disconnects the lambda and drops the result.
+  // Generation counter (myGen, taken above) handles rapid-click races: if a
+  // newer loadArtwork call, a deselection or a switch to another collection
+  // has bumped m_artworkLoadGen by the time this worker finishes, the older
+  // result is dropped instead of overwriting what the preview shows now.
+  // QFutureWatcher parented to `this` so a pane destroy auto-disconnects
+  // the lambda and drops the result.
   using LoadResult = QPair<QString, QImage>;
-  const quint64 myGen = ++m_host->m_artworkLoadGen;
   auto *watcher = new QFutureWatcher<LoadResult>(this);
   connect(watcher, &QFutureWatcherBase::finished, this,
           [this, watcher, myGen, resolvedSynchronously]() {

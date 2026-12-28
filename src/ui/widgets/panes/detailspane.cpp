@@ -486,6 +486,9 @@ void DetailsPane::clearMetadata() {
   // result so a switch to the File tab after deselection can't re-apply the
   // previous item's size/modified (Kartend-kujy5).
   ++m_fileInfoGen;
+  // The same for a cover that is still decoding: it would land on the
+  // collection's overview, and in its gallery (Kartend-kc9d3).
+  ++m_artworkLoadGen;
   m_fileStatDisplay = FileStatDisplay{};
   ui->filePathValue->setText("-");
   ui->filePathValue->setToolTip(QString());

@@ -14,6 +14,7 @@
 #include <QEvent>
 #include <QFileInfo>
 #include <QFrame>
+#include <QFutureWatcher>
 #include <QGridLayout>
 #include <QImage>
 #include <QLabel>
@@ -65,8 +66,19 @@ private slots:
   void collectionTabDropsLateItemCover();
   void collectionTabHidesItemVideo();
   void horizontalDockCollectionTabMatchesStrip();
+  void itemCoverArrivesOnItemTab();
+  void clearedSelectionDropsLateItemCover();
+  void clearedSelectionKeepsLateCoverOutOfGallery_data();
+  void clearedSelectionKeepsLateCoverOutOfGallery();
+  void subcollectionOverviewDropsLateItemCover();
+  void overviewDropsLateImageOfAnotherCollection_data();
+  void overviewDropsLateImageOfAnotherCollection();
+  void itemWithoutBaseNameDropsLateCover();
+  void sameCollectionKeepsLatePickedImage();
+  void displayedItemKeepsLateCoverAcrossSummaryPushes();
 
 private:
+  static constexpr int LOAD_TIMEOUT_MS = 10000;
   QTemporaryDir m_dir;
 
   // A solid-colour PNG, so the big preview's centre pixel names its source.
@@ -89,6 +101,13 @@ private:
   static void finishImageLoads() {
     QThreadPool::globalInstance()->waitForDone();
     QTest::qWait(50);
+  }
+
+  // finishImageLoads() gives delivery a fixed time and cannot fail. A case that
+  // asserts an image did NOT arrive has to see every load end: a load's watcher
+  // stays a child of the pane until its result was handled.
+  static bool imageLoadsDelivered(const DetailsPane &pane) {
+    return pane.findChildren<QFutureWatcherBase *>().isEmpty();
   }
 
   static QWidget *gallerySection(DetailsPane &pane) {
@@ -1110,6 +1129,282 @@ void TestDetailsPaneEmptyStates::horizontalDockCollectionTabMatchesStrip() {
   finishImageLoads();
   QCOMPARE(dockThumbLabels(pane), QStringList{QStringLiteral("Front")});
   QVERIFY(dockEditShown());
+}
+
+// Kartend-kc9d3, control for the cases below: a cover nothing overtakes does
+// arrive, also when the item is selected again right after a deselection.
+void TestDetailsPaneEmptyStates::itemCoverArrivesOnItemTab() {
+  const QString art = stageImage(QStringLiteral("arrives/collection.png"), Qt::red);
+  const QString cover = stageImage(QStringLiteral("arrives-item/Arrives.png"), Qt::blue);
+  const QString item = stageFile(QStringLiteral("Arrives.kartlink"));
+  QVERIFY(!art.isEmpty() && !cover.isEmpty() && !item.isEmpty());
+  const QString itemArt = m_dir.filePath(QStringLiteral("arrives-item"));
+
+  DetailsPane pane;
+  pane.resize(340, 900);
+  pane.show();
+  DetailsPane::CollectionSummary s = gamesSummary();
+  s.artworkPath = art;
+  pane.setCollectionSummary(s);
+  pane.setActiveTab(DetailsPaneTab::Item);
+  QCOMPARE(previewColor(pane), QColor(Qt::red));
+
+  pane.setMetadata(item, QStringLiteral("A Game"), itemArt);
+  QTRY_VERIFY_WITH_TIMEOUT(imageLoadsDelivered(pane), LOAD_TIMEOUT_MS);
+  QVERIFY(label(pane, "artworkDisplay")->isVisibleTo(&pane));
+  QCOMPARE(previewColor(pane), QColor(Qt::blue));
+
+  pane.setMetadata(item, QStringLiteral("A Game"), itemArt);
+  pane.clearMetadata();
+  pane.setMetadata(item, QStringLiteral("A Game"), itemArt);
+  QTRY_VERIFY_WITH_TIMEOUT(imageLoadsDelivered(pane), LOAD_TIMEOUT_MS);
+  QCOMPARE(previewColor(pane), QColor(Qt::blue));
+}
+
+// Kartend-kc9d3: a result is delivered by the event loop, which does not run
+// between the calls of one turn, so in these cases the image is always late.
+void TestDetailsPaneEmptyStates::clearedSelectionDropsLateItemCover() {
+  const QString art = stageImage(QStringLiteral("cleared/collection.png"), Qt::red);
+  const QString cover = stageImage(QStringLiteral("cleared-item/Cleared.png"), Qt::blue);
+  const QString item = stageFile(QStringLiteral("Cleared.kartlink"));
+  QVERIFY(!art.isEmpty() && !cover.isEmpty() && !item.isEmpty());
+
+  DetailsPane pane;
+  pane.resize(340, 900);
+  pane.show();
+  DetailsPane::CollectionSummary s = gamesSummary();
+  s.artworkPath = art;
+  pane.setCollectionSummary(s);
+  pane.setActiveTab(DetailsPaneTab::Item);
+
+  pushItem(pane, item, m_dir.filePath(QStringLiteral("cleared-item")), {});
+  pane.clearMetadata();
+  QTRY_VERIFY_WITH_TIMEOUT(imageLoadsDelivered(pane), LOAD_TIMEOUT_MS);
+  QCOMPARE(label(pane, "itemNameValue")->text(), QStringLiteral("Games"));
+  QVERIFY(label(pane, "artworkDisplay")->isVisibleTo(&pane));
+  QCOMPARE(previewColor(pane), QColor(Qt::red));
+  QCOMPARE(stripPaths(pane), QStringList{art});
+}
+
+void TestDetailsPaneEmptyStates::clearedSelectionKeepsLateCoverOutOfGallery_data() {
+  QTest::addColumn<DetailsPaneTab>("tab");
+
+  QTest::newRow("item-tab") << DetailsPaneTab::Item;
+  QTest::newRow("file-tab") << DetailsPaneTab::File;
+}
+
+// An artwork folder that is not cached yet makes the late result push the
+// gallery again, with the cover in it.
+void TestDetailsPaneEmptyStates::clearedSelectionKeepsLateCoverOutOfGallery() {
+  QFETCH(DetailsPaneTab, tab);
+  const QString itemArt =
+      QStringLiteral("cold-%1").arg(QString::fromLatin1(QTest::currentDataTag()));
+  const QString cover = stageImage(itemArt + QStringLiteral("/Cold.png"), Qt::blue);
+  const QString item = stageFile(QStringLiteral("Cold.kartlink"));
+  QVERIFY(!cover.isEmpty() && !item.isEmpty());
+
+  DetailsPane pane;
+  pane.resize(340, 900);
+  pane.show();
+  pane.setCollectionSummary(gamesSummary());
+  pane.setActiveTab(tab);
+
+  pushItem(pane, item, m_dir.filePath(itemArt), {});
+  pane.clearMetadata();
+  QTRY_VERIFY_WITH_TIMEOUT(imageLoadsDelivered(pane), LOAD_TIMEOUT_MS);
+  QVERIFY(pane.currentGalleryEntries().isEmpty());
+  QCOMPARE(stripPaths(pane), QStringList{});
+  QVERIFY(!label(pane, "artworkDisplay")->isVisibleTo(&pane));
+}
+
+void TestDetailsPaneEmptyStates::subcollectionOverviewDropsLateItemCover() {
+  const QString parentArt = stageImage(QStringLiteral("tile/parent.png"), Qt::green);
+  const QString childArt = stageImage(QStringLiteral("tile/child.png"), Qt::red);
+  const QString cover = stageImage(QStringLiteral("tile-item/Tile.png"), Qt::blue);
+  const QString item = stageFile(QStringLiteral("Tile.kartlink"));
+  QVERIFY(!parentArt.isEmpty() && !childArt.isEmpty() && !cover.isEmpty() && !item.isEmpty());
+
+  DetailsPane pane;
+  pane.resize(340, 900);
+  pane.show();
+  DetailsPane::CollectionSummary s = gamesSummary();
+  s.artworkPath = parentArt;
+  pane.setCollectionSummary(s);
+  pane.setActiveTab(DetailsPaneTab::Item);
+  DetailsPane::CollectionSummary child;
+  child.name = QStringLiteral("Sega");
+  child.parentName = QStringLiteral("Games");
+  child.artworkPath = childArt;
+
+  // The manager's two calls when the selection moves from an item to a tile.
+  pushItem(pane, item, m_dir.filePath(QStringLiteral("tile-item")), {});
+  pane.clearMetadata();
+  pane.setSelectionCollectionSummary(child);
+  QTRY_VERIFY_WITH_TIMEOUT(imageLoadsDelivered(pane), LOAD_TIMEOUT_MS);
+  QCOMPARE(label(pane, "itemNameValue")->text(), QStringLiteral("Sega"));
+  QVERIFY(label(pane, "artworkDisplay")->isVisibleTo(&pane));
+  QCOMPARE(previewColor(pane), QColor(Qt::red));
+  QCOMPARE(stripPaths(pane), QStringList{childArt});
+}
+
+void TestDetailsPaneEmptyStates::overviewDropsLateImageOfAnotherCollection_data() {
+  // The viewed collection is "Games"; the tile names are its subcollections.
+  QTest::addColumn<QString>("tileBefore");
+  QTest::addColumn<QString>("tileAfter");
+  QTest::addColumn<QString>("collectionAfter"); // empty: none is sent
+  QTest::addColumn<QString>("shownAfter");
+
+  const QString none;
+  const auto games = QStringLiteral("Games");
+  const auto sega = QStringLiteral("Sega");
+  const auto sony = QStringLiteral("Sony");
+  const auto films = QStringLiteral("Films");
+  QTest::newRow("tile-selected") << none << sega << none << sega;
+  QTest::newRow("tile-named-like-its-parent") << none << games << none << games;
+  QTest::newRow("other-tile-selected") << sony << sega << none << sega;
+  QTest::newRow("tile-deselected") << sony << none << none << games;
+  QTest::newRow("collection-switched") << none << none << films << films;
+  // Sending a collection again also ends a tile's overview.
+  QTest::newRow("collection-resent-over-tile") << sony << none << games << games;
+}
+
+// The same for a gallery image picked in the no-item overview.
+void TestDetailsPaneEmptyStates::overviewDropsLateImageOfAnotherCollection() {
+  QFETCH(QString, tileBefore);
+  QFETCH(QString, tileAfter);
+  QFETCH(QString, collectionAfter);
+  QFETCH(QString, shownAfter);
+  const QString folder =
+      QStringLiteral("pick-%1/").arg(QString::fromLatin1(QTest::currentDataTag()));
+  const QString art = stageImage(folder + QStringLiteral("art/collection.png"), Qt::red);
+  const QString photo = stageImage(folder + QStringLiteral("shared/photo.png"), Qt::blue);
+  QVERIFY(!art.isEmpty() && !photo.isEmpty());
+
+  const DetailsPane::GalleryEntry pick{QStringLiteral("photo"), photo, false};
+  const auto summary = [&](const QString &name, const QString &parentName) {
+    DetailsPane::CollectionSummary s = gamesSummary();
+    s.name = name;
+    s.parentName = parentName;
+    s.artworkPath = art;
+    s.galleryEntries = {pick};
+    return s;
+  };
+  const auto games = QStringLiteral("Games");
+
+  DetailsPane pane;
+  pane.resize(340, 900);
+  pane.show();
+  pane.setActiveTab(DetailsPaneTab::Item);
+  pane.setCollectionSummary(summary(games, QString()));
+  if (!tileBefore.isEmpty()) pane.setSelectionCollectionSummary(summary(tileBefore, games));
+
+  pane.showMainPreviewForEntry(pick);
+  if (!collectionAfter.isEmpty()) {
+    pane.setCollectionSummary(summary(collectionAfter, QString()));
+  } else if (!tileAfter.isEmpty()) {
+    pane.setSelectionCollectionSummary(summary(tileAfter, games));
+  } else {
+    pane.clearSelectionCollectionSummary();
+  }
+  QTRY_VERIFY_WITH_TIMEOUT(imageLoadsDelivered(pane), LOAD_TIMEOUT_MS);
+  QCOMPARE(label(pane, "itemNameValue")->text(), shownAfter);
+  QVERIFY(label(pane, "artworkDisplay")->isVisibleTo(&pane));
+  QCOMPARE(previewColor(pane), QColor(Qt::red));
+}
+
+// A file like ".name" has no base name to look artwork up by. It starts no
+// load of its own, and the previous item's must not land on it.
+void TestDetailsPaneEmptyStates::itemWithoutBaseNameDropsLateCover() {
+  const QString cover = stageImage(QStringLiteral("nameless-item/Named.png"), Qt::blue);
+  const QString item = stageFile(QStringLiteral("Named.kartlink"));
+  const QString nameless = stageFile(QStringLiteral(".name"));
+  QVERIFY(!cover.isEmpty() && !item.isEmpty() && !nameless.isEmpty());
+  const QString itemArt = m_dir.filePath(QStringLiteral("nameless-item"));
+
+  DetailsPane pane;
+  pane.resize(340, 900);
+  pane.show();
+  pane.setCollectionSummary(gamesSummary());
+  pane.setActiveTab(DetailsPaneTab::Item);
+
+  pushItem(pane, item, itemArt, {});
+  pushItem(pane, nameless, itemArt, {});
+  QTRY_VERIFY_WITH_TIMEOUT(imageLoadsDelivered(pane), LOAD_TIMEOUT_MS);
+  QVERIFY(label(pane, "artworkDisplay")->pixmap().isNull());
+  QVERIFY(pane.currentGalleryEntries().isEmpty());
+  QCOMPARE(stripPaths(pane), QStringList{});
+}
+
+// Guard: a scan or a settings save sends the same collection again. That must
+// not drop the image the user has just picked.
+void TestDetailsPaneEmptyStates::sameCollectionKeepsLatePickedImage() {
+  const QString art = stageImage(QStringLiteral("same/art/collection.png"), Qt::red);
+  const QString photo = stageImage(QStringLiteral("same/shared/photo.png"), Qt::blue);
+  QVERIFY(!art.isEmpty() && !photo.isEmpty());
+  const DetailsPane::GalleryEntry pick{QStringLiteral("photo"), photo, false};
+
+  DetailsPane pane;
+  pane.resize(340, 900);
+  pane.show();
+  DetailsPane::CollectionSummary s = gamesSummary();
+  s.artworkPath = art;
+  s.galleryEntries = {pick};
+  pane.setCollectionSummary(s);
+  pane.setActiveTab(DetailsPaneTab::Item);
+
+  pane.showMainPreviewForEntry(pick);
+  s.itemCount = 22;
+  pane.refreshCollectionSummary(s);
+  QCOMPARE(previewColor(pane), QColor(Qt::red)); // the pick is still decoding
+  QTRY_VERIFY_WITH_TIMEOUT(imageLoadsDelivered(pane), LOAD_TIMEOUT_MS);
+  QCOMPARE(previewColor(pane), QColor(Qt::blue));
+
+  pane.showMainPreviewForEntry(pick);
+  pane.setCollectionSummary(s);
+  QCOMPARE(previewColor(pane), QColor(Qt::red));
+  QTRY_VERIFY_WITH_TIMEOUT(imageLoadsDelivered(pane), LOAD_TIMEOUT_MS);
+  QCOMPARE(previewColor(pane), QColor(Qt::blue));
+
+  // The Collection tab never shows a selected tile, so selecting one there does
+  // not end a pick either.
+  pane.setActiveTab(DetailsPaneTab::Collection);
+  QCOMPARE(previewColor(pane), QColor(Qt::red));
+  DetailsPane::CollectionSummary child = s;
+  child.name = QStringLiteral("Sega");
+  child.parentName = QStringLiteral("Games");
+  pane.showMainPreviewForEntry(pick);
+  pane.setSelectionCollectionSummary(child);
+  QTRY_VERIFY_WITH_TIMEOUT(imageLoadsDelivered(pane), LOAD_TIMEOUT_MS);
+  QCOMPARE(previewColor(pane), QColor(Qt::blue));
+}
+
+// Guard: while an item is displayed no summary is on the Item tab, so pushing
+// one must not cost the item its cover.
+void TestDetailsPaneEmptyStates::displayedItemKeepsLateCoverAcrossSummaryPushes() {
+  const QString art = stageImage(QStringLiteral("pushes/collection.png"), Qt::red);
+  const QString cover = stageImage(QStringLiteral("pushes-item/Pushes.png"), Qt::blue);
+  const QString item = stageFile(QStringLiteral("Pushes.kartlink"));
+  QVERIFY(!art.isEmpty() && !cover.isEmpty() && !item.isEmpty());
+
+  DetailsPane pane;
+  pane.resize(340, 900);
+  pane.show();
+  DetailsPane::CollectionSummary s = gamesSummary();
+  s.artworkPath = art;
+  pane.setCollectionSummary(s);
+  pane.setActiveTab(DetailsPaneTab::Item);
+
+  pushItem(pane, item, m_dir.filePath(QStringLiteral("pushes-item")), {});
+  s.name = QStringLiteral("Films");
+  pane.setCollectionSummary(s);
+  pane.refreshCollectionSummary(s);
+  DetailsPane::CollectionSummary child = s;
+  child.name = QStringLiteral("Shorts");
+  pane.setSelectionCollectionSummary(child);
+  pane.clearSelectionCollectionSummary();
+  QTRY_VERIFY_WITH_TIMEOUT(imageLoadsDelivered(pane), LOAD_TIMEOUT_MS);
+  QCOMPARE(label(pane, "itemNameValue")->text(), QStringLiteral("A Game"));
+  QCOMPARE(previewColor(pane), QColor(Qt::blue));
 }
 
 QTEST_MAIN(TestDetailsPaneEmptyStates)
