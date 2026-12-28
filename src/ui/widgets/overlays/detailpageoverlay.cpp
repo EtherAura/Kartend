@@ -292,6 +292,13 @@ void DetailPageOverlay::hideOverlay() {
 }
 
 void DetailPageOverlay::renderHeroArtwork() {
+  // Supersede any in-flight hero decode: only this (latest) request may write
+  // m_heroLabel, so holding Left/Right can't let a slow decode clobber a newer
+  // selection. This comes before the return for an item without artwork, so
+  // that the previous item's cover can't replace its "No artwork" text either
+  // (Kartend-j88pm).
+  const int requestGen = ++m_heroArtworkGeneration;
+
   const int total = m_payload.artwork.size();
   if (total == 0) {
     m_heroLabel->clear();
@@ -328,11 +335,6 @@ void DetailPageOverlay::renderHeroArtwork() {
   m_heroLabel->setStyleSheet(QStringLiteral("QLabel { background-color: rgba(0, 0, 0, 80);"
                                             " border: 1px solid rgba(255, 255, 255, 50);"
                                             " border-radius: 8px; }"));
-
-  // Supersede any in-flight hero decode: only this (latest) request may write
-  // m_heroLabel, so holding Left/Right can't let a slow decode clobber a newer
-  // selection.
-  const int requestGen = ++m_heroArtworkGeneration;
 
   if (entry.isVideo) {
     // Mirror the sidebar gallery: prefer a cached extracted frame; otherwise

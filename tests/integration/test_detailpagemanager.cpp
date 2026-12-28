@@ -14,9 +14,14 @@
 #include "mocks/mockdatabasemanager.h"
 #include "mocks/mockedmainwindowfixture.h"
 
+#include <QFile>
+#include <QFutureWatcher>
 #include <QGridLayout>
+#include <QImage>
 #include <QLabel>
+#include <QPixmap>
 #include <QPushButton>
+#include <QTemporaryDir>
 #include <QTest>
 #include <QWidget>
 
@@ -157,6 +162,39 @@ struct OpenedRealPage {
   DetailPageOverlay overlay{&window};
   DetailPageManager mgr;
 };
+
+/// Writes a small one-coloured PNG to @p path.
+bool writePng(const QString &path) {
+  QImage image(16, 16, QImage::Format_RGB32);
+  image.fill(Qt::red);
+  return image.save(path, "PNG");
+}
+
+/// The payload of an item whose only artwork is the image file @p coverPath.
+IDetailPageOverlay::Payload payloadWithCover(const QString &coverPath) {
+  IDetailPageOverlay::Payload payload;
+  payload.filePath = QStringLiteral("/games/sonic.bin");
+  payload.itemName = QStringLiteral("Sonic");
+  payload.artwork.append({QStringLiteral("Front"), coverPath, /*isVideo=*/false});
+  return payload;
+}
+
+/// True until the overlay has handled the end of every cover decode it started:
+/// the finished handler is what deletes the decode's watcher.
+bool isDecodingCover(const DetailPageOverlay &overlay) {
+  return overlay.findChild<QFutureWatcherBase *>() != nullptr;
+}
+
+/// The label of a real overlay that shows a picture, or nullptr.
+const QLabel *findLabelWithPixmap(const DetailPageOverlay &overlay) {
+  const auto labels = overlay.findChildren<QLabel *>();
+  for (const QLabel *label : labels) {
+    if (!label->pixmap().isNull()) {
+      return label;
+    }
+  }
+  return nullptr;
+}
 
 } // namespace
 
@@ -512,4 +550,73 @@ void TestDetailPageManager::testRealOverlayReopenedAfterCloseTakesNewResult() {
   page.emitLoaded(QStringLiteral("Sonic the Hedgehog"), page.db.lastToken);
   QVERIFY(page.isOpen());
   QVERIFY(findLabel(page.overlay, QStringLiteral("Sonic the Hedgehog")) != nullptr);
+}
+
+void TestDetailPageManager::testRealOverlayDropsLateCoverForItemWithoutArtwork_data() {
+  QTest::addColumn<bool>("fileIsPng");
+  QTest::addColumn<bool>("closeInBetween");
+
+  QTest::newRow("cover decodes late") << true << false;
+  QTest::newRow("page closed in between") << true << true;
+  QTest::newRow("cover fails to decode late") << false << false;
+}
+
+// Kartend-j88pm: a cover still being decoded for the previous item must not
+// reach the page of an item without artwork, nor may its error text.
+void TestDetailPageManager::testRealOverlayDropsLateCoverForItemWithoutArtwork() {
+  QFETCH(bool, fileIsPng);
+  QFETCH(bool, closeInBetween);
+
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString coverPath = dir.filePath(QStringLiteral("cover.png"));
+  if (fileIsPng) {
+    QVERIFY(writePng(coverPath));
+  } else {
+    QFile file(coverPath);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QVERIFY(file.write("not a picture") > 0);
+  }
+
+  IDetailPageOverlay::Payload withoutArtwork;
+  withoutArtwork.filePath = QStringLiteral("/games/tails.bin");
+  withoutArtwork.itemName = QStringLiteral("Tails");
+
+  // No events are processed up to the QTRY_ below, so the end of the decode
+  // cannot be handled before the second item is shown, however fast it is.
+  DetailPageOverlay overlay;
+  overlay.showWith(payloadWithCover(coverPath));
+  if (closeInBetween) {
+    overlay.hideOverlay();
+  }
+  overlay.showWith(withoutArtwork);
+  QVERIFY(isDecodingCover(overlay));
+  const QLabel *hero = findLabel(overlay, QStringLiteral("No artwork"));
+  QVERIFY(hero != nullptr);
+
+  QTRY_VERIFY_WITH_TIMEOUT(!isDecodingCover(overlay), 15000);
+  QCOMPARE(hero->text(), QStringLiteral("No artwork"));
+  QVERIFY(hero->pixmap().isNull());
+}
+
+// Control for the case above: without a second item the same cover is shown.
+void TestDetailPageManager::testRealOverlayShowsDecodedCover() {
+  QTemporaryDir dir;
+  QVERIFY(dir.isValid());
+  const QString coverPath = dir.filePath(QStringLiteral("cover.png"));
+  QVERIFY(writePng(coverPath));
+
+  DetailPageOverlay overlay;
+  overlay.showWith(payloadWithCover(coverPath));
+  QVERIFY(isDecodingCover(overlay));
+  QVERIFY(findLabelWithPixmap(overlay) == nullptr);
+
+  QTRY_VERIFY_WITH_TIMEOUT(!isDecodingCover(overlay), 15000);
+  const QLabel *hero = findLabelWithPixmap(overlay);
+  QVERIFY(hero != nullptr);
+
+  // An item without artwork puts its text there, so this is the hero label.
+  overlay.showWith(IDetailPageOverlay::Payload());
+  QCOMPARE(hero->text(), QStringLiteral("No artwork"));
+  QVERIFY(hero->pixmap().isNull());
 }

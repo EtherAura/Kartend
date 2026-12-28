@@ -18,8 +18,10 @@
  *
  * The testRealOverlay* cases show a real DetailPageOverlay instead of the stub.
  * One checks the "Size" row it renders for a known and for an unknown file size.
- * The others close the page with a real mouse click and check that a load result
- * arriving afterwards does not open it again, while an open page still takes it.
+ * Four are about a load result that arrives late: it does not open a page again
+ * that a real mouse click has closed, while an open or reopened page takes its own.
+ * The last two are about a cover that is decoded late: it does not appear on the
+ * page of an item without artwork shown since, while its own page still shows it.
  */
 
 #ifndef KARTEND_TESTS_TEST_DETAILPAGEMANAGER_H
@@ -49,6 +51,9 @@ private slots:
   void testRealOverlayStaysClosedAfterClickOutsideCard();
   void testRealOverlayShowsLoadedTitleWhileOpen();
   void testRealOverlayReopenedAfterCloseTakesNewResult();
+  void testRealOverlayDropsLateCoverForItemWithoutArtwork_data();
+  void testRealOverlayDropsLateCoverForItemWithoutArtwork();
+  void testRealOverlayShowsDecodedCover();
 
   void testFixtureExposesDetailPageManagerViaApplicationManager();
 };

@@ -205,6 +205,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   selected before it, and saving gave it that set.
 - If you close an item's detail page with the mouse while its details are still
   loading, the page now stays closed.
+- The detail page of an item without artwork no longer shows the cover of the item
+  whose page you opened just before.
 - A Bottles program whose name starts or ends with a space no longer makes Kartend
   update its shortcut and refresh the collection on every sync. Launcher imports
   also skip games that have nothing to launch instead of adding shortcuts that
