@@ -1680,12 +1680,12 @@ Skipped %3 items that already had artwork.</translation>
 <context>
     <name>CollectionTreeController</name>
     <message>
-        <location filename="../src/ui/controllers/collectiontreecontroller/collectiontreecontroller.cpp" line="+1630"/>
+        <location filename="../src/ui/controllers/collectiontreecontroller/collectiontreecontroller.cpp" line="+1635"/>
         <source>Playlists</source>
         <translation>Playlists</translation>
     </message>
     <message>
-        <location line="+799"/>
+        <location line="+828"/>
         <source>Set Custom Icon…</source>
         <translation>Set Custom Icon…</translation>
     </message>
@@ -4208,7 +4208,7 @@ Please remove shell metacharacters, backslashes, or other special characters.</t
 <context>
     <name>DetailPageManager</name>
     <message>
-        <location filename="../src/modules/media/detailpage/detailpagemanager.cpp" line="+102"/>
+        <location filename="../src/modules/media/detailpage/detailpagemanager.cpp" line="+108"/>
         <source>Cover</source>
         <translation>Cover</translation>
     </message>
@@ -4344,7 +4344,7 @@ Please remove shell metacharacters, backslashes, or other special characters.</t
     </message>
     <message>
         <location line="+90"/>
-        <location filename="../src/ui/widgets/panes/detailspanetabs.cpp" line="+84"/>
+        <location filename="../src/ui/widgets/panes/detailspanetabs.cpp" line="+87"/>
         <source>Item Information</source>
         <translation>Item Information</translation>
     </message>
@@ -4355,8 +4355,8 @@ Please remove shell metacharacters, backslashes, or other special characters.</t
         <translation>color: palette(mid);</translation>
     </message>
     <message>
-        <location filename="../src/ui/widgets/panes/detailspanesummary.cpp" line="+104"/>
-        <location line="+88"/>
+        <location filename="../src/ui/widgets/panes/detailspanesummary.cpp" line="+130"/>
+        <location line="+90"/>
         <source>Artwork</source>
         <translation>Artwork</translation>
     </message>
@@ -4372,10 +4372,10 @@ Please remove shell metacharacters, backslashes, or other special characters.</t
     </message>
     <message>
         <location line="+3"/>
-        <location filename="../src/ui/widgets/panes/detailspane.cpp" line="+473"/>
+        <location filename="../src/ui/widgets/panes/detailspane.cpp" line="+483"/>
         <location filename="../src/ui/widgets/panes/detailspanesummary.cpp" line="+29"/>
         <location filename="../src/ui/widgets/panes/detailspanetabs.cpp" line="+24"/>
-        <location line="+22"/>
+        <location line="+31"/>
         <source>No item selected</source>
         <translation>No item selected</translation>
     </message>
@@ -4438,7 +4438,7 @@ Please remove shell metacharacters, backslashes, or other special characters.</t
     </message>
     <message>
         <location line="+21"/>
-        <location filename="../src/ui/widgets/panes/detailspanehorizontal.cpp" line="+105"/>
+        <location filename="../src/ui/widgets/panes/detailspanehorizontal.cpp" line="+107"/>
         <source>Size:</source>
         <translation>Size:</translation>
     </message>
@@ -4470,115 +4470,115 @@ Please remove shell metacharacters, backslashes, or other special characters.</t
         <translation>File type</translation>
     </message>
     <message>
-        <location filename="../src/ui/widgets/panes/detailspanesummary.cpp" line="-117"/>
+        <location filename="../src/ui/widgets/panes/detailspanesummary.cpp" line="-119"/>
         <source>Collection Information</source>
         <translation>Collection Information</translation>
     </message>
     <message>
         <location line="+16"/>
-        <location line="+174"/>
+        <location line="+176"/>
         <source>Description</source>
         <translation>Description</translation>
     </message>
     <message>
-        <location line="-173"/>
-        <location line="+174"/>
+        <location line="-175"/>
+        <location line="+176"/>
         <source>Manufacturer</source>
         <translation>Manufacturer</translation>
     </message>
     <message>
-        <location line="-173"/>
-        <location line="+174"/>
+        <location line="-175"/>
+        <location line="+176"/>
         <source>Developer</source>
         <translation>Developer</translation>
     </message>
     <message>
-        <location line="-173"/>
-        <location line="+174"/>
+        <location line="-175"/>
+        <location line="+176"/>
         <source>Publisher</source>
         <translation>Publisher</translation>
     </message>
     <message>
-        <location line="-173"/>
-        <location line="+174"/>
+        <location line="-175"/>
+        <location line="+176"/>
         <source>Genre</source>
         <translation>Genre</translation>
     </message>
     <message>
-        <location line="-173"/>
-        <location line="+174"/>
+        <location line="-175"/>
+        <location line="+176"/>
         <source>Country</source>
         <translation>Country</translation>
     </message>
     <message>
-        <location line="-173"/>
-        <location line="+174"/>
+        <location line="-175"/>
+        <location line="+176"/>
         <source>Released</source>
         <translation>Released</translation>
     </message>
     <message>
-        <location line="-173"/>
-        <location line="+174"/>
+        <location line="-175"/>
+        <location line="+176"/>
         <source>Website</source>
         <translation>Website</translation>
     </message>
     <message>
-        <location line="-168"/>
-        <location line="+174"/>
+        <location line="-170"/>
+        <location line="+176"/>
         <source>Type</source>
         <translation>Type</translation>
     </message>
     <message>
-        <location line="-171"/>
-        <location line="+99"/>
+        <location line="-173"/>
+        <location line="+101"/>
         <location line="+75"/>
         <source>Items</source>
         <translation>Items</translation>
     </message>
     <message>
-        <location line="-172"/>
-        <location line="+105"/>
+        <location line="-174"/>
+        <location line="+107"/>
         <location line="+69"/>
         <source>Last scanned</source>
         <translation>Last scanned</translation>
     </message>
     <message>
-        <location line="-172"/>
-        <location line="+174"/>
+        <location line="-174"/>
+        <location line="+176"/>
         <source>Parent</source>
         <translation>Parent</translation>
     </message>
     <message>
-        <location line="-172"/>
-        <location line="+88"/>
+        <location line="-174"/>
+        <location line="+90"/>
         <source>Media</source>
         <translation>Media</translation>
     </message>
     <message>
-        <location line="-86"/>
-        <location line="+88"/>
+        <location line="-88"/>
+        <location line="+90"/>
         <source>Video</source>
         <translation>Video</translation>
     </message>
     <message>
-        <location line="-87"/>
-        <location line="+88"/>
+        <location line="-89"/>
+        <location line="+90"/>
         <source>Manuals</source>
         <translation>Manuals</translation>
     </message>
     <message>
-        <location line="-86"/>
-        <location line="+98"/>
+        <location line="-88"/>
+        <location line="+100"/>
         <source>Extensions</source>
         <translation>Extensions</translation>
     </message>
     <message>
-        <location line="-91"/>
+        <location line="-93"/>
         <source>⚠ Launcher path</source>
         <translation>⚠ Launcher path</translation>
     </message>
     <message>
-        <location line="+87"/>
+        <location line="+89"/>
         <source>Size on disk</source>
         <translation>Size on disk</translation>
     </message>
@@ -4588,7 +4588,7 @@ Please remove shell metacharacters, backslashes, or other special characters.</t
         <translation>Subcollection</translation>
     </message>
     <message>
-        <location filename="../src/ui/widgets/panes/detailspanetabs.cpp" line="-102"/>
+        <location filename="../src/ui/widgets/panes/detailspanetabs.cpp" line="-114"/>
         <source>Item</source>
         <translation>Item</translation>
     </message>
@@ -4619,7 +4619,7 @@ Please remove shell metacharacters, backslashes, or other special characters.</t
         <translation>(no selection)</translation>
     </message>
     <message>
-        <location filename="../src/ui/widgets/panes/detailspane.cpp" line="+49"/>
+        <location filename="../src/ui/widgets/panes/detailspane.cpp" line="+50"/>
         <source>Unknown</source>
         <translation>Unknown</translation>
     </message>
@@ -4647,7 +4647,7 @@ Please remove shell metacharacters, backslashes, or other special characters.</t
         <translation>Pick override files for any artwork type (standard or custom).</translation>
     </message>
     <message>
-        <location line="+364"/>
+        <location line="+368"/>
         <source>Artwork</source>
         <translation>Artwork</translation>
     </message>
@@ -5762,7 +5762,7 @@ Click Next to continue, or Cancel to skip — you can re-run this wizard any tim
         <translation>Launcher unavailable</translation>
     </message>
     <message>
-        <location filename="../src/modules/input/interaction/interactionmanager.cpp" line="+580"/>
+        <location filename="../src/modules/input/interaction/interactionmanager.cpp" line="+582"/>
         <source>Collections</source>
         <translation>Collections</translation>
     </message>
@@ -5791,7 +5791,7 @@ Click Next to continue, or Cancel to skip — you can re-run this wizard any tim
 <context>
     <name>ItemArtworkLinksDialog</name>
     <message>
-        <location filename="../src/ui/dialogs/collection/itemartworklinksdialog.cpp" line="+32"/>
+        <location filename="../src/ui/dialogs/collection/itemartworklinksdialog.cpp" line="+35"/>
         <source>Artwork links</source>
         <translation>Artwork links</translation>
     </message>
@@ -5811,7 +5811,7 @@ Click Next to continue, or Cancel to skip — you can re-run this wizard any tim
         <translation>Override path</translation>
     </message>
     <message>
-        <location line="+23"/>
+        <location line="+24"/>
         <source>Pick a file for any artwork type.</source>
         <translation>Pick a file for any artwork type.</translation>
     </message>
@@ -5826,17 +5826,17 @@ Click Next to continue, or Cancel to skip — you can re-run this wizard any tim
         <translation>Custom type — only resolves via this dialog (no auto-discovery).</translation>
     </message>
     <message>
-        <location line="+6"/>
+        <location line="+80"/>
         <source>Leave empty to auto-discover from {artworkDirectory}/%1/</source>
         <translation>Leave empty to auto-discover from {artworkDirectory}/%1/</translation>
     </message>
     <message>
-        <location line="+1"/>
+        <location line="+2"/>
         <source>Leave empty to hide this custom type from the gallery.</source>
         <translation>Leave empty to hide this custom type from the gallery.</translation>
     </message>
     <message>
-        <location line="+4"/>
+        <location line="-73"/>
         <source>Browse…</source>
         <translation>Browse…</translation>
     </message>
@@ -5856,12 +5856,12 @@ Click Next to continue, or Cancel to skip — you can re-run this wizard any tim
         <translation>Remove the override and restore default behaviour</translation>
     </message>
     <message>
-        <location line="+57"/>
+        <location line="+84"/>
         <source>Auto-discovered from %1. Edit to override.</source>
         <translation>Auto-discovered from %1. Edit to override.</translation>
     </message>
     <message>
-        <location line="+52"/>
+        <location line="+66"/>
         <source>Image files (*.png *.jpg *.jpeg *.bmp *.gif *.webp);;Any file (*)</source>
         <translation>Image files (*.png *.jpg *.jpeg *.bmp *.gif *.webp);;Any file (*)</translation>
     </message>
@@ -7618,7 +7618,7 @@ Click Next to continue, or Cancel to skip — you can re-run this wizard any tim
     </message>
     <message>
         <location line="+5"/>
-        <location filename="../src/core/mainwindow_dialogs.cpp" line="+142"/>
+        <location filename="../src/core/mainwindow_dialogs.cpp" line="+143"/>
         <source>About</source>
         <translation>About</translation>
     </message>
@@ -7763,7 +7763,7 @@ Click Next to continue, or Cancel to skip — you can re-run this wizard any tim
         <translation>&lt;h3&gt;%1 &lt;span style=&apos;font-size: medium; font-weight: normal;&apos;&gt;v%2&lt;/span&gt;&lt;/h3&gt;&lt;p&gt;Founded by %3&lt;/p&gt;&lt;p&gt;Build Date: %4&lt;/p&gt;</translation>
     </message>
     <message>
-        <location line="+66"/>
+        <location line="+69"/>
         <source>Create First Collection</source>
         <translation>Create First Collection</translation>
     </message>
@@ -7976,7 +7976,7 @@ Will change:
         <translation>The imported collection &apos;%1&apos; references launcher paths that do not resolve on this host. The collection was imported successfully; fix the paths in Settings → Launchers before launching items.</translation>
     </message>
     <message>
-        <location filename="../src/core/mainwindow_setup.cpp" line="+123"/>
+        <location filename="../src/core/mainwindow_setup.cpp" line="+124"/>
         <source>Collection configuration problem</source>
         <translation>Collection configuration problem</translation>
     </message>
@@ -8844,12 +8844,12 @@ The app will still load, but please fix these — collections that share an iden
         <translation>Hashing ROM…</translation>
     </message>
     <message>
-        <location filename="../src/modules/input/launch/launchcommandbuilder.cpp" line="+49"/>
+        <location filename="../src/modules/input/launch/launchcommandbuilder.cpp" line="+52"/>
         <source>No launcher is set for &quot;%1&quot; — choose one in Settings › Collections › Launcher.</source>
         <translation>No launcher is set for &quot;%1&quot; — choose one in Settings › Collections › Launcher.</translation>
     </message>
     <message>
-        <location line="+93"/>
+        <location line="+95"/>
         <source>More than one bottle is named &quot;%1&quot;, so the wrong game could start. Give one of the bottles a different name in Bottles, then import from Bottles again.</source>
         <translation>More than one bottle is named &quot;%1&quot;, so the wrong game could start. Give one of the bottles a different name in Bottles, then import from Bottles again.</translation>
     </message>
@@ -8865,6 +8865,11 @@ The app will still load, but please fix these — collections that share an iden
     </message>
     <message>
         <location line="+192"/>
+        <source>Extra arguments will be ignored because this .kartlink shortcut is outside Kartend&apos;s managed import folder.</source>
+        <translation>Extra arguments will be ignored because this .kartlink shortcut is outside Kartend&apos;s managed import folder.</translation>
+    </message>
+    <message>
+        <location line="+12"/>
         <source>Launcher executable not found: %1</source>
         <translation>Launcher executable not found: %1</translation>
     </message>
@@ -12322,12 +12327,12 @@ Please remove shell metacharacters, backslashes, or other special characters.</t
         <translation>Accent colour (default)</translation>
     </message>
     <message>
-        <location filename="../src/ui/dialogs/settings/appearance/sidebarslayoutpanel.cpp" line="+137"/>
+        <location filename="../src/ui/dialogs/settings/appearance/sidebarslayoutpanel.cpp" line="+139"/>
         <source>No system matched “%1” — pick one from the list.</source>
         <translation>No system matched “%1” — pick one from the list.</translation>
     </message>
     <message>
-        <location line="+92"/>
+        <location line="+104"/>
         <source>Automatic (match the style)</source>
         <translation>Automatic (match the style)</translation>
     </message>
@@ -12673,7 +12678,7 @@ Please remove shell metacharacters, backslashes, or other special characters.</t
 <context>
     <name>StatisticsDialog</name>
     <message>
-        <location filename="../src/ui/dialogs/statisticsdialog.cpp" line="+56"/>
+        <location filename="../src/ui/dialogs/statisticsdialog.cpp" line="+57"/>
         <source>Usage Statistics</source>
         <translation>Usage Statistics</translation>
     </message>
