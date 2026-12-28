@@ -1,5 +1,6 @@
 #include "kartwriter.h"
 
+#include <optional>
 #include <QCryptographicHash>
 #include <QDataStream>
 #include <QDateTime>
@@ -502,9 +503,18 @@ ErrorUtils::Result<WriterParams> prepareFromCollection(const CollectionConfig &c
   const QFileInfoList mediaFiles =
       mediaDir.entryInfoList(nameFilters, QDir::Files | QDir::NoDotAndDotDot, QDir::Name);
 
-  QDir artworkDir(cfg.artworkDirectory);
-  QDir videoDir(cfg.videoDirectory);
-  QDir manualDir(cfg.manualDirectory);
+  // QDir("") means the working directory. Only search configured roots, in
+  // the same order as loadItemDetail: explicit first, then the artwork subfolder.
+  std::optional<QDir> artworkDir;
+  if (!cfg.artworkDirectory.trimmed().isEmpty()) artworkDir.emplace(cfg.artworkDirectory);
+  const auto assetDirs = [&artworkDir](const QString &configured, const QString &subfolder) {
+    QList<QDir> dirs;
+    if (!configured.trimmed().isEmpty()) dirs.emplaceBack(configured);
+    if (artworkDir) dirs.emplaceBack(artworkDir->filePath(subfolder));
+    return dirs;
+  };
+  const auto videoDirs = assetDirs(cfg.videoDirectory, "video");
+  const auto manualDirs = assetDirs(cfg.manualDirectory, "manual");
 
   auto findSibling = [](const QDir &dir, const QString &baseName,
                         const QStringList &exts) -> QString {
@@ -545,25 +555,29 @@ ErrorUtils::Result<WriterParams> prepareFromCollection(const CollectionConfig &c
     item.manifestItem.mediaPath = "media/" + fileName;
     item.manifestItem.title = base;
 
-    if (artworkDir.exists()) {
-      const QString aw = findSibling(artworkDir, base, kArtworkExts);
+    if (artworkDir) {
+      const QString aw = findSibling(*artworkDir, base, kArtworkExts);
       if (!aw.isEmpty()) {
         item.manifestItem.artworkPath = "artwork/" + QFileInfo(aw).fileName();
         if (claimSibling(item.manifestItem.artworkPath)) item.artworkAbs = aw;
       }
     }
-    if (videoDir.exists()) {
+    for (const QDir &videoDir : videoDirs) {
       const QString v = findSibling(videoDir, base, kVideoExts);
       if (!v.isEmpty()) {
         item.manifestItem.videoPath = "video/" + QFileInfo(v).fileName();
         if (claimSibling(item.manifestItem.videoPath)) item.videoAbs = v;
+        break;
       }
     }
-    if (manualDir.exists()) {
+    for (const QDir &manualDir : manualDirs) {
+      if (!manualDir.exists()) continue;
       const QString m = ItemMetadataStore::findManualForBaseName(base, manualDir.absolutePath());
-      if (!m.isEmpty()) {
+      // The manual lookup checks existence, which also accepts a directory named Game.pdf.
+      if (!m.isEmpty() && QFileInfo(m).isFile()) {
         item.manifestItem.manualPath = "manual/" + QFileInfo(m).fileName();
         if (claimSibling(item.manifestItem.manualPath)) item.manualAbs = m;
+        break;
       }
     }
 
