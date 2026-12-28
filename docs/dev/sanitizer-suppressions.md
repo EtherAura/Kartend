@@ -117,8 +117,8 @@ both are likely to invalidate upstream-internal suppressions.
 
 CI's ThreadSanitizer jobs moved from Qt 6.4.2 to Qt 6.8 on 2026-12-28
 (Kartend-6mygy). The entries in `tsan.txt` were written for Qt 6.4.2, and
-none was removed with the move. The next review checks which ones Qt 6.8
-still needs.
+none was removed with the move: the local container still has that Qt. The
+next review checks which ones Qt 6.8 still needs.
 
 ### libtsan fork CHECK `QSKIP`s — quarterly re-check (Kartend-dhhh6)
 
@@ -151,7 +151,8 @@ without waiting on the upstream fix (tracked as a follow-up).
 |---------|-----|----------|
 | `race:QtPrivate::QSlotObject` | Qt's `BlockingQueuedConnection` heap-allocates slot objects; sync is inside Qt's internal `QMetaObject` mutex which TSan can't observe | (tracked in `tests/suppressions/tsan.txt`) |
 | `called_from_lib:libglib-2.0.so` | glib uses an eventfd wakeup pattern with internal mutexes TSan doesn't see | (tracked in `tests/suppressions/tsan.txt`) |
-| `race:libpulsecommon` | PulseAudio's threaded-ml thread uses its own sync primitives | (tracked in `tests/suppressions/tsan.txt`) |
+| `called_from_lib:libpulsecommon`, `called_from_lib:libpulse.so.0` | PulseAudio's threaded-ml thread uses its own sync primitives. The lock is taken in one library and waited on in the other, so both or neither | (tracked in `tests/suppressions/tsan.txt`), Kartend-6mygy |
+| `race:libffmpegmediaplugin.so`, `race:libavformat.so`, `race:libavutil.so` | Qt's FFmpeg backend opens a clip on a pool thread and hands it to the main thread with a queued call, whose lock TSan can't observe | (tracked in `tests/suppressions/tsan.txt`), Kartend-6mygy |
 | `leak:QThreadPool::QThreadPool` | CacheDiskStorage's worker pool fallback path when long I/O ignores cancel — covered by a bounded timeout | Kartend-pa5a |
 | `leak:ScanWorkController`, `leak:ScanService::ScanService` | ScanWorkController abandons its pool at exit; `~QThreadPool()` would block DatabaseManager teardown | Kartend-dw0j |
 | `leak:gst_device_monitor_new` + 3 GStreamer entries | Qt6 GStreamer multimedia plugin caches; upstream-Qt issue. Re-evaluate when CI bumps Qt to >= 6.10 | Kartend-l52j |
@@ -229,6 +230,27 @@ clusters, each tracked by a closed-as-suppressed bd:
   first-read, and the pool-thread move of the two by-value captures),
   enumerated in the kartend-ci container with `halt_on_error=0` — 21
   reports, one site. Re-evaluate with Groups A/B on a Qt bump.
+
+- **Kartend-6mygy (2026-12-28)** — seven entries for four shapes that are
+  new in Qt 6.8, each checked against the sources of Qt 6.8.3, PulseAudio
+  16.1 and TSan 18:
+  - `race:std::condition_variable::wait` and `race:libQt6Test.so`: QtTest's
+    watchdog moved from the heap to the main thread's stack. It waits through
+    libstdc++ without a time limit, and through an inlined `wait_for` with
+    one.
+  - `called_from_lib:libpulse.so.0`: the second half of PulseAudio's lock and
+    wait.
+  - `race:QRunnable::create`: `QThreadPool::start(lambda)` became a header
+    template.
+  - `race:libffmpegmediaplugin.so`, `race:libavformat.so` and
+    `race:libavutil.so`: the FFmpeg backend opens a clip on a pool thread and
+    frees it on the main thread. Each of the three is the only match for some
+    reports; every report that names libavcodec names libavutil as well.
+
+  390 of 393 tests passed on Qt 6.8 without any new entry. A test under
+  `halt_on_error=1` ends at its first report, so each run of the job showed
+  one shape more; the FFmpeg entries come from a list of every report with
+  `halt_on_error=0`, as the methodology notes above advise.
 
 Same code-review-only methodology as the LSan audit applied — the
 `--sanitize --tests` build needs Kartend-hx6l fixed before LSan/TSan

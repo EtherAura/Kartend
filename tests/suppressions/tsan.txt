@@ -79,6 +79,26 @@ race:_Sp_counted_base
 # delete in the qRun teardown. Surfaces under CPU contention only.
 race:QTest::qRun
 
+# The same watchdog in Qt 6.8 (Kartend-6mygy). There it is no longer on the
+# heap: TestMethods::invokeTests keeps it as a local std::optional<WatchDog>,
+# so its std::mutex and std::condition_variable sit on the main thread's
+# stack. ~WatchDog() joins the thread with QThread::wait(), an edge TSan
+# cannot see, and once qExec has returned any later intercepted write to that
+# stack memory (sqlite's stat() buffer under ~DatabaseManager in
+# test_virtualscrollengine, nightly-tsan run 52327860259) looks like a race
+# with the watchdog's last wait. WatchDog::waitFor waits in two ways, so this
+# takes two entries. Without a time limit, between test functions, it calls
+# wait(), an exported symbol of libstdc++: only the condition variable and its
+# mutex are touched inside it, and nothing in Kartend uses
+# std::condition_variable. With one, while a test function runs, it calls
+# wait_for(), which is inlined, so the pthread call comes from QtTest itself
+# (run 52345625018). A frame of QtTest shows only for calls that QtTest makes
+# itself: uninstrumented callers are not in TSan's stacks, so the second entry
+# does not cover what a test function does. The entry above stays for
+# Qt 6.4.2, which the local container has.
+race:std::condition_variable::wait
+race:libQt6Test.so
+
 # CacheManager::initialize() runs on a QtConcurrent::run worker thread.
 # ApplicationManager::~ApplicationManager() calls m_cacheInitFuture
 # .waitForFinished() before tearing the CacheManager down. TSan still
@@ -248,6 +268,15 @@ called_from_lib:libglib-2.0.so
 # (pa_mutex_lock vs pa_xmalloc on the threaded-ml thread); pulseaudio
 # uses its own sync primitives that TSan can't observe.
 called_from_lib:libpulsecommon
+# Its client library as well, since Qt 6.8 (Kartend-6mygy):
+# QPlatformMediaIntegration::audioDevices() waits for the server through
+# pa_threaded_mainloop_wait. The lock is taken in libpulsecommon
+# (pa_mutex_lock), which the entry above hides, while pa_cond_wait is a tail
+# call there, so pthread_cond_wait seems to come from libpulse.so.0: TSan saw
+# no lock and reports "unlock of an unlocked mutex" (test_previewplayback,
+# nightly-tsan run 52327860259). Both libraries hidden, or neither. The name
+# is spelled out because an entry may match one library only.
+called_from_lib:libpulse.so.0
 
 # QtMultimedia / GStreamer backend: VideoThumbnailExtractor and other
 # media widgets fall through to the gstreamer backend on Linux when
@@ -255,6 +284,21 @@ called_from_lib:libpulsecommon
 # and frees on pipeline tear-down from a worker thread that TSan can't
 # reason about.
 called_from_lib:libgstreamer-1.0.so
+
+# QtMultimedia / FFmpeg backend, the default since Qt 6.5 (Kartend-6mygy).
+# QFFmpegMediaPlayer::setMedia opens the clip on a pool thread
+# (QtConcurrent::run) and hands what it opened, a MediaDataHolder that owns
+# the AVFormatContext, to the main thread with a queued
+# QMetaObject::invokeMethod. That is Group A's edge, a lock TSan cannot see,
+# so everything FFmpeg allocated or opened on the pool thread seems to race
+# the free or close on the main thread when the player drops the clip. With
+# halt_on_error=0, 84 starts of test_previewplayback gave 5,677 reports, all
+# of this shape and all with a frame of one of these three (nightly-tsan run
+# 52345625018). Kartend calls none of them itself. race: and not
+# called_from_lib:, which would hide the locks they take as well.
+race:libffmpegmediaplugin.so
+race:libavformat.so
+race:libavutil.so
 
 # ─── Group D: Qt shared libraries, module-scoped (Kartend-t9u0o) ────────
 # CI's Qt (Ubuntu qt6-base, stripped, NOT TSan-instrumented) can only ever
@@ -327,6 +371,15 @@ called_from_lib:libQt6Network.so.6
 # CREATION-side resolver frame (qtconcurrentstoredfunctioncall.h), which has
 # returned before the functor ever runs.
 race:NonPromiseTaskResolver
+# The same for QThreadPool::start(lambda) (Kartend-6mygy). Since Qt 6.6 that
+# is a header template: QRunnable::create() news a QGenericRunnable in our
+# binary, and the pool thread's first read of it, in Helper<F>::impl() or the
+# lambda itself, seems to race that allocation (test_artworkpathcatalog,
+# nightly-tsan run 52327860259). In Qt 6.4 the runnable was made inside
+# libQt6Core, out of TSan's sight. Anchored on the creation, which has
+# returned before the pool gets the runnable: a real race in the lambda's body
+# never has this frame on either side.
+race:QRunnable::create
 # Extraction-worker task hand-off (Kartend-dhhh6): the SAME ctor-write vs
 # first-vptr-read pattern as NonPromiseTaskResolver, but on the plain
 # QtConcurrent::run<Result<QString>> StoredFunctionCall path (no QFuture
