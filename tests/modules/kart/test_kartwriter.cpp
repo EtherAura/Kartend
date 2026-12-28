@@ -2,6 +2,7 @@
 #include <QDataStream>
 #include <QDir>
 #include <QFile>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QSqlDatabase>
 #include <QSqlQuery>
@@ -71,6 +72,8 @@ private slots:
   void testWriterCancelMidStreamLeavesNoOutput();
   void testWriterFailureKeepsExistingOutput();
   void testPrepareFromCollectionScansDirs();
+  void testPrepareAssetRootsRoundTrip_data();
+  void testPrepareAssetRootsRoundTrip();
   void testPrepareSiblingFilesRoundTrip_data();
   void testPrepareSiblingFilesRoundTrip();
   void testExtractedPayloadIsNeverExecutable();
@@ -544,6 +547,149 @@ void TestKartWriter::testPrepareFromCollectionScansDirs() {
   QCOMPARE(it.manifestItem.artworkPath, QString("artwork/Sonic.png"));
   QCOMPARE(it.manifestItem.videoPath, QString("video/Sonic.mp4"));
   QCOMPARE(it.manifestItem.manualPath, QString("manual/Sonic.pdf"));
+}
+
+void TestKartWriter::testPrepareAssetRootsRoundTrip_data() {
+  QTest::addColumn<QString>("artworkDir");
+  QTest::addColumn<QString>("videoDir");
+  QTest::addColumn<QString>("manualDir");
+  QTest::addColumn<QStringList>("expectedVideos");
+  QTest::addColumn<QStringList>("expectedManuals");
+
+  const QString none, assets("assets"), clips("clips"), guides("guides"), blank(" \t\n ");
+  // Sources in media order. Only the second item has explicit matches.
+  const QStringList noMatches{none, none};
+  const QStringList videos{"assets/video/Game.mp4", "assets/video/GamePlus.mp4"};
+  const QStringList manuals{"assets/manual/Game.pdf", "assets/manual/GamePlus.pdf"};
+  const QStringList withClips{videos.first(), "clips/GamePlus.mp4"};
+  const QStringList withGuides{manuals.first(), "guides/GamePlus.pdf"};
+  QTest::newRow("asset-root") << assets << none << none << videos << manuals;
+  QTest::newRow("no-root-match") << QString("other") << none << none << noMatches << noMatches;
+  QTest::newRow("empty") << none << none << none << noMatches << noMatches;
+  QTest::newRow("whitespace") << blank << blank << blank << noMatches << noMatches;
+  QTest::newRow("blank-explicit") << assets << blank << blank << videos << manuals;
+  QTest::newRow("explicit-and-fallback") << assets << clips << guides << withClips << withGuides;
+  QTest::newRow("only-explicit-video") << assets << clips << none << withClips << manuals;
+  QTest::newRow("only-explicit-manual") << assets << none << guides << videos << withGuides;
+  QTest::newRow("explicit-without-root")
+      << none << clips << guides << QStringList{none, withClips.last()}
+      << QStringList{none, withGuides.last()};
+  const QString missing("missing");
+  QTest::newRow("missing-explicit") << assets << missing << missing << videos << manuals;
+  const QString file("Game.png");
+  QTest::newRow("file-as-root") << file << none << none << noMatches << noMatches;
+  QTest::newRow("file-as-explicit") << assets << file << file << videos << manuals;
+  QTest::newRow("directories-as-assets")
+      << QString("folders") << none << none << noMatches << noMatches;
+  QTest::newRow("directories-as-explicit-assets")
+      << assets << QString("folders/video") << QString("folders/manual") << videos << manuals;
+#ifdef Q_OS_UNIX
+  QTest::newRow("linked-root") << QString("linked") << none << none << videos << manuals;
+  const QString linkedFile("linked-file");
+  QTest::newRow("link-to-file") << assets << linkedFile << linkedFile << videos << manuals;
+#endif
+}
+
+void TestKartWriter::testPrepareAssetRootsRoundTrip() {
+  QFETCH(QString, artworkDir);
+  QFETCH(QString, videoDir);
+  QFETCH(QString, manualDir);
+  QFETCH(QStringList, expectedVideos);
+  QFETCH(QStringList, expectedManuals);
+
+  QTemporaryDir root;
+  QVERIFY(root.isValid());
+  const QDir dir(root.path());
+  const auto restoreCwd =
+      qScopeGuard([previous = QDir::currentPath()] { QVERIFY(QDir::setCurrent(previous)); });
+  QVERIFY(QDir::setCurrent(root.path()));
+
+  // Each file contains its own relative path, so same-named decoys have distinct bytes.
+  QStringList files{"media/Game.bin",
+                    "media/GamePlus.bin",
+                    "Game.png",
+                    "Game.mp4",
+                    "Game.pdf",
+                    "video/Game.mp4",
+                    "manual/Game.pdf",
+                    "other/video/Game 3.mp4",
+                    "other/manual/Game 3.pdf",
+                    "assets/video/Game.mp4",
+                    "assets/manual/Game.pdf",
+                    "assets/video/GamePlus.mp4",
+                    "assets/manual/GamePlus.pdf",
+                    "clips/GamePlus.mp4",
+                    "guides/GamePlus.pdf"};
+#ifdef Q_OS_UNIX
+  // A whitespace-only directory can really exist on Unix.
+  files << " \t\n /Game.png" << " \t\n /Game.mp4" << " \t\n /Game.pdf"
+        << " \t\n /video/Game.mp4" << " \t\n /manual/Game.pdf";
+#endif
+  for (const QString &path : std::as_const(files)) {
+    QVERIFY(dir.mkpath(QFileInfo(path).path()));
+    writeFile(dir, path, path.toUtf8());
+  }
+  QVERIFY(dir.mkpath("folders/video/Game.mp4"));
+  QVERIFY(dir.mkpath("folders/manual/Game.pdf"));
+#ifdef Q_OS_UNIX
+  if (artworkDir == "linked") {
+    QVERIFY(QFile::link(dir.filePath("assets"), dir.filePath("linked")));
+  }
+  if (videoDir == "linked-file") {
+    QVERIFY(QFile::link(dir.filePath("Game.png"), dir.filePath("linked-file")));
+  }
+#endif
+  const auto configuredPath = [&dir](const QString &path) {
+    return path.trimmed().isEmpty() ? path : dir.filePath(path);
+  };
+  CollectionConfig cfg;
+  cfg.name = "Test";
+  cfg.extensions = {"bin"};
+  cfg.mediaDirectory = dir.filePath("media");
+  cfg.artworkDirectory = configuredPath(artworkDir);
+  cfg.videoDirectory = configuredPath(videoDir);
+  cfg.manualDirectory = configuredPath(manualDir);
+
+  auto prepared = KartWriter::prepareFromCollection(cfg, "asset-roots", {});
+  QVERIFY2(prepared.isOk(), qPrintable(prepared.error().message));
+  QCOMPARE(prepared.value().items.size(), 2);
+  const QString kartPath = dir.filePath("assets.kart");
+  KartWriter::Writer writer;
+  auto written = writer.writeKart(kartPath, prepared.value());
+  QVERIFY2(written.isOk(), qPrintable(written.error().message));
+  QTemporaryDir output;
+  QVERIFY(output.isValid());
+  KartReader::Extractor extractor;
+  auto extracted = extractor.extractTo(kartPath, output.path());
+  QVERIFY2(extracted.isOk(), qPrintable(extracted.error().message));
+  const auto &items = extracted.value().manifest.items;
+  QCOMPARE(items.size(), 2);
+  int expectedCount = 2; // media
+  for (int i = 0; i < items.size(); ++i) {
+    const auto &item = items.at(i);
+    const auto &source = prepared.value().items.at(i);
+    QVERIFY(source.artworkAbs.isEmpty());
+    QVERIFY(item.artworkPath.isEmpty());
+    QCOMPARE(source.videoAbs.isEmpty(), expectedVideos.at(i).isEmpty());
+    QCOMPARE(source.manualAbs.isEmpty(), expectedManuals.at(i).isEmpty());
+    QCOMPARE(item.videoPath, source.manifestItem.videoPath);
+    QCOMPARE(item.manualPath, source.manifestItem.manualPath);
+    const auto checkAsset = [&](const QString &reference, const QString &prefix,
+                                const QString &expected) {
+      if (expected.isEmpty()) {
+        QVERIFY(reference.isEmpty());
+        return;
+      }
+      ++expectedCount;
+      QCOMPARE(reference, prefix + QFileInfo(expected).fileName());
+      QFile file(output.filePath(reference));
+      QVERIFY2(file.open(QIODevice::ReadOnly), qPrintable(file.errorString()));
+      QCOMPARE(file.readAll(), expected.toUtf8());
+    };
+    checkAsset(item.videoPath, "video/", expectedVideos.at(i));
+    checkAsset(item.manualPath, "manual/", expectedManuals.at(i));
+  }
+  QCOMPARE(extracted.value().files.size(), expectedCount);
 }
 
 void TestKartWriter::testPrepareSiblingFilesRoundTrip_data() {
