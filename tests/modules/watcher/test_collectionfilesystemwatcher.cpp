@@ -1,4 +1,5 @@
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFutureWatcher>
 #include <QRegularExpression>
@@ -43,6 +44,8 @@ private slots:
   void nestedRoots_failedRegistrationIsRetried();
   void directoryChanged_burstCoalescesIntoSingleRescan();
   void directoryChanged_newNestedSubdirsBecomeWatched();
+  void replacedSubfolder();
+  void sharedSubfolderReplacement();
 };
 
 void TestCollectionFilesystemWatcher::enumerate_emptyInput_returnsEmpty() {
@@ -397,6 +400,92 @@ void TestCollectionFilesystemWatcher::directoryChanged_newNestedSubdirsBecomeWat
   makeDir(td.path(), "a/b/c");
   QTRY_VERIFY_WITH_TIMEOUT(rescans > rescansBefore, 15000);
   QTRY_COMPARE_WITH_TIMEOUT(w.watchedPaths().size(), 4, 15000);
+}
+
+void TestCollectionFilesystemWatcher::replacedSubfolder() {
+  QTemporaryDir td;
+  QVERIFY(td.isValid());
+  const QString child = td.filePath("child");
+  QVERIFY(QDir().mkdir(child));
+
+  CollectionConfig cfg;
+  cfg.name = "C";
+  cfg.mediaDirectory = td.path();
+  cfg.watchFilesystem = true;
+
+  constexpr int debounceMs = 500;
+  int rescans = 0;
+  QElapsedTimer quiet;
+  quiet.start();
+  CollectionFilesystemWatcher w;
+  w.setDebounceMs(debounceMs);
+  w.setRescanCallback([&](int) {
+    ++rescans;
+    quiet.restart();
+  });
+  w.configure({cfg});
+  QTRY_VERIFY_WITH_TIMEOUT(w.watchedPaths().contains(child), 15000);
+
+  // Replace the empty child before Qt can process the deletion.
+  QTRY_VERIFY_WITH_TIMEOUT(quiet.elapsed() >= 3 * debounceMs, 15000);
+  const int beforeReplacement = rescans;
+  QVERIFY(QDir().rmdir(child));
+  QVERIFY(QDir().mkdir(child));
+  QTRY_VERIFY_WITH_TIMEOUT(rescans > beforeReplacement && w.watchedPaths().contains(child), 15000);
+
+  // Let any trailing batch settle before testing each watch with a fresh event.
+  const QString grandchild = td.filePath("child/grandchild");
+  QTRY_VERIFY_WITH_TIMEOUT(quiet.elapsed() >= 3 * debounceMs, 15000);
+  const int beforeGrandchild = rescans;
+  QVERIFY(QDir().mkdir(grandchild));
+  QTRY_VERIFY_WITH_TIMEOUT(rescans > beforeGrandchild && w.watchedPaths().contains(grandchild),
+                           15000);
+
+  QTRY_VERIFY_WITH_TIMEOUT(quiet.elapsed() >= 3 * debounceMs, 15000);
+  const int beforeFile = rescans;
+  touch(grandchild + "/new.txt");
+  QTRY_VERIFY_WITH_TIMEOUT(rescans > beforeFile, 15000);
+}
+
+void TestCollectionFilesystemWatcher::sharedSubfolderReplacement() {
+  QTemporaryDir td;
+  QVERIFY(td.isValid());
+  const QString child = td.filePath("child");
+  QVERIFY(QDir().mkdir(child));
+
+  CollectionConfig first;
+  first.name = "Games";
+  first.mediaDirectory = td.path();
+  first.watchFilesystem = true;
+  CollectionConfig second = first;
+  second.name = "Games copy";
+
+  constexpr int debounceMs = 500;
+  const QSet<int> both{0, 1};
+  QSet<int> rescanned;
+  QElapsedTimer quiet;
+  quiet.start();
+  CollectionFilesystemWatcher w;
+  w.setDebounceMs(debounceMs);
+  w.setRescanCallback([&](int index) {
+    rescanned.insert(index);
+    quiet.restart();
+  });
+  w.configure({first, second});
+  // The first walk can install the watch before the second owner has joined.
+  QTRY_VERIFY_WITH_TIMEOUT(!w.findChild<QFutureWatcherBase *>() && w.watchedPaths().contains(child),
+                           15000);
+
+  QTRY_VERIFY_WITH_TIMEOUT(quiet.elapsed() >= 3 * debounceMs, 15000);
+  rescanned.clear();
+  QVERIFY(QDir().rmdir(child));
+  QVERIFY(QDir().mkdir(child));
+  QTRY_VERIFY_WITH_TIMEOUT(rescanned == both && w.watchedPaths().contains(child), 15000);
+
+  QTRY_VERIFY_WITH_TIMEOUT(quiet.elapsed() >= 3 * debounceMs, 15000);
+  rescanned.clear();
+  touch(child + "/new.txt");
+  QTRY_COMPARE_WITH_TIMEOUT(rescanned, both, 15000);
 }
 
 } // namespace

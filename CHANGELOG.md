@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Collection exports now include preview videos and manuals from the
   artwork folder's `video` and `manual` subfolders. Leaving a folder unset
   no longer adds unrelated files from the folder where you started Kartend.
+- Watched collections now pick up new files after a sync deletes and recreates a subfolder.
 - Closing Kartend while scrolling through a collection no longer risks a
   crash from a pending selection.
 - The details pane no longer plays an item's preview video, with sound, while
