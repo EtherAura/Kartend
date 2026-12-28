@@ -53,7 +53,8 @@ runs:
         before=$(avail_kb)
 
         # Approximate ubuntu-24.04 footprints as of 2026-07. No Kartend job
-        # touches any of these — we build C++/Qt from apt packages only.
+        # touches any of these — we build C++ with apt's tools, and Qt comes
+        # from apt or from install-qt-action.
         sudo rm -rf \
           /usr/local/lib/android \
           /usr/share/dotnet \
@@ -68,10 +69,9 @@ runs:
           || true
 
         # Tool cache: CodeQL alone is ~5 GB, and the Go/Node/Ruby/Java
-        # entries add several more. Python is deliberately kept — steps that
-        # run `python3` resolve /usr/bin/python3 today, but leaving the
-        # tool-cache interpreter in place costs ~1.5 GB and removes a whole
-        # class of "worked until someone added actions/setup-python" breakage.
+        # entries add several more. Python is deliberately kept: steps that
+        # run `python3` resolve /usr/bin/python3, but install-qt-action in the
+        # TSan jobs sets up the tool-cache interpreter (~1.5 GB).
         #
         # Do NOT use this action in codeql.yml: github/codeql-action wants the
         # preinstalled bundle here and re-downloads it when it is missing.

@@ -522,7 +522,8 @@ cmake ../.. -DCMAKE_BUILD_TYPE=Release -DKARTEND_BUILD_TESTS=ON -DKARTEND_MAINTE
 ```
 
 Reproduce a CI ThreadSanitizer failure locally (Debug only; cannot be
-combined with ASan/UBSan):
+combined with ASan/UBSan; CI's ThreadSanitizer jobs use Qt 6.8, so build
+against that or a newer one):
 
 ```bash
 cmake ../.. -DCMAKE_BUILD_TYPE=Debug -DKARTEND_BUILD_TESTS=ON -DKARTEND_ENABLE_TSAN=ON

@@ -115,6 +115,11 @@ tracking issue on the 1st of Jan/Apr/Jul/Oct (Kartend-b7nf8). A Qt
 version bump or an Ubuntu LTS jump is also worth an extra pass, since
 both are likely to invalidate upstream-internal suppressions.
 
+CI's ThreadSanitizer jobs moved from Qt 6.4.2 to Qt 6.8 on 2026-12-28
+(Kartend-6mygy). The entries in `tsan.txt` were written for Qt 6.4.2, and
+none was removed with the move. The next review checks which ones Qt 6.8
+still needs.
+
 ### libtsan fork CHECK `QSKIP`s — quarterly re-check (Kartend-dhhh6)
 
 A class of launch/DAT tests fork a child process (`QProcess` launcher,
