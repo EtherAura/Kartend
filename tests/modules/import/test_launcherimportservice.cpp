@@ -1957,6 +1957,14 @@ void TestLauncherImportService::coverHostAllowlistAdmitsTheLaunchersOwnArtHosts(
            "Heroic art_cover for a GOG entry");
   QVERIFY2(hostIsAdmitted(QStringLiteral("images-4.gog-statics.com"), heroic),
            "GOG's sharded static hosts must not fall outside the pin");
+  // Kartend-vqltk: the one host Heroic's SteamGridDB picker hands out, for
+  // Heroic only, and not the rest of that site.
+  QVERIFY2(hostIsAdmitted(QStringLiteral("cdn2.steamgriddb.com"), heroic),
+           "a cover picked with Heroic's SteamGridDB picker");
+  QVERIFY(!hostIsAdmitted(QStringLiteral("steamgriddb.com"), heroic));
+  QVERIFY(!hostIsAdmitted(QStringLiteral("www.steamgriddb.com"), heroic));
+  QVERIFY(!hostIsAdmitted(QStringLiteral("cdn.steamgriddb.com"), heroic));
+  QVERIFY(!hostIsAdmitted(QStringLiteral("cdn2.steamgriddb.com"), itch));
 
   // The boundary the pin exists to hold: a look-alike registered by someone
   // else, and a redirect target that merely ends with the trusted name.

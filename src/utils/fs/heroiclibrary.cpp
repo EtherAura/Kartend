@@ -79,8 +79,10 @@ QJsonObject readOverrides(const QString &configDir) {
 
 /// Whether the cover fetch would actually accept @p url. A user-edited art
 /// field can point anywhere, and the importer only fetches HTTPS from the
-/// stores' own art hosts, so an override outside that is unusable and must
-/// not displace store art that would have downloaded.
+/// stores' own art hosts and from the one host Heroic's SteamGridDB picker
+/// uses (cdn2.steamgriddb.com, not the whole domain — Kartend-vqltk), so an
+/// override outside that is unusable and must not displace store art that
+/// would have downloaded.
 ///
 /// MIRRORS LauncherImportService::coverHostAllowlist("heroic") and
 /// HttpClient's https-only, dot-boundary host match — utils/ cannot include
@@ -92,8 +94,8 @@ bool isSupportedCoverUrl(const QString &url) {
     return false;
   }
   const QString host = parsed.host();
-  for (const char *suffix :
-       {"epicgames.com", "unrealengine.com", "gog.com", "gog-statics.com", "media-amazon.com"}) {
+  for (const char *suffix : {"epicgames.com", "unrealengine.com", "gog.com", "gog-statics.com",
+                             "media-amazon.com", "cdn2.steamgriddb.com"}) {
     const QString allowed = QLatin1String(suffix);
     if (host.compare(allowed, Qt::CaseInsensitive) == 0) {
       return true;

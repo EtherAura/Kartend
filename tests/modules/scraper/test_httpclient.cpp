@@ -25,6 +25,7 @@
 #include <QHostAddress>
 #include <QList>
 #include <QLoggingCategory>
+#include <QNetworkProxy>
 #include <QObject>
 #include <QSslCertificate>
 #include <QSslConfiguration>
@@ -33,6 +34,7 @@
 #include <QSslSocket>
 #include <QString>
 #include <QStringList>
+#include <QTcpServer>
 #include <QTcpSocket>
 #include <QTest>
 #include <QTimer>
@@ -40,6 +42,7 @@
 
 #include "errorutils.h"
 #include "httpclient.h"
+#include "launcherimportservice.h"
 
 using ErrorUtils::ErrorCode;
 
@@ -380,6 +383,78 @@ private:
   QByteArray m_response;
 };
 
+// Records which outside hosts the client tries to reach, and keeps the test
+// off the real network (Kartend-vqltk). While it lives it is the application
+// proxy: Qt connects to loopback servers directly and asks this local proxy
+// for every other host ("CONNECT host:443 HTTP/1.1"), which refuses.
+class OutsideHostRecorder : public QObject {
+  Q_OBJECT
+public:
+  explicit OutsideHostRecorder(QObject *parent = nullptr)
+      : QObject(parent), m_previousProxy(QNetworkProxy::applicationProxy()) {
+    connect(&m_server, &QTcpServer::newConnection, this, &OutsideHostRecorder::handleConnection);
+  }
+  ~OutsideHostRecorder() override { QNetworkProxy::setApplicationProxy(m_previousProxy); }
+
+  bool start() {
+    if (!m_server.listen(QHostAddress::LocalHost, 0)) return false;
+    QNetworkProxy::setApplicationProxy(QNetworkProxy(
+        QNetworkProxy::HttpProxy, QStringLiteral("127.0.0.1"), m_server.serverPort()));
+    return true;
+  }
+  // First line of every request that was meant for an outside host.
+  QList<QByteArray> requestLines() const { return m_requestLines; }
+
+private slots:
+  void handleConnection() {
+    QTcpSocket *sock = m_server.nextPendingConnection();
+    if (!sock) return;
+    auto buffer = std::make_shared<QByteArray>();
+    connect(sock, &QTcpSocket::readyRead, this, [this, sock, buffer]() {
+      *buffer += sock->readAll();
+      if (!buffer->contains("\r\n\r\n")) return;
+      m_requestLines.append(buffer->left(buffer->indexOf("\r\n")));
+      sock->write("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+      sock->flush();
+      sock->disconnectFromHost();
+    });
+    connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+  }
+
+private:
+  QTcpServer m_server;
+  QNetworkProxy m_previousProxy;
+  QList<QByteArray> m_requestLines;
+};
+
+// Fetches from the local test server on @p port the way the launcher import
+// fetches a Heroic cover: Heroic's own host allowlist (plus the test server's
+// address, so that it can be reached) and the image/ content type. Empty when
+// the callback never fired.
+std::optional<ErrorUtils::Result<QByteArray>> fetchAsHeroicCover(quint16 port) {
+  QUrl url;
+  url.setScheme("https");
+  url.setHost("127.0.0.1");
+  url.setPort(port);
+  url.setPath("/cover");
+  const QStringList allow =
+      LauncherImportService::coverHostAllowlist(QLatin1String(LauncherImportService::kSourceHeroic))
+      << QStringLiteral("127.0.0.1");
+
+  std::optional<ErrorUtils::Result<QByteArray>> received;
+  QEventLoop loop;
+  Scraper::HttpClient::instance()->get(
+      url, {},
+      [&](ErrorUtils::Result<QByteArray> response) {
+        received = std::move(response);
+        loop.quit();
+      },
+      Scraper::HttpClient::kDefaultMaxResponseBytes, QStringLiteral("image/"), allow);
+  QTimer::singleShot(15000, &loop, &QEventLoop::quit);
+  loop.exec();
+  return received;
+}
+
 } // namespace
 
 class TestHttpClient : public QObject {
@@ -391,6 +466,11 @@ private slots:
   void allowlistedHost_servesBodyWithoutRedirect();
   void redirectOutsideAllowlist_isRefused();
   void redirectToAllowlistedHost_isFollowed();
+  void heroicCoverRedirectOffSteamGridDbHost_isRefused_data();
+  void heroicCoverRedirectOffSteamGridDbHost_isRefused();
+  void heroicCoverRedirectToSteamGridDbHost_isFollowed();
+  void heroicCoverResponse_mustBeAnImage_data();
+  void heroicCoverResponse_mustBeAnImage();
   void responseExceedingCap_returnsResponseTooLargeError();
   void responseUnderCap_returnsBodySuccessfully();
   void requestHeaders_rideInHeaderBlockNotUrl();
@@ -590,6 +670,95 @@ void TestHttpClient::redirectToAllowlistedHost_isFollowed() {
   QVERIFY2(received.has_value(), "HttpClient callback never fired");
   QVERIFY2(!received->isError(), "Expected the same-host redirect to be followed");
   QCOMPARE(received->value(), QByteArray(RedirectingServer::kRedirectBody));
+}
+
+// Kartend-vqltk: the Heroic list admits one SteamGridDB host. A redirect to any
+// other host of that site, or to a look-alike, is refused before that host is
+// contacted.
+void TestHttpClient::heroicCoverRedirectOffSteamGridDbHost_isRefused_data() {
+  QTest::addColumn<QByteArray>("location");
+  QTest::newRow("www") << QByteArray("https://www.steamgriddb.com/grid/a.png");
+  QTest::newRow("apex") << QByteArray("https://steamgriddb.com/grid/a.png");
+  QTest::newRow("other-cdn") << QByteArray("https://cdn.steamgriddb.com/grid/a.png");
+  QTest::newRow("lookalike-prefix") << QByteArray("https://evilcdn2.steamgriddb.com/grid/a.png");
+  QTest::newRow("as-subdomain") << QByteArray(
+      "https://cdn2.steamgriddb.com.attacker.invalid/grid/a.png");
+}
+
+void TestHttpClient::heroicCoverRedirectOffSteamGridDbHost_isRefused() {
+  SKIP_LOCAL_TLS_SERVER_ON_MACOS();
+  QFETCH(QByteArray, location);
+  RedirectingServer server;
+  QVERIFY(server.start());
+  server.setLocation(location);
+  OutsideHostRecorder outside;
+  QVERIFY(outside.start());
+
+  const auto received = fetchAsHeroicCover(server.port());
+  QVERIFY2(received.has_value(), "HttpClient callback never fired");
+  QVERIFY2(received->isError(), "Expected the redirect to be refused");
+  QCOMPARE(received->error().code, ErrorCode::InvalidArgument);
+  QCOMPARE(received->error().message, QStringLiteral("Refused redirect to host outside allowlist"));
+  QTest::qWait(100); // a connection already on its way would show up by now
+  QCOMPARE(outside.requestLines(), QList<QByteArray>());
+}
+
+// The other side of the case above: a redirect to the admitted host goes out,
+// which also shows that the recorder sees a host the client does contact.
+void TestHttpClient::heroicCoverRedirectToSteamGridDbHost_isFollowed() {
+  SKIP_LOCAL_TLS_SERVER_ON_MACOS();
+  RedirectingServer server;
+  QVERIFY(server.start());
+  server.setLocation("https://cdn2.steamgriddb.com/grid/a.png");
+  OutsideHostRecorder outside;
+  QVERIFY(outside.start());
+
+  const auto received = fetchAsHeroicCover(server.port());
+  QVERIFY2(received.has_value(), "HttpClient callback never fired");
+  // The recorder refuses the connection, so the fetch itself still fails, but
+  // as a network error and not as a refused redirect.
+  QVERIFY(received->isError());
+  QCOMPARE(received->error().code, ErrorCode::NetworkRequestFailed);
+  QVERIFY(!outside.requestLines().isEmpty());
+  QVERIFY2(outside.requestLines().constFirst().startsWith("CONNECT cdn2.steamgriddb.com:443 "),
+           outside.requestLines().constFirst().constData());
+}
+
+// Kartend-vqltk: a cover fetch expects image/. Anything else, or no type at
+// all, is refused even though the host is approved and the status is 200.
+void TestHttpClient::heroicCoverResponse_mustBeAnImage_data() {
+  QTest::addColumn<QByteArray>("contentTypeHeader");
+  QTest::addColumn<bool>("accepted");
+  QTest::newRow("png") << QByteArray("Content-Type: image/png\r\n") << true;
+  QTest::newRow("html") << QByteArray("Content-Type: text/html; charset=utf-8\r\n") << false;
+  QTest::newRow("json") << QByteArray("Content-Type: application/json\r\n") << false;
+  QTest::newRow("image-only-in-parameter")
+      << QByteArray("Content-Type: text/plain; name=image/png\r\n") << false;
+  QTest::newRow("empty") << QByteArray("Content-Type: \r\n") << false;
+  QTest::newRow("missing") << QByteArray() << false;
+}
+
+void TestHttpClient::heroicCoverResponse_mustBeAnImage() {
+  SKIP_LOCAL_TLS_SERVER_ON_MACOS();
+  QFETCH(QByteArray, contentTypeHeader);
+  QFETCH(bool, accepted);
+  const QByteArray body = "cover-bytes";
+  StaticResponseServer server("HTTP/1.1 200 OK\r\n" + contentTypeHeader +
+                              "Content-Length: " + QByteArray::number(body.size()) +
+                              "\r\n"
+                              "Connection: close\r\n\r\n" +
+                              body);
+  QVERIFY(server.start());
+
+  const auto received = fetchAsHeroicCover(server.port());
+  QVERIFY2(received.has_value(), "HttpClient callback never fired");
+  QCOMPARE(received->isError(), !accepted);
+  if (accepted) {
+    QCOMPARE(received->value(), body);
+  } else {
+    QCOMPARE(received->error().code, ErrorCode::InvalidArgument);
+    QCOMPARE(received->error().message, QStringLiteral("Unexpected response Content-Type"));
+  }
 }
 
 void TestHttpClient::responseExceedingCap_returnsResponseTooLargeError() {

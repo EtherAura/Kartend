@@ -20,9 +20,10 @@
 /// art a user edited in store/game-overrides.json, keyed by appName. A
 /// nonblank edited title replaces the cache title. Edited art replaces the
 /// store art only when the cover fetch can use it (HTTPS on one of the
-/// stores' art hosts — see LauncherImportService::coverHostAllowlist):
-/// custom portrait, then custom wide, else the store art as before. Local
-/// paths and file URLs are not supported and leave the store art in place.
+/// stores' art hosts or on the host of Heroic's SteamGridDB picker — see
+/// LauncherImportService::coverHostAllowlist): custom portrait, then custom
+/// wide, else the store art as before. Local paths and file URLs are not
+/// supported and leave the store art in place.
 ///
 /// Functions take an explicit config dir so tests can stage a fixture tree;
 /// production callers use defaultConfigDir().

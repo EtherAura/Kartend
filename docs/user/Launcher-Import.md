@@ -53,8 +53,9 @@ shortcuts. Older libraries without IDs still launch by slug.
 **Heroic and itch.io covers are fetched in the background.** Neither keeps
 its covers as files on disk — they are remote URLs their clients fetch on
 demand — so Kartend downloads them for you just after the import, straight
-from the launcher's own artwork, and the grid fills in as they arrive. The
-status bar reports progress. Because every cover comes from the id the
+from the launcher's own artwork (including covers you picked from SteamGridDB
+in Heroic), and the grid fills in as they arrive. The status bar reports
+progress. Because every cover comes from the id the
 launcher itself recorded, this never guesses by name the way scraping can.
 It is fill-missing like everything else here: art you scraped or placed by
 hand is never downloaded over, and a re-sync only fetches what is still
