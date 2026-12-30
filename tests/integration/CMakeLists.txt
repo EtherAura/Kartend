@@ -102,6 +102,13 @@ add_executable(test_integration
   ${INTEGRATION_TEST_HEADERS}
 )
 
+# TestKartManager also exercises the real --export-kart entry point.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_dependencies(test_integration kartend)
+  set_property(SOURCE test_kartmanager.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    KARTEND_EXECUTABLE="$<TARGET_FILE:kartend>")
+endif()
+
 # Each per-area OBJECT lib publishes its own PUBLIC include directories,
 # compile definitions, and Qt link dependencies through the inter-area DAG
 # declared in src/CMakeLists.txt, so listing every area pulls in the full

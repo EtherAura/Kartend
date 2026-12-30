@@ -465,8 +465,7 @@ extern "C" auto main(int argc, char *argv[]) -> int {
         return 2;
       }
       const CollectionConfig &cfg = collections.at(idx);
-      const QString collectionUuid =
-          CollectionUtils::computeCollectionUuid(cfg.name, cfg.mediaDirectory);
+      const QString collectionUuid = CollectionUtils::computeCollectionUuid(cfg);
       auto dbRes = kart::openMediaDbConnection(QStringLiteral("kart-cli-export"));
       QSqlDatabase *dbPtr = nullptr;
       QSqlDatabase db;

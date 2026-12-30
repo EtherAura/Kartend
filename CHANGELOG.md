@@ -28,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Exporting a collection to a `.kart` file now works when the media folder
+  uses `~` or `%collection%`. A trailing slash no longer leaves out metadata,
+  linked artwork or playlists.
 - Collection exports now include preview videos and manuals from the
   artwork folder's `video` and `manual` subfolders. Leaving a folder unset
   no longer adds unrelated files from the folder where you started Kartend.

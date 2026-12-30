@@ -23,6 +23,8 @@ private slots:
   // .kart with KartReader to confirm the manifest carries the
   // collection name + media item the caller asked for.
   void testExportProducesReadableBundle();
+  void testExportMediaDirectory_data();
+  void testExportMediaDirectory();
   // testFullRoundtripExportThenImport: build a real on-disk collection,
   // export it through KartManager::exportCollection, then re-import the
   // resulting .kart into a fresh destination via importKartHeadless.
