@@ -5,6 +5,7 @@ name: Nightly TSan
 # manifest under sustained or cold-cache timing — the per-PR run uses cached
 # ccache state and runs the same tests, so a race triggered only by a fresh
 # environment (or by tests interacting across many runs) may slip past it.
+# Both use Qt 6.8 since Kartend-6mygy; build.yml's thread-sanitizer job says why.
 #
 # A failure here opens a GitHub Issue tagged `tsan-nightly` so it stays
 # visible even when nobody is watching the Actions tab. The issue carries an
@@ -56,7 +57,18 @@ jobs:
       - name: Install dependencies
         uses: ./.github/actions/install-deps
         with:
-          packages: clang cmake ninja-build lld ccache qt6-base-dev qt6-multimedia-dev qt6-tools-dev qt6-image-formats-plugins libqt6sql6-sqlite libzstd-dev libarchive-dev qtkeychain-qt6-dev pulseaudio
+          # No qt6-* packages, no QtKeychain: see thread-sanitizer in build.yml.
+          packages: clang cmake ninja-build lld ccache libzstd-dev libarchive-dev libgl1-mesa-dev libpulse-dev libxkbcommon-dev libxcb-cursor0 libxcb-xinerama0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 pulseaudio unzip p7zip-full
+
+      - name: Install Qt 6.8
+        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
+        with:
+          version: '6.8.*'
+          host: linux
+          target: desktop
+          arch: linux_gcc_64
+          modules: 'qtmultimedia qtimageformats'
+          cache: true
 
       - name: Start dummy pulseaudio
         uses: ./.github/actions/setup-pulseaudio
@@ -75,11 +87,12 @@ jobs:
           # (Kartend-pcc65). Do not chase the hit rate here without
           # reading that first.
           path: ~/.cache/ccache
-          key: ${{ runner.os }}-ccache-tsan-nightly-${{ hashFiles('CMakeLists.txt', '**/*.cmake') }}
+          # Only caches of this Qt version: see the ccache step of
+          # thread-sanitizer in build.yml.
+          key: ${{ runner.os }}-ccache-tsan-qt68-nightly-${{ hashFiles('CMakeLists.txt', '**/*.cmake') }}
           restore-keys: |
-            ${{ runner.os }}-ccache-tsan-nightly-
-            ${{ runner.os }}-ccache-tsan-
-            ${{ runner.os }}-ccache-
+            ${{ runner.os }}-ccache-tsan-qt68-nightly-
+            ${{ runner.os }}-ccache-tsan-qt68-
 
       - name: Configure ccache
         run: |

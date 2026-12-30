@@ -7,6 +7,11 @@ newer Qt; that newer Qt silently accepts Qt 6.5+ APIs the CI build
 then fails on. The same drift bites `clang-format` version, libc
 version, and the various sanitizer suppressions.
 
+The ThreadSanitizer jobs (`thread-sanitizer` and the nightly one) are
+different: they run on **Qt 6.8**, as `linux-qt-newer` does, because
+TSan reports races in Qt 6.4 that are not Kartend's and that Qt won't
+fix there anymore (Kartend-6mygy).
+
 The fix is to build inside a Docker image that mirrors the CI
 runner. The image, the wrapper script, and the local-CI conveniences
 all live under [.scripts/](../../.scripts/).
@@ -74,7 +79,7 @@ Three Docker-backed subcommands plus `docker:all`:
 |---------|--------------|-----------------|
 | `docker:tidy` | Runs `build.sh --maintenance --format-check`: python guardrails, enforcing clang-format, and the full advisory analysis trio (clang-tidy + IWYU + cppcheck) over `src/` — **without test TUs**. Same image/Qt/clang as CI's `maintenance-check`, but not an exact match: CI configures `--tests` and runs a diff-scoped (PR) or curated enforcing (push) clang-tidy pass instead of the full advisory trio | ~10 min |
 | `docker:build` | Release+clang build + `ctest` | ~12 min |
-| `docker:tsan` | Debug+TSan build + `ctest` under TSan | ~10 min |
+| `docker:tsan` | Debug+TSan build + `ctest` under TSan, on the image's Qt 6.4.2. CI's TSan jobs use Qt 6.8, so a report from here can be one that CI doesn't have, and the other way round. `ci-local.sh tsan` runs CI's own job, with its Qt | ~10 min |
 | `docker:all` | `docker:tidy` → `docker:build` → `docker:tsan` in sequence | ~30 min |
 
 Run them from the repo root:
@@ -168,10 +173,11 @@ run; copy-paste that.
 [tests/suppressions/tsan.txt](../../tests/suppressions/tsan.txt) and
 [tests/suppressions/lsan.txt](../../tests/suppressions/lsan.txt) carry workaround
 entries that only kick in for the CI configuration (specific Qt /
-Pulse stack versions). Local sanitizer runs on a newer Qt may not
+Pulse stack versions). Local sanitizer runs on another Qt may not
 need them, but **leave them in place** — they don't fire on clean
 code, and stripping entries that are "no longer needed locally"
-breaks CI on the still-affected Qt 6.4.
+breaks CI: LeakSanitizer runs on Qt 6.4.2 there, ThreadSanitizer on
+Qt 6.8.
 
 When adding a new suppression, see
 [sanitizer-suppressions.md](sanitizer-suppressions.md).

@@ -18,7 +18,7 @@ inputs:
   key-infix:
     description: >
       Middle portion of the cache key between "${runner.os}-" and the
-      config-files hash, e.g. "ccache-Release-gcc", "ccache-tsan",
+      config-files hash, e.g. "ccache-Release-gcc", "ccache-tsan-qt68",
       "macos15-ccache-Debug". Also the first (most specific) restore prefix.
     required: true
   cache-path:

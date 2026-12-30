@@ -4,10 +4,10 @@ name: Build and Test
 # the Qt 6.4.2 minimum-version floor). GitHub Actions does not support sharing
 # `runs-on:` across jobs without a reusable workflow or repo-level `vars`, so
 # the literal is repeated; when bumping, update all the Linux jobs together.
-# Kartend-elluw: coverage spans Qt 6.4.2 (apt) + Qt 6.8 (linux-qt-newer) on
-# Linux and Qt 6.12.1 on Windows (windows-build-test) and macOS
-# (macos-build-test) so a version- or platform-specific regression is caught
-# before release.
+# Kartend-elluw: coverage spans Qt 6.4.2 (apt) + Qt 6.8 (linux-qt-newer and
+# thread-sanitizer) on Linux and Qt 6.12.1 on Windows (windows-build-test) and
+# macOS (macos-build-test) so a version- or platform-specific regression is
+# caught before release.
 
 on:
   # paths-ignore (Kartend-q9gmq): a doc/markdown-only change can't affect the
@@ -564,6 +564,11 @@ jobs:
   # worker thread, ArtworkManager QtConcurrent batches, CacheManager I/O
   # thread pool). Uses Clang since its TSan is generally more reliable than
   # GCC's on Qt-heavy code.
+  #
+  # Kartend-6mygy: this job runs on Qt 6.8, like nightly-tsan.yml, not on
+  # Ubuntu's 6.4.2. Qt 6.4 gets no more fixes, and TSan reports races in it
+  # that are Qt's or FFmpeg's own (Kartend-4zb4i). The minimum version keeps
+  # its builds, its normal tests and the ASan/UBSan job above.
   thread-sanitizer:
     runs-on: ubuntu-24.04
     # TSan is slower and more variable than the plain build; ~15 min observed,
@@ -578,17 +583,34 @@ jobs:
       - uses: ./.github/actions/free-disk-space
 
       - name: Install dependencies
+        # No qt6-* packages, as in linux-qt-newer: they would collide with the
+        # Qt installed below. Ubuntu's QtKeychain is built on Qt 6.4 and would
+        # bring that in, so credentials use the build without it here. The
+        # tests never open a real keychain.
         uses: ./.github/actions/install-deps
         with:
-          packages: clang cmake ninja-build lld ccache qt6-base-dev qt6-multimedia-dev qt6-tools-dev qt6-image-formats-plugins libqt6sql6-sqlite libzstd-dev libarchive-dev qtkeychain-qt6-dev pulseaudio unzip p7zip-full
+          packages: clang cmake ninja-build lld ccache libzstd-dev libarchive-dev libgl1-mesa-dev libpulse-dev libxkbcommon-dev libxcb-cursor0 libxcb-xinerama0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 pulseaudio unzip p7zip-full
+
+      - name: Install Qt 6.8
+        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
+        with:
+          version: '6.8.*'
+          host: linux
+          target: desktop
+          arch: linux_gcc_64
+          modules: 'qtmultimedia qtimageformats'
+          cache: true
 
       - name: Start dummy pulseaudio
         uses: ./.github/actions/setup-pulseaudio
 
+      # A key of its own for this Qt, also as the last resort: an object built
+      # against another Qt is no hit, it only takes up room in the 2G cache.
       - name: Set up ccache
         uses: ./.github/actions/setup-ccache
         with:
-          key-infix: ccache-tsan
+          key-infix: ccache-tsan-qt68
+          fallback-infix: ccache-tsan-qt68
 
       # NOTE: deliberately no -DKARTEND_SLIM_DEBUG_INFO=ON here, unlike the
       # ASan job. -g1 breaks this job's suppressions — see the
@@ -1083,8 +1105,9 @@ jobs:
           if-no-files-found: error
 
   # Kartend-elluw: second Linux Qt version. The build / build-no-zstd /
-  # sanitizers / tsan jobs above all use Ubuntu 24.04's apt qt6-base-dev
-  # (Qt 6.4.2 — the project's minimum floor). This job pulls a newer Qt via
+  # sanitizers jobs above all use Ubuntu 24.04's apt qt6-base-dev
+  # (Qt 6.4.2 — the project's minimum floor). This job, like
+  # thread-sanitizer, pulls a newer Qt via
   # install-qt-action so a regression that only shows up on 6.4 *or* only on a
   # modern Qt is caught before release. Qt6Keychain and SDL2 are optional
   # (find_package(... QUIET) in CMakeLists), so the smoke build doesn't need
