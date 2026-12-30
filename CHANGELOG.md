@@ -47,6 +47,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it instead of resizing the sidebar, also after you hide the sidebar or move it
   to the other side while dragging its edge. Double-clicking the edge no longer
   opens the collection beside it.
+- The navigation sidebar no longer jumps back to its old width when a collection
+  finishes loading, or a scrape finishes, while you are dragging its edge. The
+  width you dragged to is now saved.
 - Newly imported launcher collections now pick up games you install without
   needing a restart or manual sync.
 - JSON playlists now import even when an item has no source collection.
@@ -101,6 +104,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The details pane's **Collection** tab now shows the collection's own images
   while a game is selected. Before, its gallery was empty or showed the game's
   artwork, and the game's cover or video could replace the large picture.
+- If you clear the selection or select a subcollection while an item's cover is
+  still loading, the cover no longer replaces the collection's artwork in the
+  details pane.
 - Saved DAT audit results no longer leave out missing ROMs when several games or
   DATs miss a ROM with the same file name. Before, the missing count was too low
   and a game with a missing ROM could be shown as Complete. Run the audit again
@@ -193,11 +199,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Saving a collection's settings no longer clears the **System** chosen for its sidebar
   icon when the selected icon set has no icon for that system. The system also stays
   chosen while you switch between icon sets.
+- Applying a collection's sidebar settings to other collections, or using
+  **Copy Settings From...**, no longer replaces a sidebar icon **System** you picked
+  yourself with the one that matches the collection's name. A system Kartend detected
+  itself is still corrected when a better match is found.
 - In **Settings → Sidebar**, a collection whose sidebar icon set is no longer available
   now shows **Automatic**. Before, it could show the icon set of the collection you had
   selected before it, and saving gave it that set.
 - If you close an item's detail page with the mouse while its details are still
   loading, the page now stays closed.
+- The detail page of an item without artwork no longer shows the cover of the item
+  whose page you opened just before.
 - A Bottles program whose name starts or ends with a space no longer makes Kartend
   update its shortcut and refresh the collection on every sync. Launcher imports
   also skip games that have nothing to launch instead of adding shortcuts that
@@ -206,6 +218,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from an archive or a multi-disc playlist with archived discs.
 - Smart playlists with a **By collection** rule keep showing their games
   after you rename the collection.
+- Renaming or moving a collection whose media path uses `~`, `%collection%` or a
+  trailing slash now keeps its play history, metadata, artwork links and playlist
+  entries, as long as its folder exists when you save the change.
 - If the Scraper updates a game while you have **Edit metadata** open for it, saving your
   changes no longer discards the title, description, genre and other details it found.
 - In the **Artwork links** window, a file you pick or type yourself no longer looks

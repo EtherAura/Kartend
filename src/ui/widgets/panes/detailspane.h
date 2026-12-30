@@ -507,12 +507,17 @@ private:
   /// viewed collection changes.
   QString m_collectionPreviewPath;
   /// Generation counter for async loadArtwork. Each loadArtwork call bumps
-  /// the counter and captures its value in the worker callback; if a newer
-  /// load has started — or the Collection tab was rendered, which bumps it
-  /// too — by the time the worker finishes, the stale result is
-  /// dropped instead of overwriting the currently-displayed pixmap. Without
-  /// this guard a rapid wheel/arrow burst could deliver an older selection's
-  /// image AFTER the new one (out-of-order completion via QThreadPool).
+  /// the counter, also one that finds nothing to look up, and captures its
+  /// value in the worker callback; if the counter has moved on by the time
+  /// the worker finishes, the stale result is dropped instead of overwriting
+  /// the currently-displayed pixmap. Without this guard a rapid wheel/arrow
+  /// burst could deliver an older selection's image AFTER the new one
+  /// (out-of-order completion via QThreadPool). Whatever else takes the
+  /// preview away from the image being loaded bumps it too:
+  /// applyTabVisibility() on the Collection tab, clearMetadata(), and the
+  /// summary setters when the no-item overview moves to another collection.
+  /// A refresh of the same collection must not, or it would drop an image
+  /// the user just picked (Kartend-kc9d3). GUI thread only.
   quint64 m_artworkLoadGen = 0;
   /// Generation counter for async updateFileInfo. Same pattern as
   /// m_artworkLoadGen — drops stale stat() results when a newer selection

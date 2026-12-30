@@ -19,7 +19,27 @@
 #include <QPixmap>
 #include <QScrollArea>
 
+namespace {
+
+// Everything else in a summary (counts, artwork, scraped fields) may change
+// when one and the same collection is sent again.
+bool isOtherCollection(const DetailsPane::CollectionSummary &a,
+                       const DetailsPane::CollectionSummary &b) {
+  return a.name != b.name || a.parentName != b.parentName;
+}
+
+} // namespace
+
 void DetailsPane::setCollectionSummary(const CollectionSummary &summary) {
+  // An image still decoding belongs to what is on screen now: a selected
+  // subcollection's overview, which the Collection tab never shows, or the
+  // collection. Drop it when another one takes over (Kartend-kc9d3). A
+  // displayed item keeps its cover; no summary replaces it.
+  const bool tileShown = m_activeTab != DetailsPaneTab::Collection && m_selectionSummary.isValid();
+  if (!m_hasItemDisplayed &&
+      isOtherCollection(summary, tileShown ? m_selectionSummary : m_collectionSummary)) {
+    ++m_artworkLoadGen;
+  }
   // A new collection context invalidates any selection-scoped subcollection
   // summary — without this, switching collections while a subcollection
   // tile was selected would leave the old child's overview on screen. The
@@ -28,8 +48,7 @@ void DetailsPane::setCollectionSummary(const CollectionSummary &summary) {
   m_ownerSummary = CollectionSummary{};
   // The same collection is sent again whenever its settings are saved, which a
   // tab switch does by itself; only another one ends the user's thumb pick.
-  if (summary.name != m_collectionSummary.name ||
-      summary.parentName != m_collectionSummary.parentName) {
+  if (isOtherCollection(summary, m_collectionSummary)) {
     m_collectionPreviewPath.clear();
   }
   refreshCollectionSummary(summary);
@@ -150,6 +169,9 @@ void DetailsPane::renderCollectionSummary() {
 }
 
 void DetailsPane::setSelectionCollectionSummary(const CollectionSummary &summary) {
+  const bool otherShown =
+      isOtherCollection(summary.isValid() ? summary : m_collectionSummary,
+                        m_selectionSummary.isValid() ? m_selectionSummary : m_collectionSummary);
   m_selectionSummary = summary;
   // Re-render whichever no-item surface shows the selected subcollection
   // right now: the Item area's overview or the File tab's on-disk story.
@@ -157,6 +179,8 @@ void DetailsPane::setSelectionCollectionSummary(const CollectionSummary &summary
   // — it describes the selection's PARENT via the owner channel.
   if ((m_activeTab == DetailsPaneTab::Item || m_activeTab == DetailsPaneTab::File) &&
       !m_hasItemDisplayed) {
+    // A gallery image picked for the previous overview may still be decoding.
+    if (otherShown) ++m_artworkLoadGen;
     applyTabVisibility();
   }
 }
@@ -165,9 +189,11 @@ void DetailsPane::clearSelectionCollectionSummary() {
   if (!m_selectionSummary.isValid()) {
     return;
   }
+  const bool otherShown = isOtherCollection(m_selectionSummary, m_collectionSummary);
   m_selectionSummary = CollectionSummary{};
   if ((m_activeTab == DetailsPaneTab::Item || m_activeTab == DetailsPaneTab::File) &&
       !m_hasItemDisplayed) {
+    if (otherShown) ++m_artworkLoadGen;
     applyTabVisibility();
   }
 }

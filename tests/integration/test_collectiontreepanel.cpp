@@ -3321,3 +3321,101 @@ void TestCollectionTreePanel::sidebarEdge_droppedDragNeverReachesTheRows() {
   edge.click(edge.onRow(kThird));
   QVERIFY(edge.waitForActive(kThird));
 }
+
+void TestCollectionTreePanel::sidebarEdge_applyingTheCollectionMidDragKeepsTheWidth_data() {
+  QTest::addColumn<bool>("rebuild");
+  QTest::newRow("collection loaded") << false;
+  QTest::newRow("tree rebuilt") << true;
+}
+
+void TestCollectionTreePanel::sidebarEdge_applyingTheCollectionMidDragKeepsTheWidth() {
+  QFETCH(bool, rebuild);
+  SidebarEdgeWindow edge;
+  QVERIFY(edge.open());
+  const int first = edge.indexOf(kFirst);
+  const int dragged = edge.widths().value(kFirst) + 45;
+  const QPoint start = edge.besideRow(kSecond);
+  const QPoint end = start + QPoint(45, 0);
+
+  edge.press(start);
+  edge.dragTo(end);
+  QCOMPARE(edge.panel->width(), dragged);
+
+  // The connector lines are applied along with the width, so they show that the
+  // collection really was applied while the button was down.
+  QVERIFY(!edge.tree->property("kartendShowLines").toBool());
+  edge.win->m_collections[first].collectionTree.treeShowLines = true;
+  if (rebuild) {
+    // A new row, because a tree whose rows did not change may only be restyled.
+    CollectionConfig added;
+    added.name = QStringLiteral("Fourth");
+    edge.win->m_collections.append(added);
+    edge.win->rebuildHierarchyCache();
+    QVERIFY(edge.row(added.name));
+  } else {
+    edge.controller->onCollectionSwitched(first);
+  }
+  QVERIFY(edge.tree->property("kartendShowLines").toBool());
+  QCOMPARE(edge.panel->width(), dragged);
+  QCOMPARE(edge.saves, 0);
+
+  // No further move: the release alone saves what the user dragged to.
+  edge.release(end);
+  QCOMPARE(edge.panel->width(), dragged);
+  QCOMPARE(edge.saves, 1);
+  const QMap<QString, int> saved = edge.widths();
+  for (const QString &name : {kFirst, kSecond, kThird}) {
+    QCOMPARE(saved.value(name), dragged);
+  }
+
+  // The drag is over, so a collection's own width counts again.
+  const int other = dragged + 70;
+  edge.win->m_collections[edge.indexOf(kThird)].collectionTree.treeWidth = other;
+  edge.click(edge.onRow(kThird));
+  QVERIFY(edge.waitForActive(kThird));
+  QTRY_COMPARE(edge.panel->width(), other);
+}
+
+void TestCollectionTreePanel::sidebarEdge_applyingADropMidDragRestoresTheSavedWidth_data() {
+  QTest::addColumn<QString>("change");
+  QTest::newRow("sidebar hidden") << QStringLiteral("hidden");
+  QTest::newRow("dock side changed") << QStringLiteral("side");
+  QTest::newRow("overlay mode") << QStringLiteral("overlay");
+}
+
+void TestCollectionTreePanel::sidebarEdge_applyingADropMidDragRestoresTheSavedWidth() {
+  QFETCH(QString, change);
+  SidebarEdgeWindow edge;
+  QVERIFY(edge.open());
+  const QMap<QString, int> before = edge.widths();
+  const int first = edge.indexOf(kFirst);
+  const QPoint start = edge.besideRow(kSecond);
+
+  edge.press(start);
+  edge.dragTo(start + QPoint(45, 0));
+  QCOMPARE(edge.panel->width(), before.value(kFirst) + 45);
+
+  // Each of these ends the drag without saving it, so its width must not stay.
+  CollectionTreeSettings &tree = edge.win->m_collections[first].collectionTree;
+  if (change == QLatin1String("hidden")) {
+    tree.treeVisible = false;
+  } else if (change == QLatin1String("side")) {
+    tree.treePosition = DetailsPanePosition::Right;
+  } else {
+    tree.treeMode = DetailsPaneMode::Overlay;
+  }
+  edge.controller->onCollectionSwitched(first);
+  if (change == QLatin1String("hidden")) {
+    QVERIFY(!edge.panel->isVisible());
+    // Showing the panel again does not go through a collection switch.
+    edge.controller->toggleVisible();
+  }
+  QVERIFY(edge.panel->isVisible());
+  QCOMPARE(edge.panel->width(), before.value(kFirst));
+
+  edge.release(start);
+  QCOMPARE(edge.widths(), before);
+  edge.click(edge.onRow(kThird));
+  QVERIFY(edge.waitForActive(kThird));
+  QTRY_COMPARE(edge.panel->width(), before.value(kThird));
+}
