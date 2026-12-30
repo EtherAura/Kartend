@@ -80,12 +80,10 @@ PlaylistExportSnapshot snapshotPlaylistsForExport(IPlaylistManager *pm,
 /// optional signal-connected writer), so the QtConcurrent task in runExport
 /// can run — and, when the destructor's bounded join times out, be abandoned
 /// — without ever touching KartManager state (Kartend audit jpit3 rework).
-ErrorUtils::Result<void> doExportKart(const CollectionConfig &cfg,
+ErrorUtils::Result<void> doExportKart(const CollectionConfig &cfg, const QString &collectionUuid,
                                       const QList<LauncherPreset> &presets,
                                       const PlaylistExportSnapshot &playlists,
                                       const QString &outPath, KartWriter::Writer *writer) {
-  const QString collectionUuid =
-      CollectionUtils::computeCollectionUuid(cfg.name, cfg.mediaDirectory);
   // Connection name suffixed with a process-global counter, not just the
   // uuid: an abandoned (timed-out teardown) export leaks its task, and a
   // later export of the SAME collection would otherwise addDatabase() under
@@ -639,13 +637,12 @@ ErrorUtils::Result<void> KartManager::exportCollection(int collectionIndex, cons
   if (m_setup.getLauncherPresets) {
     presets = m_setup.getLauncherPresets();
   }
-  const QString collectionUuid =
-      CollectionUtils::computeCollectionUuid(cfg.name, cfg.mediaDirectory);
+  const QString collectionUuid = CollectionUtils::computeCollectionUuid(cfg);
   PlaylistExportSnapshot playlists;
   if (m_setup.getPlaylistManager) {
     playlists = snapshotPlaylistsForExport(m_setup.getPlaylistManager(), collectionUuid);
   }
-  return doExportKart(cfg, presets, playlists, outPath, writer);
+  return doExportKart(cfg, collectionUuid, presets, playlists, outPath, writer);
 }
 
 // Kartend-sqoq0: route the warning through the owner-supplied runner when
@@ -893,8 +890,7 @@ void KartManager::runExport(int collectionIndex, const QString &outPath) {
   if (m_setup.getLauncherPresets) {
     presets = m_setup.getLauncherPresets();
   }
-  const QString collectionUuid =
-      CollectionUtils::computeCollectionUuid(cfg.name, cfg.mediaDirectory);
+  const QString collectionUuid = CollectionUtils::computeCollectionUuid(cfg);
   PlaylistExportSnapshot playlists;
   if (m_setup.getPlaylistManager) {
     playlists = snapshotPlaylistsForExport(m_setup.getPlaylistManager(), collectionUuid);
@@ -934,9 +930,10 @@ void KartManager::runExport(int collectionIndex, const QString &outPath) {
   // task holds its own shared_ptr copy — never `this` (abandon-safety, see
   // ~KartManager).
   auto writer = m_activeWriter;
-  watcher->setFuture(QtConcurrent::run([writer, cfg, presets, playlists, outPath]() {
-    return doExportKart(cfg, presets, playlists, outPath, writer.get());
-  }));
+  watcher->setFuture(
+      QtConcurrent::run([writer, cfg, collectionUuid, presets, playlists, outPath]() {
+        return doExportKart(cfg, collectionUuid, presets, playlists, outPath, writer.get());
+      }));
 }
 
 } // namespace kart

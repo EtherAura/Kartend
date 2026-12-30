@@ -1,25 +1,35 @@
 #include "test_kartmanager.h"
 
 #include <QDateTime>
+#include <QDebug>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QProcess>
+#include <QScopeGuard>
+#include <QSettings>
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
 
+#include "../support/migrateddb.h"
 #include "applicationcontext.h"
 #include "applicationmanager.h"
 #include "collection/collectionconfig.h"
 #include "collection/launcherpreset.h"
+#include "collection/typehelpers.h"
 #include "iplaylistmanager.h"
+#include "itemartwork.h"
+#include "itemmetadata.h"
 #include "kartcompression.h"
 #include "kartmanager.h"
 #include "kartmanifest.h"
 #include "kartmerge.h"
 #include "kartreader.h"
 #include "kartwriter.h"
+#include "playlistmanager.h"
+#include "settingsutils.h"
 
 namespace {
 
@@ -191,6 +201,241 @@ void TestKartManager::testExportProducesReadableBundle() {
   QCOMPARE(manifest.collectionConfig.name, QStringLiteral("Test Video"));
   QCOMPARE(manifest.items.size(), 1);
   QCOMPARE(manifest.items.first().mediaPath, QStringLiteral("media/clip.mp4"));
+}
+
+namespace {
+
+enum class ExportRoute { Direct, Interactive, Cli };
+
+void exportWithManager(ExportRoute route, const CollectionConfig &cfg, const QString &outPath,
+                       const QString &uuid, const QString &mediaFile, bool valid) {
+  PlaylistManager playlists;
+  QVERIFY(playlists.initialize());
+  const auto created = playlists.createPlaylist(QStringLiteral("Arcade picks"), uuid);
+  QVERIFY2(created.isOk(), qPrintable(created.error().details));
+  QVERIFY(playlists.addItem(created.value(), uuid, mediaFile));
+
+  QList<CollectionConfig> collections{cfg};
+  QStringList warnings;
+  kart::KartManagerSetup setup;
+  setup.getCollections = [&collections] { return &collections; };
+  setup.getPlaylistManager = [&playlists] { return &playlists; };
+  setup.dialogs.getSaveFileName = [outPath](const QString &, const QString &, const QString &) {
+    return outPath;
+  };
+  setup.dialogs.warn = [&warnings](const QString &, const QString &text) { warnings << text; };
+  kart::KartManager manager;
+  manager.setupReferences(setup);
+  if (route == ExportRoute::Direct) {
+    const auto result = manager.exportCollection(0, outPath);
+    if (valid) {
+      QVERIFY2(result.isOk(), qPrintable(result.error().message));
+    } else {
+      QVERIFY(result.hasErrorCode(ErrorUtils::ErrorCode::MediaDirectoryNotFound));
+    }
+    return;
+  }
+
+  QSignalSpy exported(&manager, &kart::KartManager::kartExported);
+  QSignalSpy failed(&manager, &kart::KartManager::exportFailed);
+  manager.exportCollectionInteractive(0);
+  QTRY_COMPARE_WITH_TIMEOUT(exported.size() + failed.size(), 1, 30000);
+  if (valid) {
+    QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+    QCOMPARE(exported.size(), 1);
+    QCOMPARE(exported.first().first().toString(), outPath);
+  } else {
+    QCOMPARE(failed.size(), 1);
+    QCOMPARE(failed.first().first().value<ErrorUtils::ErrorContext>().code,
+             ErrorUtils::ErrorCode::MediaDirectoryNotFound);
+  }
+}
+
+#ifdef Q_OS_LINUX
+void exportWithCli(const QDir &home, const CollectionConfig &cfg, const QString &outPath,
+                   bool valid, QByteArray &diagnostics) {
+  // The child runs outside QStandardPaths test mode. Keep CI's sanitizer
+  // options but give it a private HOME, config, library and cache.
+  QProcessEnvironment env;
+  for (const char *key : {"ASAN_OPTIONS", "LSAN_OPTIONS", "UBSAN_OPTIONS"}) {
+    if (qEnvironmentVariableIsSet(key)) env.insert(key, qEnvironmentVariable(key));
+  }
+  env.insert("LC_ALL", "C.UTF-8");
+  env.insert("HOME", home.path());
+  env.insert("XDG_CONFIG_HOME", home.filePath("config"));
+  env.insert("XDG_DATA_HOME", home.filePath("data"));
+  env.insert("XDG_CACHE_HOME", home.filePath("cache"));
+  env.insert("XDG_RUNTIME_DIR", home.path());
+  env.insert("QT_QPA_PLATFORM", "offscreen");
+  QVERIFY(home.mkpath("config/kartend"));
+  QSettings settings(home.filePath("config/kartend/kartend.cfg"), SettingsUtils::getFormat());
+  settings.beginGroup(cfg.name);
+  settings.setValue("name", cfg.name);
+  if (!cfg.mediaDirectory.isNull()) settings.setValue("mediaDirectory", cfg.mediaDirectory);
+  settings.setValue("extensions", cfg.extensions.join(','));
+  settings.endGroup();
+  settings.sync();
+  QCOMPARE(settings.status(), QSettings::NoError);
+
+  QProcess child;
+  child.setProcessEnvironment(env);
+  child.setWorkingDirectory(home.path());
+  child.start(QStringLiteral(KARTEND_EXECUTABLE),
+              {QStringLiteral("--export-kart"), cfg.name, QStringLiteral("--export-out"), outPath});
+  if (!child.waitForFinished(30000)) {
+    const QString error = child.errorString();
+    child.kill();
+    child.waitForFinished(5000);
+    diagnostics = child.readAllStandardError();
+    QFAIL(qPrintable(error));
+  }
+  diagnostics = child.readAllStandardError();
+  QCOMPARE(child.exitStatus(), QProcess::NormalExit);
+  QCOMPARE(child.exitCode(), valid ? 0 : 2);
+  if (!valid) {
+    QVERIFY(diagnostics.contains("kart export prep failed: Collection media directory missing"));
+  }
+}
+#endif
+
+} // namespace
+
+void TestKartManager::testExportMediaDirectory_data() {
+  QTest::addColumn<ExportRoute>("route");
+  QTest::addColumn<QString>("setting");
+  QTest::addColumn<bool>("valid");
+  const auto addCases = [](const char *name, ExportRoute route) {
+    QTest::addRow("%s-tilde", name) << route << QStringLiteral("~/Games/Arcade") << true;
+    QTest::addRow("%s-placeholder", name) << route << QStringLiteral("/Games/%collection%") << true;
+    QTest::addRow("%s-trailing", name) << route << QStringLiteral("/Games/Arcade/") << true;
+    QTest::addRow("%s-absolute", name) << route << QStringLiteral("/Games/Arcade") << true;
+    QTest::addRow("%s-combined", name) << route << QStringLiteral("~/Games/%collection%") << true;
+    QTest::addRow("%s-trim", name) << route << QStringLiteral("/Games/%Collection%  ") << true;
+    QTest::addRow("%s-missing", name) << route << QStringLiteral("~/Missing/%collection%") << false;
+    QTest::addRow("%s-empty", name) << route << QStringLiteral("") << false;
+    QTest::addRow("%s-relative", name) << route << QStringLiteral(".") << false;
+    QTest::addRow("%s-file", name) << route << QStringLiteral("/Games/Arcade/game.bin") << false;
+    QTest::addRow("%s-longer", name) << route << QStringLiteral("/Games/%collection% HD") << false;
+    QTest::addRow("%s-newline", name) << route << QStringLiteral("/Games/Arcade\nHD") << false;
+#ifdef Q_OS_LINUX
+    QTest::addRow("%s-directory-link", name)
+        << route << QStringLiteral("/Linked/%collection%") << true;
+    QTest::addRow("%s-file-link", name) << route << QStringLiteral("/file-link") << false;
+#endif
+  };
+  addCases("direct", ExportRoute::Direct);
+  addCases("interactive", ExportRoute::Interactive);
+  // HOME and XDG do not isolate a non-test-mode child on Windows or macOS.
+  // As in TestLaunchFlow, QProcess fork aborts libtsan. Both manager paths
+  // still exercise the real SQLite library and writer under TSan.
+#if defined(Q_OS_LINUX) && !defined(__SANITIZE_THREAD__) &&                                        \
+    !(defined(__has_feature) && __has_feature(thread_sanitizer))
+  addCases("cli", ExportRoute::Cli);
+  QTest::newRow("cli-unset") << ExportRoute::Cli << QString() << false;
+#endif
+}
+
+void TestKartManager::testExportMediaDirectory() {
+  QFETCH(ExportRoute, route);
+  QFETCH(QString, setting);
+  QFETCH(bool, valid);
+
+  // CTest isolates this suite's HOME. The CLI gets the temporary directory
+  // itself as HOME, while the manager sees it as a child of ~.
+  QTemporaryDir root(QDir::home().filePath(QStringLiteral("kart-export-XXXXXX")));
+  QVERIFY(root.isValid());
+  const QDir dir(root.path());
+  CollectionConfig cfg;
+  cfg.name = QStringLiteral("Arcade");
+  cfg.extensions = {QStringLiteral("bin")};
+  cfg.mediaDirectory = setting;
+  if (setting.startsWith('/')) {
+    cfg.mediaDirectory.prepend(root.path());
+  } else if (setting.startsWith("~/") && route != ExportRoute::Cli) {
+    cfg.mediaDirectory.insert(1, '/' + dir.dirName());
+  }
+
+  // Seed from the known on-disk path, independently of the configured spelling.
+  QDir media(dir.filePath("Games/Arcade"));
+  QVERIFY(media.mkpath("."));
+  const QByteArray bytes("distinctive arcade payload");
+  writeFile(media, "game.bin", bytes);
+  writeFile(dir, "linked.bin", "linked artwork");
+#ifdef Q_OS_LINUX
+  if (setting.startsWith("/Linked/")) {
+    QVERIFY(QFile::link(dir.filePath("Games"), dir.filePath("Linked")));
+    // The library keys a directory symlink by its absolute path, not its target.
+    media.setPath(dir.filePath("Linked/Arcade"));
+  } else if (setting == "/file-link") {
+    QVERIFY(QFile::link(media.filePath("game.bin"), dir.filePath("file-link")));
+  }
+#endif
+  const QString uuid = CollectionUtils::computeCollectionUuid(cfg.name, media.absolutePath());
+  ItemMetadataStore::ItemMetadata metadata;
+  metadata.collectionUuid = uuid;
+  metadata.path = media.absoluteFilePath("game.bin");
+  metadata.title = QStringLiteral("Library title for Arcade");
+  const ItemArtworkStore::ItemArtwork link{
+      uuid, metadata.path, QStringLiteral("front"), dir.filePath("linked.bin"), {}};
+  const QDir dataDir(route == ExportRoute::Cli
+                         ? dir.filePath("data/kartend")
+                         : QStandardPaths::writableLocation(QStandardPaths::AppDataLocation));
+  QVERIFY(dataDir.mkpath("."));
+  {
+    KartendTest::MigratedDb library;
+    QVERIFY(library.isOpen());
+    auto db = library.database();
+    QVERIFY(ItemMetadataStore::save(db, metadata).isOk());
+    QVERIFY(ItemArtworkStore::save(db, link).isOk());
+    db.close(); // Checkpoint the WAL before copying the library.
+    QVERIFY(QFile::copy(library.databasePath(), dataDir.filePath("media.db")));
+  }
+
+  const QString outPath = dir.filePath("export.kart");
+  QByteArray diagnostics;
+  const auto logFailure = qScopeGuard([&] {
+    if (route == ExportRoute::Cli && QTest::currentTestFailed())
+      qWarning().noquote() << "kartend stderr:" << diagnostics;
+  });
+  if (route == ExportRoute::Cli) {
+#ifdef Q_OS_LINUX
+    exportWithCli(dir, cfg, outPath, valid, diagnostics);
+#endif
+  } else {
+    exportWithManager(route, cfg, outPath, uuid, metadata.path, valid);
+  }
+  if (QTest::currentTestFailed()) return;
+  if (!valid) {
+    QVERIFY(!QFile::exists(outPath));
+    return;
+  }
+
+  KartReader::Extractor extractor;
+  const auto extracted = extractor.extractTo(outPath, dir.filePath("unpacked"));
+  QVERIFY2(extracted.isOk(), qPrintable(extracted.error().message));
+  const auto &manifest = extracted.value().manifest;
+  QCOMPARE(manifest.uuid, uuid);
+  QCOMPARE(manifest.collectionConfig.mediaDirectory, cfg.mediaDirectory);
+  QCOMPARE(manifest.items.size(), 1);
+  const auto &item = manifest.items.first();
+  QCOMPARE(item.mediaPath, QStringLiteral("media/game.bin"));
+  QFile payload(dir.filePath("unpacked/media/game.bin"));
+  QVERIFY(payload.open(QIODevice::ReadOnly));
+  QCOMPARE(payload.readAll(), bytes);
+  QCOMPARE(item.metadata.title, metadata.title);
+  QCOMPARE(item.artworkLinks.size(), 1);
+  QCOMPARE(item.artworkLinks.first().type, link.artworkType);
+  QFile artwork(QDir(extracted.value().destDir).filePath(item.artworkLinks.first().path));
+  QVERIFY(artwork.open(QIODevice::ReadOnly));
+  QCOMPARE(artwork.readAll(), QByteArray("linked artwork"));
+  if (route != ExportRoute::Cli) {
+    QCOMPARE(manifest.playlists.size(), 1);
+    const auto &playlist = manifest.playlists.first();
+    QCOMPARE(playlist.name, QStringLiteral("Arcade picks"));
+    QCOMPARE(playlist.items.size(), 1);
+    QCOMPARE(playlist.items.first().mediaPath, item.mediaPath);
+    QCOMPARE(playlist.items.first().position, 0);
+  }
 }
 
 void TestKartManager::testFullRoundtripExportThenImport() {

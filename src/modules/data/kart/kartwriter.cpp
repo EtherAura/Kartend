@@ -489,13 +489,16 @@ ErrorUtils::Result<WriterParams> prepareFromCollection(const CollectionConfig &c
 
   inlineLauncherPresets(params);
 
-  QDir mediaDir(cfg.mediaDirectory);
-  if (cfg.mediaDirectory.isEmpty() || !mediaDir.exists()) {
+  // Keep the configured spelling in the manifest, but scan the same absolute
+  // path the library uses for metadata, artwork links and playlist items.
+  const QString mediaPath = PathUtils::validateAndExpandPath(cfg.mediaDirectory, cfg.name);
+  if (mediaPath.isEmpty()) {
     return ErrorUtils::ErrorContext::error(ErrorUtils::ErrorCode::MediaDirectoryNotFound,
                                            "Collection media directory missing",
                                            "KartWriter::prepareFromCollection")
         .withDetails(cfg.mediaDirectory);
   }
+  const QDir mediaDir(mediaPath);
   QStringList nameFilters = ExtensionUtils::toNameFilters(cfg.extensions);
   if (nameFilters.isEmpty()) {
     nameFilters << "*.*";
